@@ -167,6 +167,8 @@ class Handler(PacketHandler):
         ):
             item = ItemDetail()
             item_b = db.get_item_detail(session.player_id, item_id)
+            if not item_b:
+                continue
             item.ParseFromString(item_b)
             current_num = max(0, item.main_item.base_item.num)
             if current_num < maximum:

@@ -1,8 +1,8 @@
+import asyncio
 import logging
 import struct
-import socket
+import threading
 from collections import deque
-from threading import Lock, RLock, Event, Thread
 from google.protobuf.message import Message
 from network.msg_id import MsgId
 
@@ -13,11 +13,12 @@ from network.packet_factory import PacketFactory
 
 logger = logging.getLogger(__name__)
 
-# 预编译常量
 _HEADER_STRUCT = struct.Struct(">H")
 _UNAUTH_CMDS = frozenset((1001, 1007, 2201, 2203))
 _NOSEQ_CMDS = frozenset((1002, 1004, 1006, 1008))
 _COMPRESS_THRESHOLD = Config.COMPRESS_THRESHOLD
+_MAX_HEADER_LENGTH = 64 * 1024
+_MAX_BODY_LENGTH = 16 * 1024 * 1024
 
 id_to_name = {
     v: k
@@ -27,30 +28,35 @@ id_to_name = {
 
 
 class SendTask:
-    __slots__ = ("msg_id", "data", "packet_id", "is_bin")
+    __slots__ = ("msg_id", "data", "packet_id", "flag")
 
-    def __init__(self, msg_id, data, packet_id, is_bin):
+    def __init__(self, msg_id, data, packet_id, flag):
         self.msg_id = msg_id
         self.data = data
         self.packet_id = packet_id
-        self.is_bin = is_bin
+        self.flag = flag
 
 
 class GameSession:
+    """One client state object whose socket IO is owned by the server event loop."""
 
     __slots__ = (
+        "reader",
+        "writer",
         "socket",
         "address",
+        "_loop",
         "_recv_buf",
-        "_recv_len",
-        "_recv_mv",
         "_send_queue",
         "_send_lock",
         "_send_event",
-        "_send_thread",
+        "_send_task",
         "_seq_id",
-        # 预分配的临时 buffer
-        "_write_head_buf",
+        "_close_lock",
+        "_ordered_submit_lock",
+        "_ordered_tail",
+        "_auth_packet_pending",
+        "packet_order_lock",
         # 玩家状态
         "player_id",
         "player_name",
@@ -74,30 +80,30 @@ class GameSession:
         "remote",
     )
 
-    HEADER_LENGTH = 2
-    _RECV_BUF_SIZE = 65536
-    _SEND_BATCH_LIMIT = 50  # 每次最多从队列取多少包
+    _READ_SIZE = 64 * 1024
+    _SEND_BATCH_LIMIT = 50
 
-    def __init__(self, client_socket: socket.socket, address):
-        self.socket = client_socket
+    def __init__(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, address
+    ):
+        self.reader = reader
+        self.writer = writer
+        # Kept as an alias for integrations that inspect the old socket field.
+        self.socket = writer
         self.address = address
+        self._loop = asyncio.get_running_loop()
 
-        # TCP优化
-        client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        client_socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 524288)
-        client_socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
-
-        self._recv_buf = bytearray(self._RECV_BUF_SIZE)
-        self._recv_mv = memoryview(self._recv_buf)
-        self._recv_len = 0
-
-        self._send_queue: deque[SendTask] = deque()
-        self._send_lock = Lock()
-        self._send_event = Event()
-
-        self._write_head_buf = bytearray(128)
-
+        self._recv_buf = bytearray()
+        self._send_queue = deque()
+        self._send_lock = threading.Lock()
+        self._send_event = asyncio.Event()
+        self._send_task = None
         self._seq_id = 1
+        self._close_lock = threading.Lock()
+        self._ordered_submit_lock = threading.Lock()
+        self._ordered_tail = None
+        self._auth_packet_pending = False
+        self.packet_order_lock = threading.Lock()
 
         self.player_id = 0
         self.player_name = ""
@@ -110,19 +116,10 @@ class GameSession:
         self.temp_pack = []
         self.pos = {}
         self.drop_items = {}
-        self.drop_lock = RLock()
-        self.color_data = [
-            None,
-            None,
-            PosColor(),
-        ]  # SwirlNoiseGenHelper,noise_texture_id,color
+        self.drop_lock = threading.RLock()
+        self.color_data = [None, None, PosColor()]
         self.fishing = False
-        self.dungeon = [
-            0,
-            0,
-            0,
-            -1,
-        ]  # dungeon_id, start_time, use_time, double_team_iter
+        self.dungeon = [0, 0, 0, -1]
         self.quests = {}
 
         self.running = True
@@ -130,185 +127,190 @@ class GameSession:
         self.logged_in = False
         self.remote = False
 
-    def run(self):
-        self._send_thread = Thread(
-            target=self._send_loop, daemon=True, name=f"sender-{self.address}"
+    async def run(self):
+        self._send_task = asyncio.create_task(
+            self._send_loop(), name=f"sender-{self.address}"
         )
-        self._send_thread.start()
-
-        recv_mv = self._recv_mv
-        sock = self.socket
-
         try:
             while self.running:
-                # 直接读入 view 切片
-                n = sock.recv_into(recv_mv[self._recv_len :])
-                if n == 0:
+                data = await self.reader.read(self._READ_SIZE)
+                if not data:
                     break
-                self._recv_len += n
+                self._recv_buf.extend(data)
+                if len(self._recv_buf) > _MAX_BODY_LENGTH + _MAX_HEADER_LENGTH:
+                    logger.warning("Packet buffer exceeded limit for %s", self.address)
+                    break
                 self._process_buffer()
-        except OSError:
+        except asyncio.CancelledError:
+            raise
+        except (ConnectionError, OSError):
             pass
-        except Exception as e:
-            logger.exception(f"Session error: {e}")
+        except Exception:
+            logger.exception("Session error for %s", self.address)
         finally:
             self.close()
+            if self._send_task is not None:
+                self._send_task.cancel()
+                await asyncio.gather(self._send_task, return_exceptions=True)
+            if not self.writer.is_closing():
+                self.writer.close()
+            try:
+                await self.writer.wait_closed()
+            except (ConnectionError, OSError):
+                pass
 
     def _process_buffer(self):
-        buf = self._recv_buf
         pos = 0
-        end = self._recv_len
+        end = len(self._recv_buf)
 
         while pos + 2 <= end:
-            hlen = _HEADER_STRUCT.unpack_from(buf, pos)[0]
+            hlen = _HEADER_STRUCT.unpack_from(self._recv_buf, pos)[0]
+            if hlen > _MAX_HEADER_LENGTH:
+                self.close()
+                return
             hend = pos + 2 + hlen
             if hend > end:
                 break
 
             head = PacketHead()
-            head.ParseFromString(bytes(self._recv_mv[pos + 2 : hend]))
-
-            msg_id = head.msg_id
-            if msg_id not in Config.DEBUG_PACKET_PASS:
-                logger.debug(f"Received message: {id_to_name.get(msg_id)}")
-            # 阻止未授权访问
-            if not self.verified and msg_id not in _UNAUTH_CMDS:
+            try:
+                head.ParseFromString(bytes(self._recv_buf[pos + 2 : hend]))
+            except Exception:
+                logger.warning("Invalid packet header from %s", self.address)
                 self.close()
                 return
 
-            pend = hend + head.body_len
+            body_len = head.body_len
+            if body_len > _MAX_BODY_LENGTH:
+                logger.warning("Packet body exceeded limit from %s", self.address)
+                self.close()
+                return
+            pend = hend + body_len
             if pend > end:
                 break
 
-            body = bytes(self._recv_mv[hend:pend])
-            if head.flag == 1:
-                body = snappy.decompress_raw(body)
+            msg_id = head.msg_id
+            if msg_id not in Config.DEBUG_PACKET_PASS:
+                logger.debug("Received message: %s", id_to_name.get(msg_id))
+            if not self.verified and msg_id not in _UNAUTH_CMDS:
+                if not (self._auth_packet_pending and msg_id in (1003, 1005)):
+                    self.close()
+                    return
 
-            PacketFactory.process_packet(msg_id, body, head.packet_id, self)
+            if msg_id == 1001:
+                self._auth_packet_pending = True
+
+            body = bytes(self._recv_buf[hend:pend])
+            try:
+                PacketFactory.submit_packet(
+                    msg_id,
+                    body,
+                    head.packet_id,
+                    self,
+                    compressed=head.flag == 1,
+                    ordered=PacketFactory.is_ordered_packet(msg_id, self),
+                )
+            except RuntimeError:
+                logger.exception("Packet executor is unavailable")
+                self.close()
+                return
             pos = pend
 
-        if pos > 0:
-            rem = end - pos
-            if rem > 0:
-                self._recv_buf[:rem] = self._recv_buf[pos:end]
-            self._recv_len = rem
+        if pos:
+            del self._recv_buf[:pos]
 
     def send(self, msg_id: int, message: Message, packet_id: int, is_bin: bool = False):
         if msg_id not in Config.DEBUG_PACKET_PASS:
-            logger.debug(f"Sending message: {id_to_name.get(msg_id)}")
+            logger.debug("Sending message: %s", id_to_name.get(msg_id))
         if not self.running:
             return
 
-        # 防止message被修改导致并发问题
-        data_bytes = message if is_bin else message.SerializeToString()
+        data = message if is_bin else message.SerializeToString()
+        flag = 0
+        if len(data) > _COMPRESS_THRESHOLD:
+            data = snappy.compress_raw(data)
+            flag = 1
+        task = SendTask(msg_id, data, packet_id, flag)
 
-        # 构造任务对象
-        task = SendTask(msg_id, data_bytes, packet_id, is_bin)
+        with self._close_lock:
+            if not self.running:
+                return
+            with self._send_lock:
+                self._send_queue.append(task)
+        try:
+            self._loop.call_soon_threadsafe(self._send_event.set)
+        except RuntimeError:
+            self.close()
 
-        # 入队
-        with self._send_lock:
-            self._send_queue.append(task)
-            # 队列之前为空时才设置事件, 减少syscall
-            if len(self._send_queue) == 1:
-                self._send_event.set()
-
-    def _send_loop(self):
-        sock = self.socket
-        queue = self._send_queue
-        lock = self._send_lock
-        event = self._send_event
-
-        # 减少内存碎片
+    async def _send_loop(self):
         out_buf = bytearray(65536)
-
-        # 避免频繁创建销毁
         head_proto = PacketHead()
+        try:
+            while self.running:
+                await self._send_event.wait()
+                while self.running:
+                    with self._send_lock:
+                        tasks = []
+                        while self._send_queue and len(tasks) < self._SEND_BATCH_LIMIT:
+                            tasks.append(self._send_queue.popleft())
+                        if not self._send_queue:
+                            self._send_event.clear()
+                    if not tasks:
+                        break
 
-        while self.running:
-            event.wait()
-            tasks = []
-            with lock:
-                # 一次性取空,减少锁竞争
-                while queue and len(tasks) < self._SEND_BATCH_LIMIT:
-                    tasks.append(queue.popleft())
+                    current_offset = 0
+                    for task in tasks:
+                        body_len = len(task.data)
+                        head_proto.Clear()
+                        head_proto.msg_id = task.msg_id
+                        if task.packet_id:
+                            head_proto.packet_id = task.packet_id
+                        head_proto.flag = task.flag
+                        head_proto.body_len = body_len
+                        if task.msg_id in _NOSEQ_CMDS:
+                            head_proto.seq_id = 0
+                        else:
+                            head_proto.seq_id = self._seq_id
+                            self._seq_id += 1
 
-                if not queue:
-                    event.clear()
-                else:
-                    pass
+                        header = head_proto.SerializeToString()
+                        total_len = 2 + len(header) + body_len
+                        if current_offset + total_len > len(out_buf):
+                            new_size = max(
+                                len(out_buf) * 2, current_offset + total_len + 8192
+                            )
+                            new_buf = bytearray(new_size)
+                            new_buf[:current_offset] = out_buf[:current_offset]
+                            out_buf = new_buf
 
-            if not tasks:
-                continue
+                        _HEADER_STRUCT.pack_into(out_buf, current_offset, len(header))
+                        header_start = current_offset + 2
+                        out_buf[header_start : header_start + len(header)] = header
+                        body_start = header_start + len(header)
+                        out_buf[body_start : body_start + body_len] = task.data
+                        current_offset += total_len
 
-            current_offset = 0
-
-            for task in tasks:
-                body = task.data
-                body_len = len(body)
-
-                flag = 0
-                if body_len > _COMPRESS_THRESHOLD:
-                    flag = 1
-                    body = snappy.compress_raw(body)
-                    body_len = len(body)
-
-                head_proto.Clear()
-                head_proto.msg_id = task.msg_id
-                if task.packet_id:
-                    head_proto.packet_id = task.packet_id
-                head_proto.flag = flag
-                head_proto.body_len = body_len
-
-                if task.msg_id in _NOSEQ_CMDS:
-                    head_proto.seq_id = 0
-                else:
-                    head_proto.seq_id = self._seq_id
-                    self._seq_id += 1
-
-                h_data = head_proto.SerializeToString()
-                h_len = len(h_data)
-
-                total_pkt_len = 2 + h_len + body_len
-
-                required_size = current_offset + total_pkt_len
-                if required_size > len(out_buf):
-                    new_size = max(len(out_buf) * 2, required_size + 8192)
-                    new_buf = bytearray(new_size)
-                    new_buf[:current_offset] = out_buf[:current_offset]
-                    out_buf = new_buf
-
-                _HEADER_STRUCT.pack_into(out_buf, current_offset, h_len)
-
-                out_buf[current_offset + 2 : current_offset + 2 + h_len] = h_data
-
-                body_start = current_offset + 2 + h_len
-                out_buf[body_start : body_start + body_len] = body
-
-                current_offset += total_pkt_len
-
-            # 批量发送 IO
-            if current_offset > 0:
-                try:
-                    # memoryview 避免切片复制
-                    sock.sendall(memoryview(out_buf)[:current_offset])
-                except OSError:
-                    self.close()
-                    break
-                except Exception as e:
-                    logger.error(f"Send loop error: {e}")
-                    self.close()
-                    break
+                    self.writer.write(memoryview(out_buf)[:current_offset])
+                    await self.writer.drain()
+        except asyncio.CancelledError:
+            raise
+        except (ConnectionError, OSError):
+            self.close()
+        except Exception:
+            logger.exception("Send loop error for %s", self.address)
+            self.close()
 
     def close(self):
-        if not self.running:
-            return
-        self.running = False
+        with self._close_lock:
+            if not self.running:
+                return
+            self.running = False
+        try:
+            self._loop.call_soon_threadsafe(self._close_from_loop)
+        except RuntimeError:
+            pass
+
+    def _close_from_loop(self):
         self._send_event.set()
-        try:
-            self.socket.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        try:
-            self.socket.close()
-        except OSError:
-            pass
+        if not self.writer.is_closing():
+            self.writer.close()

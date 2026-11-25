@@ -49,9 +49,10 @@ class Handler(PacketHandler):
             or db.get_kv(player_id, "profile", "tutorial_pending", 0)
         ):
             session.scene_id = 100  # 新玩家
+            session.channel_id = player_id
         else:
             session.scene_id = scene_data.get_scene_id(player_id)
-        session.channel_id = scene_data.get_channel_id(player_id)
+            session.channel_id = scene_data.get_channel_id(player_id)
         rsp.scene_id = session.scene_id
         rsp.channel_id = session.channel_id
         session.send(MsgId.PlayerLoginRsp, rsp, packet_id)  # 1003,1004

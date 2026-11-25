@@ -5,8 +5,8 @@ class Config:
     # HTTP Server
     HTTP_HOST = "0.0.0.0"
     HTTP_PORT = 21000
-    # RES_VERSION = "2026-10-21-14-05-50_2026-11-07-22-39-35" # cn
-    RES_VERSION = "2026-10-24-12-00-58_2026-11-23-15-53-19"  # global
+    # RES_VERSION = "2026-10-21-14-05-50_2026-11-25-19-54-41"  # cn
+    RES_VERSION = "2026-10-24-12-00-58_2026-11-25-17-28-12"  # global
     RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"
 
     GAME_SERVER_GADGET_IP = "127.0.0.1"  # access
@@ -16,8 +16,8 @@ class Config:
     GAME_SERVER_IP = "0.0.0.0"  # listen
     GAME_SERVER_PORT = 11033
 
-    SESSION_POOL_MAX_WORKERS = 4
-    PACKET_POOL_MAX_WORKERS = 12
+    PACKET_POOL_MIN_WORKERS = 4
+    PACKET_POOL_MAX_WORKERS = 1024
     # 动作广播按场景/频道分片。相同频道固定落在同一独立线程，保留广播顺序。
     ACTION_SYNC_WORKERS = 4
     SERVER_MAX_TPS = 120
