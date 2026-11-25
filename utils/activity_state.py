@@ -313,7 +313,10 @@ def send_login_notices(session):
                         if parts[1] == "progress"
                         else info.reward_achieve
                     )
-                    target.append(int(parts[2]))
+                    if parts[1] == "progress":
+                        info.progress_reward = max(info.progress_reward, int(parts[2]))
+                    else:
+                        target.append(int(parts[2]))
         elif kind == 4:
             row = next(
                 (

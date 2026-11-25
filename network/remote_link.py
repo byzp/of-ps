@@ -222,11 +222,13 @@ def _connect(addr, force=False):
     _send_neg(addr, LinkNegotiate.PROPOSE, conv)
 
 
-def _disconnect(addr, reason):
+def _disconnect(addr, reason, conv=None):
     now = time.monotonic()
     with _lock:
         link = _links.get(addr)
         if link is None or link.state == DISCONNECTED:
+            return
+        if conv is not None and link.conv != conv:
             return
         old_conv = _release_conv_locked(link)
         name = link.server_name
@@ -247,6 +249,7 @@ def _drop_remote_sessions(name):
         for s in session_list:
             if getattr(s, "remote", False) and getattr(s, "server_name", "") == name:
                 s.running = False
+        session_list[:] = [s for s in session_list if s.running]
 
 
 def _on_negotiate(payload, addr):
@@ -625,7 +628,7 @@ def _on_dead(conv):
     with _lock:
         addr = _conv_to_addr.get(conv)
     if addr:
-        _disconnect(addr, "kcp timeout")
+        _disconnect(addr, "kcp timeout", conv=conv)
 
 
 def _on_kcp_packet(payload, addr):
