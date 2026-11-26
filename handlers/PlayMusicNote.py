@@ -7,13 +7,11 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     PlayMusicNoteReq,
     PlayMusicNoteRsp,
-    ServerSceneSyncDataNotice,
     StatusCode,
-    SceneActionType,
 )
-import utils.db as db
 from utils.res_loader import res
-from server.scene_data import up_scene_action
+from server.scene_data import get_scene_sessions
+from network.remote_link import rsend
 
 
 @packet_handler(MsgId.PlayMusicNoteReq)
@@ -22,7 +20,7 @@ class Handler(PacketHandler):
         req = PlayMusicNoteReq()
         req.ParseFromString(data)
 
-        start_time = int(time.time() * 1000)
+        start_time = int(time.time() * 1000) if req.music_note_id else 0
 
         rsp = PlayMusicNoteRsp()
 
@@ -41,20 +39,14 @@ class Handler(PacketHandler):
         rsp.music_note_id = req.music_note_id
         rsp.start_time = start_time
         session.send(MsgId.PlayMusicNoteRsp, rsp, packet_id)  # 2673,2674
+        for other in get_scene_sessions(session.scene_id, session.channel_id):
+            if other.player_id != session.player_id:
+                other.send(MsgId.PlayMusicNoteRsp, rsp, 0)
+        rsend(MsgId.PlayMusicNoteRsp, rsp, [session.scene_id, session.channel_id])
 
-        # 同步演奏状态到场景玩家数据并广播(参考 ChangeMusicalItem)
+        # 乐谱播放通过2674广播；23号场景动作只用于更换乐器。
         if req.music_note_id:
             session.scene_player.playing_music_note.music_note_id = req.music_note_id
             session.scene_player.playing_music_note.start_time = start_time
         else:
             session.scene_player.ClearField("playing_music_note")
-        notice = ServerSceneSyncDataNotice()
-        notice.status = StatusCode.StatusCode_OK
-        data_entry = notice.data.add()
-        data_entry.player_id = session.player_id
-        server_data_entry = data_entry.server_data.add()
-        server_data_entry.action_type = (
-            SceneActionType.SceneActionType_UPDATE_MUSICAL_ITEM
-        )
-        server_data_entry.player.CopyFrom(session.scene_player)
-        up_scene_action(session.scene_id, session.channel_id, notice)

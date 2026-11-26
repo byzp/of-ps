@@ -1,7 +1,12 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
-from proto.net_pb2 import ChangePhoneBackgroundReq, ChangePhoneBackgroundRsp, StatusCode
+from proto.net_pb2 import (
+    ChangePhoneBackgroundReq,
+    ChangePhoneBackgroundRsp,
+    EBagItemTag,
+    StatusCode,
+)
 
 import utils.db as db
 from utils.res_loader import res
@@ -15,11 +20,14 @@ class Handler(PacketHandler):
 
         rsp = ChangePhoneBackgroundRsp()
 
-        # 背景与手机壳共用 Phone 表
-        _cases = {
-            p["i_d"] for p in res.get("Phone", {}).get("phone", {}).get("datas", [])
+        # Phone.phone 只配置手机壳；壁纸来自 Item.item 的 WallPaper 分类。
+        wallpapers = {
+            row["i_d"]
+            for row in res.get("Item", {}).get("item", {}).get("datas", [])
+            if isinstance(row, dict)
+            and row.get("new_bag_item_tag") == EBagItemTag.EBagItemTag_WallPaper
         }
-        if _cases and req.phone_background not in _cases:
+        if req.phone_background not in wallpapers:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.ChangePhoneBackgroundRsp, rsp, packet_id)
             return
