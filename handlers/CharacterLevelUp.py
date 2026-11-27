@@ -12,34 +12,23 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr
-from utils.res_loader import res
+from utils import character_progression, item_mgr
+from utils.res_loader import find_row
 from utils import achieve_track
 
 """
-# 角色升级 1039 1040(官方抓包 pack0 实锤: 批量喝能量饮料连升多级)
-经验源 Item.json tag19 道具的 relate_i_d(190=1000/191=5000/192=20000,
-与官方 req nums 4/2/5 升 18 级的曲线和值吻合); 升级曲线为
-Character.json level.datas[i_d=1].level_info(全部角色 growth_level_i_d=1),
-条目按 **character_id 字段=等级序号** 给出升到下一级所需 exp(99 段)。
-本仓数据无 exp_to_coin 列 —— 原金币折算为参考库漂移字段, 已移除。
+# 角色升级 1039 1040，支持批量饮料连升多级。
+经验源为 Item.relate_i_d，曲线按 Character.growth_level_i_d 读取
+level_info 的 level/need_exp。所有配置及升级计算在扣饮料前完成。
 包序: Rsp → 1400(饮料消耗回显, 官方每次升级必有) → 帧尾成就/任务。
 先校验角色存在, 再原子扣道具(原实现角色不存在时饮料已扣)。
 """
 
 
 def _exp_per_item(item_id):
-    for e in res["Item"]["item"]["datas"]:
-        if e.get("i_d") == item_id:
-            return int(e.get("relate_i_d", 0) or 0)
-    return 0
-
-
-def _level_curve():
-    return {
-        e["character_id"]: e["exp"]
-        for e in res["Character"]["level"]["datas"][0]["level_info"]
-    }
+    row = find_row("Item", "item", item_id)
+    value = row.get("relate_i_d") if row else None
+    return int(value) if isinstance(value, (int, str)) else 0
 
 
 @packet_handler(MsgId.CharacterLevelUpReq)
@@ -58,14 +47,35 @@ class Handler(PacketHandler):
             session.send(MsgId.CharacterLevelUpRsp, rsp, packet_id)  # 1039,1040
             return
 
-        nums = list(req.nums) + [0] * (3 - len(req.nums))
+        item_ids = Config.CHARACTER_LEVEL_UP_ENERGY_ITEMS
+        if len(req.nums) > len(item_ids) or any(num < 0 for num in req.nums):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.CharacterLevelUpRsp, rsp, packet_id)
+            return
+        character = Character()
+        character.ParseFromString(character_data_list[0])
+        if character.level >= character.max_level:
+            rsp.status = StatusCode.StatusCode_CharacterSkillLvIsMax
+            session.send(MsgId.CharacterLevelUpRsp, rsp, packet_id)
+            return
+        curve = character_progression.level_curve(req.char_id)
+        nums = list(req.nums) + [0] * (len(item_ids) - len(req.nums))
         costs = []
         total_exp = 0
-        for idx, item_id in enumerate(Config.CHARACTER_LEVEL_UP_ENERGY_ITEMS):
-            q = int(nums[idx] or 0)
+        for idx, item_id in enumerate(item_ids):
+            q = nums[idx]
             if q > 0:
+                exp_per_item = _exp_per_item(item_id)
+                if exp_per_item <= 0:
+                    rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                    session.send(MsgId.CharacterLevelUpRsp, rsp, packet_id)
+                    return
                 costs.append((item_id, q))
-                total_exp += q * _exp_per_item(item_id)
+                total_exp += q * exp_per_item
+        if not character_progression.add_exp(character, total_exp, curve):
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.CharacterLevelUpRsp, rsp, packet_id)
+            return
 
         notice = PackNotice()
         notice.status = StatusCode.StatusCode_OK
@@ -84,25 +94,11 @@ class Handler(PacketHandler):
                 session, "energy_drink", amount=sum(int(n or 0) for n in nums)
             )
 
-            character = Character()
-            character.ParseFromString(character_data_list[0])
-            curve = _level_curve()
-            new_level = character.level
-            new_exp = character.exp + total_exp
-            while new_level < character.max_level:
-                need = curve.get(new_level)
-                if need is None or new_exp < need:
-                    break
-                new_exp -= need
-                new_level += 1
-            if new_level >= character.max_level:
-                new_exp = 0
-
-            character.level = new_level
-            character.exp = new_exp
+            new_level, new_exp = character.level, character.exp
             db.set_character(
                 session.player_id, req.char_id, character.SerializeToString()
             )
+            character_progression.update_scene_level(session, character)
             # 成就: 分角色等级35 / N个角色达到X级79 /
             # 队长等级36(队长角色升级时判定)。类型35按角色 id 参数匹配。
             achieve_track.report(

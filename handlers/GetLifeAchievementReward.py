@@ -42,13 +42,16 @@ class Handler(PacketHandler):
             session.send(MsgId.GetLifeAchievementRewardRsp, rsp, packet_id)
             return
 
+        row = db.get_players_info(session.player_id, "level")
+        reward_list = resolve_reward(reward_id, row[0] if row else 0)
+        if not reward_list:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.GetLifeAchievementRewardRsp, rsp, packet_id)
+            return
         if not db.try_claim(session.player_id, "life_achieve", str(req.achieve_id)):
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
             session.send(MsgId.GetLifeAchievementRewardRsp, rsp, packet_id)
             return
-
-        row = db.get_players_info(session.player_id, "level")
-        reward_list = resolve_reward(reward_id, row[0] if row else 0)
         item_mgr.grant_items(
             session.player_id, reward_list, session=session, rsp_items=rsp.items
         )

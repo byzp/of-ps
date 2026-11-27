@@ -4,8 +4,7 @@ from config import Config
 from network.msg_id import MsgId
 from proto.net_pb2 import Character, TeamCharExpUpdateNotice, StatusCode
 import utils.db as db
-from utils import achieve_track
-from utils.res_loader import res
+from utils import achieve_track, character_progression
 
 
 def grant_character_exp(session, kind, battle_id):
@@ -13,10 +12,6 @@ def grant_character_exp(session, kind, battle_id):
     if not amount:
         return
     team = db.get_players_info(session.player_id, "team")[0]
-    curve = {
-        row["character_id"]: row["exp"]
-        for row in res["Character"]["level"]["datas"][0]["level_info"]
-    }
     notice = TeamCharExpUpdateNotice(status=StatusCode.StatusCode_OK)
     with achieve_track.batch(session):
         for character_id in dict.fromkeys(team):
@@ -27,16 +22,10 @@ def grant_character_exp(session, kind, battle_id):
                 continue
             character = Character()
             character.ParseFromString(blob[0])
-            character.exp += amount
             previous_level = character.level
-            while character.level < character.max_level:
-                need = curve.get(character.level)
-                if need is None or character.exp < need:
-                    break
-                character.exp -= need
-                character.level += 1
-            if character.level >= character.max_level:
-                character.exp = 0
+            curve = character_progression.level_curve(character_id)
+            if not character_progression.add_exp(character, amount, curve):
+                continue
             db.set_character(
                 session.player_id, character_id, character.SerializeToString()
             )
@@ -53,9 +42,6 @@ def grant_character_exp(session, kind, battle_id):
                 achieve_track.character_level_count(session)
                 if achieve_track.captain_id(session.player_id) == character_id:
                     achieve_track.captain_level(session, character.level)
-                for field in ("char1", "char2", "char3"):
-                    member = getattr(session.scene_player.team, field)
-                    if member.char_id == character_id:
-                        member.char_lv = character.level
+                character_progression.update_scene_level(session, character)
         if notice.char_levels:
             session.send(MsgId.TeamCharExpUpdateNotice, notice, 0)

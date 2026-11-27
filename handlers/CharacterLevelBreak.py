@@ -9,8 +9,8 @@ from proto.net_pb2 import (
     Character,
 )
 import utils.db as db
-from utils import item_mgr
-from utils.res_loader import res
+from utils import character_progression, item_mgr
+from utils.res_loader import find_row
 from utils import achieve_track
 
 """
@@ -44,27 +44,32 @@ class Handler(PacketHandler):
         # 获取角色当前最大等级
         current_max_level = character.max_level
 
-        # 获取角色突破配置
-        character_config = (
-            res.get("Character", {}).get("level_rule", {}).get("datas", [])
+        # 角色通过 rule_i_d 引用突破表，top_level 是当前阶段。
+        config = character_progression.character_config(req.char_id)
+        rule_id = config.get("rule_i_d") if config else None
+        char_level_data = (
+            find_row("Character", "level_rule", int(rule_id))
+            if isinstance(rule_id, (int, str)) else None
         )
-        char_level_data = None
-        for data in character_config:
-            if data["i_d"] == req.char_id:
-                char_level_data = data
-                break
 
         if not char_level_data:
-            rsp.status = StatusCode.StatusCode_CharNotExist
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             rsp.char_id = req.char_id
             session.send(MsgId.CharacterLevelBreakRsp, rsp, packet_id)
             return
 
-        # 查找下一个突破阶段的配置
-        next_max_level = min(current_max_level + 20, 100)
+        stages = char_level_data.get("level_rule_info")
+        if not isinstance(stages, (list, tuple)) or not stages:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.CharacterLevelBreakRsp, rsp, packet_id)
+            return
+        # 60→70、80→90 等阶段也必须逐级突破，不能按固定 +20 跳过。
         level_config = None
-        for level_info in char_level_data["level_rule_info"]:
-            if level_info["top_max_level"] == next_max_level:
+        for level_info in stages:
+            if not isinstance(level_info, dict):
+                continue
+            top_level = level_info.get("top_level")
+            if isinstance(top_level, (int, str)) and int(top_level) == current_max_level:
                 level_config = level_info
                 break
 
@@ -74,11 +79,39 @@ class Handler(PacketHandler):
             session.send(MsgId.CharacterLevelBreakRsp, rsp, packet_id)
             return
 
+        if character.level < current_max_level:
+            rsp.status = StatusCode.StatusCode_Lv_Not_Enough
+            rsp.char_id = req.char_id
+            session.send(MsgId.CharacterLevelBreakRsp, rsp, packet_id)
+            return
+        next_max_level = level_config.get("top_max_level")
+        needed = level_config.get("rule_need_item")
+        if (
+            not isinstance(next_max_level, (int, str))
+            or not isinstance(needed, (list, tuple))
+            or int(next_max_level) <= current_max_level
+        ):
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.CharacterLevelBreakRsp, rsp, packet_id)
+            return
+        next_max_level = int(next_max_level)
         # 整体校验后统一扣除(要么全扣要么零变更)
-        cost_list = [
-            (n["need_item_i_d"], n["need_item_count"])
-            for n in level_config["rule_need_item"]
-        ]
+        cost_list = []
+        for need in needed:
+            if (
+                not isinstance(need, dict)
+                or not isinstance(need.get("need_item_i_d"), (int, str))
+                or not isinstance(need.get("need_item_count"), (int, str))
+            ):
+                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                session.send(MsgId.CharacterLevelBreakRsp, rsp, packet_id)
+                return
+            item_id, count = int(need["need_item_i_d"]), int(need["need_item_count"])
+            if item_id <= 0 or count <= 0:
+                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                session.send(MsgId.CharacterLevelBreakRsp, rsp, packet_id)
+                return
+            cost_list.append((item_id, count))
         with achieve_track.batch(session):
             if cost_list and not item_mgr.consume_items(
                 session.player_id,

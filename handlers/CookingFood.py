@@ -8,7 +8,6 @@ from proto.net_pb2 import (
     CookingFoodRsp,
     PackNotice,
     StatusCode,
-    ItemDetail,
     LifeBaseInfo,
     LifeType,
     LifeProficiencyNotice,
@@ -18,8 +17,9 @@ import utils.db as db
 import utils.life_achieve as life_achieve
 from utils import item_mgr
 from utils.res_loader import res
-from utils.pb_create import make_item
 from utils import achieve_track
+
+_DARK_FOOD_ID = 5013000
 
 
 def _life_level(player_id):
@@ -159,13 +159,24 @@ class Handler(PacketHandler):
         else:
             # 成就: 烹饪失败
             achieve_track.report(session, "cook_fail")
-            # 失败: 材料已扣, result_items 列出损失的食材供客户端展示
+            # 失败返还食材(精力不返还)，并额外发放一份黑暗料理。
+            refunds = []
             for ingredient in food.get("cook_food_items", ()):
                 ing_id = ingredient.get("food_item_i_d", 0)
                 ing_count = ingredient.get("food_item_count", 0)
-                ing_detail = make_item(ing_id, ing_count, session.player_id)
-                if isinstance(ing_detail, ItemDetail):
-                    result.result_items.add().CopyFrom(ing_detail)
+                if ing_id and ing_count > 0:
+                    refunds.append((ing_id, ing_count))
+            refunds.append((_DARK_FOOD_ID, 1))
+            item_mgr.grant_items(
+                session.player_id,
+                refunds,
+                rsp_items=result.result_items,
+                pack_notice=rsp1,
+                session=session,
+            )
+            # 黑暗料理属于已获得的烹饪成品，推进其专属菜谱成就；
+            # 失败本身不计入普通成功烹饪次数。
+            achieve_track.add(session, 20, match=_DARK_FOOD_ID)
 
         session.send(MsgId.CookingFoodRsp, rsp, packet_id)
         session.send(MsgId.PackNotice, rsp1, 0)

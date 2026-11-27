@@ -962,6 +962,7 @@ def life_reward_index():
     if _LIFE_REWARDS is None:
         idx = {}
         sheets = (
+            ("Cooking", "cook_food", "cook_food_quest_rewards"),
             ("Fishing", "fishing_info", "fish_achieve_rewards"),
             ("Make", "make_item", "make_achieve_rewards"),
             ("Spin", "spin_item", "spin_achieve_rewards"),
