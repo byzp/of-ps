@@ -168,8 +168,6 @@ async def api_login(login: LoginRequest):
                 {"success": False, "msg": "Username is already used as a player name."}
             )
         db.set_players_info(player_id, "player_name", username)
-        if not Config.SKIP_QUESTS:
-            db.set_kv(player_id, "profile", "tutorial_pending", 1)
 
     success_url = "/loginSuccess.html?" + urlencode(
         {

@@ -13,9 +13,7 @@ logger = logging.getLogger(__name__)
 class Redirector:
     @staticmethod
     def _host_pattern() -> str:
-        resource_exclusion = (
-            "" if rd_res else r"(?!cdn-of\.inutan\.com\.?(?::\d+)?$)"
-        )
+        resource_exclusion = "" if rd_res else r"(?!cdn-of\.inutan\.com\.?(?::\d+)?$)"
         return rf"^{resource_exclusion}(?:[^.:]+\.)+inutan\.com\.?(?::\d+)?$"
 
     def load(self, loader) -> None:

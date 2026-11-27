@@ -44,12 +44,11 @@ class Handler(PacketHandler):
         )
         rsp.analysis_account_id = db.get_analysis_account_id(player_id)
         # rsp.server_time_zone # int(datetime.now(timezone.utc).astimezone().utcoffset().total_seconds())。。
-        if not Config.SKIP_QUESTS and (
-            not rsp.player_name
-            or db.get_kv(player_id, "profile", "tutorial_pending", 0)
-        ):
+        if rsp.player_name == "" and not Config.SKIP_QUESTS:
             session.scene_id = 100  # 新玩家
             session.channel_id = player_id
+            db.set_players_info(player_id, "player_name", "p"+str(player_id))
+            rsp.player_name="p"+str(player_id)
         else:
             session.scene_id = scene_data.get_scene_id(player_id)
             session.channel_id = scene_data.get_channel_id(player_id)
