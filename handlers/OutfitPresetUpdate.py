@@ -39,7 +39,13 @@ class Handler(PacketHandler):
             return
         chr = Character()
         chr.ParseFromString(chars[0])
-        chr.outfit_presets[req.preset.preset_index].CopyFrom(req.preset)
+        target = next(
+            (p for p in chr.outfit_presets if p.preset_index == req.preset.preset_index),
+            None,
+        )
+        if target is None:
+            target = chr.outfit_presets.add()
+        target.CopyFrom(req.preset)
         db.set_character(session.player_id, req.char_id, chr.SerializeToString())
 
         # 广播场景数据

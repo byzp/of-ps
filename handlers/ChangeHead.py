@@ -19,7 +19,6 @@ class Handler(PacketHandler):
         _heads = {
             h.get("head_i_d")
             for h in res.get("Head", {}).get("head", {}).get("datas", [])
-            if h.get("is_show")
         }
         if _heads and req.head not in _heads:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
