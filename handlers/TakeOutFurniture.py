@@ -12,6 +12,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from server import scene_data
+from server import furniture_state
 
 """
 # 收回家具 1697 1698
@@ -55,6 +56,9 @@ class Handler(PacketHandler):
 
         db.del_furniture(
             session.scene_id, session.channel_id, session.player_id, req.furniture_id
+        )
+        furniture_state.untrack(
+            session, session.scene_id, session.channel_id, req.furniture_id
         )
 
         # 归还家具道具(客户端勾选"放入背包")

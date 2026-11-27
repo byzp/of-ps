@@ -11,12 +11,16 @@ from proto.net_pb2 import (
     ItemDetail,
     PackNotice,
     PlayerBuffNotice as _PBN,
+    SceneActionType,
+    ServerSceneSyncDataNotice,
     StatusCode,
 )
 import utils.db as db
-from utils import achieve_track
+from utils import achieve_track, global_buff
 from utils import item_mgr
 from utils.res_loader import res
+from server import scene_data
+from network.remote_link import rsend
 
 
 @packet_handler(MsgId.ItemUseReq)
@@ -98,6 +102,35 @@ class Handler(PacketHandler):
             achieve_track.report(session, "stamina_drink", amount=req.num)
         elif req.item_id == 11:
             achieve_track.report(session, "energy_drink", amount=req.num)
+
+        global_buff_data = global_buff.apply_item(
+            session.player_id, req.item_id, req.num
+        )
+        if global_buff_data is not None:
+            buff_id, end_time = global_buff_data
+            if buff_id not in session.scene_player.global_buff_ids:
+                session.scene_player.global_buff_ids.append(buff_id)
+            notice = _PBN(status=StatusCode.StatusCode_OK)
+            player_buff = notice.player_buffs.add()
+            player_buff.system_type = 1
+            buff = player_buff.buff_lst.add()
+            buff.buff_id = buff_id
+            buff.end_time = end_time
+            session.send(MsgId.PlayerBuffNotice, notice, 0)
+
+            scene_notice = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
+            data_notice = scene_notice.data.add()
+            data_notice.player_id = session.player_id
+            server_data = data_notice.server_data.add()
+            server_data.action_type = SceneActionType.SceneActionType_ADD_GOLBAL_BUFF
+            server_data.player.CopyFrom(session.scene_player)
+            scene_data.up_scene_action(session.scene_id, session.channel_id, scene_notice)
+            if session.player_id < 1010000:
+                rsend(
+                    MsgId.ServerSceneSyncDataNotice,
+                    scene_notice,
+                    [session.scene_id, session.channel_id],
+                )
 
         if _tag == 32:
             _relate = next(

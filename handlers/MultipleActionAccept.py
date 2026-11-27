@@ -11,6 +11,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils.res_loader import res
 from server.scene_data import get_session
+from network.remote_link import rsend
 
 
 @packet_handler(MsgId.MultipleActionAcceptReq)
@@ -46,17 +47,20 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         session.send(MsgId.MultipleActionAcceptRsp, rsp, packet_id)  # 1977,1978
 
-        # 接受多人动作邀请后, 向同场景频道广播动作达成
-        if req.status == StatusCode.StatusCode_OK:
-            notice = SendMultipleActionCompleteNotice()
-            notice.status = StatusCode.StatusCode_OK
-            notice.action_id = req.action_id
-            notice.from_player_id = req.from_player_id
-            notice.action_player_ids.append(req.from_player_id)
-            notice.action_player_ids.append(session.player_id)
-            for s in get_session():
-                if (
-                    s.scene_id == session.scene_id
-                    and s.channel_id == session.channel_id
-                ):
-                    s.send(MsgId.SendMultipleActionCompleteNotice, notice, 0)  # 1980
+        # 接受多人动作邀请后, 向同场景频道广播动作达成。Req.status
+        # 不是接受结果；收到此请求本身就是客户端的接受动作。
+        notice = SendMultipleActionCompleteNotice()
+        notice.status = StatusCode.StatusCode_OK
+        notice.action_id = req.action_id
+        notice.from_player_id = req.from_player_id
+        notice.action_player_ids.append(req.from_player_id)
+        notice.action_player_ids.append(session.player_id)
+        for s in get_session():
+            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
+                s.send(MsgId.SendMultipleActionCompleteNotice, notice, 0)  # 1980
+        if session.player_id < 1010000:
+            rsend(
+                MsgId.SendMultipleActionCompleteNotice,
+                notice,
+                [session.scene_id, session.channel_id],
+            )

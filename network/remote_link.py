@@ -9,6 +9,7 @@ import random
 import struct
 from datetime import datetime
 from config import Config
+from network.msg_id import MsgId
 from network.game_session import GameSession, snappy
 from proto.net_pb2 import (
     LinkNegotiate,
@@ -21,9 +22,13 @@ from proto.net_pb2 import (
     PlayerSceneSyncDataNotice,
     PlayerInfo,
     ScenePlayer,
+    SceneInterActionPlayStatusNotice,
+    SendMultipleActionCompleteNotice,
+    PlayMusicNoteRsp,
 )
 from server.scene_data import (
     get_session,
+    get_scene_sessions,
     up_action,
     up_scene_action,
     up_chat_msg,
@@ -479,6 +484,26 @@ def _handle_data(origin, datas, mid, payload):
         rsp.ParseFromString(payload)
         rsp.msg.player_id = _trans_id(origin, rsp.msg.player_id)
         up_chat_msg(datas[0], datas[1], datas[2], rsp)
+    elif mid == 1922:
+        rsp = SceneInterActionPlayStatusNotice()
+        rsp.ParseFromString(payload)
+        rsp.player_id = _trans_id(origin, rsp.player_id)
+        for session in get_scene_sessions(datas[0], datas[1]):
+            session.send(MsgId.SceneInterActionPlayStatusNotice, rsp, 0)
+    elif mid == 1980:
+        rsp = SendMultipleActionCompleteNotice()
+        rsp.ParseFromString(payload)
+        rsp.from_player_id = _trans_id(origin, rsp.from_player_id)
+        ids = [_trans_id(origin, player_id) for player_id in rsp.action_player_ids]
+        del rsp.action_player_ids[:]
+        rsp.action_player_ids.extend(ids)
+        for session in get_scene_sessions(datas[0], datas[1]):
+            session.send(MsgId.SendMultipleActionCompleteNotice, rsp, 0)
+    elif mid == MsgId.PlayMusicNoteRsp:
+        rsp = PlayMusicNoteRsp.FromString(payload)
+        rsp.player_id = _trans_id(origin, rsp.player_id)
+        for session in get_scene_sessions(datas[0], datas[1]):
+            session.send(MsgId.PlayMusicNoteRsp, rsp, 0)
     elif mid == 1206:
         rsp = PlayerSceneSyncDataNotice()
         rsp.ParseFromString(payload)
@@ -843,6 +868,8 @@ class RemoteSession(GameSession):
             server_name, self.scene_player.player_id
         )
         self.pos = {}
+        self.temp_furnitures = {}
+        self.temp_furniture_lock = threading.RLock()
         self.running = True
         self.verified = True
         self.logged_in = True

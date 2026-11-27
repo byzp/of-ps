@@ -70,6 +70,8 @@ class GameSession:
         "pos",
         "drop_items",
         "drop_lock",
+        "temp_furnitures",
+        "temp_furniture_lock",
         "color_data",
         "fishing",
         "dungeon",
@@ -117,6 +119,8 @@ class GameSession:
         self.pos = {}
         self.drop_items = {}
         self.drop_lock = threading.RLock()
+        self.temp_furnitures = {}
+        self.temp_furniture_lock = threading.RLock()
         self.color_data = [None, None, PosColor()]
         self.fishing = False
         self.dungeon = [0, 0, 0, -1]
@@ -305,10 +309,17 @@ class GameSession:
             if not self.running:
                 return
             self.running = False
+        from server.furniture_state import reclaim
+
         try:
-            self._loop.call_soon_threadsafe(self._close_from_loop)
-        except RuntimeError:
-            pass
+            reclaim(self)
+        except Exception:
+            logger.exception("Failed to reclaim temporary furniture for %s", self.player_id)
+        finally:
+            try:
+                self._loop.call_soon_threadsafe(self._close_from_loop)
+            except RuntimeError:
+                pass
 
     def _close_from_loop(self):
         self._send_event.set()

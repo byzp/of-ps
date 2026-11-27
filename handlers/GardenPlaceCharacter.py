@@ -16,6 +16,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils.pb_create import (
     make_SceneCharacterOutfitPreset,
+    make_scene_placed_characters,
     _effective_outfit_preset,
 )
 from server import scene_data
@@ -71,15 +72,11 @@ def _placed_notice(player_id, character_id, furniture_id, seat_id, remove=False)
 
 def replay_placements(session):
     """进入花园/打开花园面板时重放全部已放置角色(客户端恢复椅子上的角色)"""
-    placements = load_placements(session.player_id)
-    for seat_key, character_id in sorted(placements.items()):
-        parts = seat_key.split(":")
-        if len(parts) != 2 or not all(p.isdecimal() for p in parts):
-            continue
-        furniture_id, seat_id = int(parts[0]), int(parts[1])
-        notice = _placed_notice(
-            session.player_id, int(character_id), furniture_id, seat_id
-        )
+    if session.scene_id != 9999:
+        return
+    for character in make_scene_placed_characters(session.channel_id):
+        notice = GardenPlaceCharacterNotice(status=StatusCode.StatusCode_OK)
+        notice.character.CopyFrom(character)
         session.send(MsgId.GardenPlaceCharacterNotice, notice, 0)
 
 

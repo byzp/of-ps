@@ -18,7 +18,7 @@ from proto.net_pb2 import (
 from network.msg_id import MsgId
 
 import utils.db as db
-from utils import achieve_track
+from utils import achieve_track, chat_expression
 from utils.pb_create import make_item
 from utils.res_loader import res
 
@@ -57,9 +57,9 @@ def get_num(player_id, item_id):
     return detail.main_item.base_item.num
 
 
-def grant_character(player_id, char_id, item, pack_notice=None) -> bool:
+def grant_character(player_id, char_id, item, pack_notice=None, repeat_num=1) -> bool:
     """获得角色: 未拥有则入库并填入 item(角色分支), 返回 False;
-    已拥有则按 Character.repeat_item_i_d 转换为碎片填入 item, 返回 True。"""
+    已拥有则按 Character.repeat_item_i_d 发 repeat_num 份碎片填入 item，返回 True。"""
     _mark_got(player_id, char_id)
     owned = False
     for blob in db.get_characters(player_id):
@@ -87,7 +87,7 @@ def grant_character(player_id, char_id, item, pack_notice=None) -> bool:
         if e.get("i_d") == char_id:
             repeat = int(e.get("repeat_item_i_d", 0) or 0)
             break
-    item.CopyFrom(grant_single_item(player_id, repeat or 101, 1))
+    item.CopyFrom(grant_single_item(player_id, repeat or 101, repeat_num))
     return True
 
 
@@ -251,6 +251,8 @@ def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=Non
             total.CopyFrom(detail)
             total.main_item.is_new = gained_new
             pack_notice.items.add().CopyFrom(total)
+    if _tag_of(item_id) == EBagItemTag.EBagItemTag_Expression:
+        chat_expression.notify_granted(player_id, [item_id])
     return detail
 
 
@@ -382,6 +384,12 @@ def grant_items(
             session.send(MsgId.PlayerUnlockFunctionNotice, unlock_notice, 0)
     if auto_notice is not None and auto_notice.items:
         session.send(MsgId.PackNotice, auto_notice, 0)
+    expressions = [
+        item_id for item_id, num in reward_list
+        if num > 0 and _tag_of(item_id) == EBagItemTag.EBagItemTag_Expression
+    ]
+    if expressions:
+        chat_expression.notify_granted(player_id, expressions, session)
     if session is not None:
         for ability_id in new_abilities:
             notice = PlayerAbilityUnlockNotice()

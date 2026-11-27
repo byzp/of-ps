@@ -10,6 +10,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from server import scene_data as _sd
+from server import furniture_state
 import utils.db as db
 from utils import achieve_track
 from utils.res_loader import res
@@ -94,6 +95,14 @@ class Handler(PacketHandler):
             req.furniture_id,
             furniture_details.SerializeToString(),
         )
+        if furniture_state.is_temporary_location(session):
+            furniture_state.track(
+                session,
+                session.scene_id,
+                session.channel_id,
+                req.furniture_id,
+                req.furniture_item_id,
+            )
 
         session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
         session.send(MsgId.PackNotice, rsp1, 0)

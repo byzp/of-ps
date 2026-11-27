@@ -1,10 +1,7 @@
-from utils import achieve_track as _at
-
-from handlers.GardenPlaceCharacter import replay_placements
-
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 from config import Config
+from handlers.GardenPlaceCharacter import replay_placements
 
 from proto.net_pb2 import (
     ChangeSceneChannelReq,
@@ -15,11 +12,13 @@ from proto.net_pb2 import (
     PackNotice,
     SceneActionType,
     ChatMsgRecordInitNotice,
+    Vector3,
 )
 
 import server.scene_data as scene_data
+from server import furniture_state
 import utils.db as db
-from utils.res_loader import res
+from utils.res_loader import table_rows
 from utils import refresh
 from utils import mail_rewards
 from utils.pb_create import make_SceneDataNotice
@@ -31,18 +30,6 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = ChangeSceneChannelReq()
         req.ParseFromString(data)
-
-        # 场景须在 Scene.scene 配置内(含花园 9999)
-        _scenes = {
-            sc["i_d"]
-            for sc in res.get("Scene", {}).get("scene", {}).get("datas", [])
-            if isinstance(sc, dict)
-        }
-        if _scenes and req.scene_id not in _scenes:
-            rsp = ChangeSceneChannelRsp()
-            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
-            session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
-            return
 
         # 定向加入他人频道: 先验目标可达性, 失败回 BAD_REQ + 场景/频道
         # 回显, 且不得产生离开广播
@@ -61,6 +48,25 @@ class Handler(PacketHandler):
                 session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
                 return
 
+        # 好友传送可能不带场景或带旧场景，必须先查在线目标再校验目的地。
+        scene_id = target_sid.scene_id if target_sid is not None else req.scene_id
+        channel_id = (
+            target_sid.channel_id if target_sid is not None
+            else req.channel_label or session.player_id
+        )
+        scenes = {
+            int(row["i_d"]) for row in table_rows("Scene", "scene")
+            if isinstance(row, dict) and isinstance(row.get("i_d"), (int, str))
+        }
+        if scene_id not in scenes:
+            rsp = ChangeSceneChannelRsp(status=StatusCode.StatusCode_CFG_NOT_FOUND)
+            session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
+            return
+        if target_sid is not None:
+            target_pos, target_rot = Vector3(), Vector3()
+            target_pos.CopyFrom(target_sid.scene_player.team.char1.pos)
+            target_rot.CopyFrom(target_sid.scene_player.team.char1.rot)
+
         # 向其他玩家广播离开事件
         notice = ServerSceneSyncDataNotice()
         notice.status = StatusCode.StatusCode_OK
@@ -70,30 +76,34 @@ class Handler(PacketHandler):
         sd.action_type = SceneActionType.SceneActionType_LEAVE
         scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
 
-        if req.scene_id == 9999:
+        if scene_id == 9999:
             mail_rewards.settle_temp_pack(session)
-        if req.scene_id != session.scene_id:
-            mail_rewards.recover_drops(session)
         if (
-            session.scene_id == Config.TUTORIAL_SCENE_ID
-            and req.scene_id != session.scene_id
+            furniture_state.is_temporary_location(session)
+            and (scene_id, channel_id) != (session.scene_id, session.channel_id)
         ):
-            db.del_kv(session.player_id, "profile", "tutorial_pending")
-        session.scene_id = req.scene_id
+            furniture_state.reclaim(session)
+        if scene_id != session.scene_id:
+            mail_rewards.recover_drops(session)
+        session.scene_id = scene_id
+        session.channel_id = channel_id
         if target_sid is not None:
-            session.channel_id = target_sid.channel_id
-        else:
-            session.channel_id = req.channel_label or session.player_id
+            # 复制目标坐标，避免场景初始化恢复请求玩家的旧位置或出生点。
+            session.pos[scene_id] = target_pos
+            session.scene_player.team.char1.rot.CopyFrom(target_rot)
 
         # 主线任务条件: 进入指定空间
 
-        _at.report(session, "scene_enter", match=req.scene_id)
+        achieve_track.report(session, "scene_enter", match=scene_id)
 
         rsp = ChangeSceneChannelRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        rsp.scene_id = req.scene_id
+        rsp.scene_id = scene_id
         rsp.channel_id = session.channel_id
+        rsp.channel_label = session.channel_id
+        if target_sid is not None:
+            rsp.target_player_id = target_sid.player_id
 
         # 成就: 切换频道
         achieve_track.report(session, "channel_switch")
@@ -116,10 +126,8 @@ class Handler(PacketHandler):
                     setattr(t1, k, v)
             session.send(MsgId.ChatMsgRecordInitNotice, rsp2, packet_id)
 
-        # 回花园时将临时背包物品更新到仓库
-        if req.scene_id == 9999:
-            # 重放花园已放置角色(客户端恢复椅子角色显示)
-
+        # 回花园时重放已放置角色，恢复座位上的角色显示。
+        if scene_id == 9999:
             replay_placements(session)
 
         # 广播加入消息

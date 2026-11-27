@@ -3,6 +3,7 @@ from server.scene_data import get_session
 import datetime as _dt
 
 import calendar
+import json
 import time
 from proto.net_pb2 import (
     Vector3,
@@ -15,6 +16,8 @@ from proto.net_pb2 import (
     EBagItemTag,
     StatusCode,
     SceneDataNotice,
+    ScenePlayer,
+    ScenePlacedCharacter,
     PBCollectionRewardData,
     PlayerBriefInfo,
     Quest,
@@ -33,7 +36,7 @@ from utils.res_loader import res
 import random
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
-from utils import flag_config, flag_state, collection_state, weather
+from utils import flag_config, flag_state, collection_state, weather, global_buff
 from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids
 
@@ -46,6 +49,9 @@ def make_ScenePlayer(session):
 
     player.food_buff_ids.clear()
     player.global_buff_ids.clear()
+    player.global_buff_ids.extend(
+        sorted(global_buff.active(session.player_id).keys())
+    )
 
     birthday_str, char_ids = db.get_players_info(session.player_id, "birthday,team")
     if birthday_str:
@@ -893,6 +899,32 @@ def make_scene_treasure_boxes(session, include_dynamic=True):
     return boxes
 
 
+def make_scene_placed_characters(player_id):
+    """Restore the garden owner's characters, including seat zero and signed IDs."""
+    raw = db.get_kv(player_id, "garden", "placements", b"")
+    if not raw:
+        return []
+    placements = json.loads(raw)
+    if not isinstance(placements, dict):
+        return []
+    result = []
+    for key, character_id in sorted(placements.items()):
+        parts = key.split(":")
+        if len(parts) != 2:
+            continue
+        furniture_id, seat_id = map(int, parts)
+        character = ScenePlacedCharacter(
+            character_id=int(character_id), furniture_id=furniture_id, seat_id=seat_id
+        )
+        owned = db.get_characters(player_id, character.character_id)
+        if owned:
+            preset = _effective_outfit_preset(Character.FromString(owned[0]))
+            if preset is not None:
+                make_SceneCharacterOutfitPreset(player_id, preset, character.outfit_preset)
+        result.append(character)
+    return result
+
+
 def make_SceneDataNotice(session):
     rsp = SceneDataNotice()
     rsp.status = StatusCode.StatusCode_OK
@@ -920,6 +952,30 @@ def make_SceneDataNotice(session):
                 rot.y = int(i["Born"][0]["Rotation"]["y"] * 100)
                 break
     data.players.add().CopyFrom(session.scene_player)
+    if session.scene_id == 9999 and session.channel_id != session.player_id:
+        owner_session = next(
+            (
+                other
+                for other in scene_data.get_session()
+                if other.player_id == session.channel_id
+                and other.scene_id == session.scene_id
+                and other.channel_id == session.channel_id
+            ),
+            None,
+        )
+        if owner_session and not any(
+            player.player_id == owner_session.scene_player.player_id
+            for player in data.players
+        ):
+            data.players.add().CopyFrom(owner_session.scene_player)
+        elif owner_session is None:
+            owner_info = db.get_players_info(session.channel_id, "player_name,team")
+            if owner_info:
+                owner = ScenePlayer(
+                    player_id=session.channel_id, player_name=owner_info[0]
+                )
+                owner.team.CopyFrom(make_SceneTeam(session.channel_id, owner_info[1]))
+                data.players.add().CopyFrom(owner)
     for collection_type, items in collection_state.scene_items(
         session.player_id, session.scene_id
     ).items():
@@ -935,6 +991,8 @@ def make_SceneDataNotice(session):
         data.scene_garden_data.garden_furniture_info_map[furniture[3]].ParseFromString(
             furniture[4]
         )
+    if session.scene_id == 9999:
+        data.placed_characters.extend(make_scene_placed_characters(session.channel_id))
     unlocked_flags = flag_state.visible_ids(session.player_id)
     for m in flag_config.flag_rows():
         if m.get("scene_i_d") != session.scene_id:
@@ -972,7 +1030,7 @@ def make_SceneDataNotice(session):
                 if battle.type == 1:
                     battle.voice_id = Config.SCENIC_VOICE_IDS.get(relation_id, 0)
     for i in scene_data.get_scene_player(session.scene_id, session.channel_id):
-        if i.player_id != session.player_id:
+        if not any(player.player_id == i.player_id for player in data.players):
             data.players.add().CopyFrom(i)
     data.channel_id = session.channel_id
     data.tod_time = int(notice_sync.tod_time)

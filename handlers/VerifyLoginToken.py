@@ -10,6 +10,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from server.scene_data import _session_list as session_list, lock_session
 from config import Config
+from server import furniture_state
 
 
 @packet_handler(MsgId.VerifyLoginTokenReq)
@@ -40,6 +41,7 @@ class Handler(PacketHandler):
                     rsp1.reason = PlayerOfflineReason.PlayerOfflineReason_ANOTHER_LOGIN
                     if i.running == True and i.logged_in == True:
                         i.send(MsgId.PlayerOfflineRsp, rsp1, 0)
+                        furniture_state.reclaim(i)
                         i.running = False
                         session_list.remove(i)
                         break

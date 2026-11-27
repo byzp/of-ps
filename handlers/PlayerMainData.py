@@ -50,7 +50,7 @@ from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer
 from utils import quest_track
-from utils import activity_state
+from utils import activity_state, chat_expression, global_buff
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
 from server.scene_data import up_scene_action
@@ -119,7 +119,12 @@ class Handler(PacketHandler):
         # 无 quest_id 的任务追踪条目
         rsp.quest_detail.quests.extend(activity_state.quest_trackers(player_id))
 
-        rsp.player_buffs.add().system_type = PlayerBuff.BuffSystemType_GLOBAL
+        global_buffs = rsp.player_buffs.add()
+        global_buffs.system_type = PlayerBuff.BuffSystemType_GLOBAL
+        for buff_id, end_time in sorted(global_buff.active(player_id).items()):
+            buff = global_buffs.buff_lst.add()
+            buff.buff_id = buff_id
+            buff.end_time = end_time
         rsp.un_save_outfit_dye_scheme.CopyFrom(UnSaveOutfitDyeScheme())
         if Config.SKIP_QUESTS:
             # 跳过任务模式: 全解锁 + 高倍掉落
@@ -204,6 +209,7 @@ class Handler(PacketHandler):
 
         # 场景状态紧随初始物品，功能和活动初始化在其后。
         session.send(MsgId.SceneDataNotice, make_SceneDataNotice(session), 0)
+        chat_expression.send_login_notice(session)
 
         rsp = ShopInitNotice()
         rsp.status = StatusCode.StatusCode_OK
