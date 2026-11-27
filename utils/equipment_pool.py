@@ -2,7 +2,6 @@
 
 from functools import lru_cache
 
-from config import Config
 from utils.res_loader import res
 
 
@@ -49,11 +48,7 @@ def random_equipment_ids():
         name = labels[0]
         if not isinstance(name, str) or not name.strip():
             continue
-        if (
-            name.strip()
-            .casefold()
-            .startswith(Config.RANDOM_EQUIPMENT_TEST_NAME_PREFIXES)
-        ):
+        if name.strip().casefold().startswith(("测试", "test")):
             continue
         eligible.add(item_id)
     return frozenset(eligible)

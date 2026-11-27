@@ -1,12 +1,10 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
-import pickle
-
 from proto.net_pb2 import GachaListReq, GachaListRsp, StatusCode
 from utils.res_loader import res
 from config import Config
-import utils.db as db
+from utils import gacha_state
 
 
 @packet_handler(MsgId.GachaListReq)
@@ -20,17 +18,5 @@ class Handler(PacketHandler):
             if not data:
                 continue
             tmp = rsp.gachas.add()
-            tmp.gacha_id = data["i_d"]
-            tmp.gacha_times = db.get_total_gacha_num(session.player_id, data["i_d"])
-            if data.get("big_guarantee_pool_i_d"):
-                cap = int(data.get("max_times", 0) or 70)
-                tmp.guarantee = max(
-                    0, cap - db.get_gacha_guarantee(session.player_id, data["i_d"])
-                )
-            # 自选UP物品(OptionalUpPoolItem 持久化)
-            raw = db.get_kv(session.player_id, "gacha_optional_up", str(data["i_d"]))
-            if raw:
-                up = pickle.loads(raw)
-                tmp.optional_up_item = up.get("item_id", 0)
-                tmp.choose_pool_id = up.get("pool_id", 0)
+            gacha_state.fill_info(session.player_id, gacha_id, data, tmp)
         session.send(MsgId.GachaListRsp, rsp, packet_id)  # 1443,1444

@@ -1395,6 +1395,14 @@ def get_gacha_records(player_id, gacha_id, page=1, page_size=5):
     return cur.fetchall()
 
 
+def get_gacha_history(player_id):
+    """按实际抽取顺序返回 (gacha_id, item_id)，用于拆分旧共享保底。"""
+    return db.execute(
+        "SELECT gacha_id, item_id FROM gacha_record WHERE player_id=? ORDER BY id",
+        (player_id,),
+    ).fetchall()
+
+
 def get_total_gacha_num(player_id, gacha_id):
     cur = db.execute(
         "SELECT COUNT(*) FROM gacha_record WHERE player_id=? AND gacha_id=?",

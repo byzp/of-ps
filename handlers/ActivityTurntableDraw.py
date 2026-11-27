@@ -10,35 +10,21 @@ from proto.net_pb2 import (
     ActivityTurntableDrawRsp,
     StatusCode,
     PackNotice,
+    ActivityTurntableDataNotice,
 )
 import utils.db as db
-from utils.res_loader import res
-from utils.activity_state import template_id
+from utils import achieve_track, activity_state, item_mgr
+from utils.res_loader import table_rows
 
 """
-# 活动转盘抽奖 2635 2636
-配置来源 ActivityTurntable.json:
-- activity_turntable(i_d=活动 id): turntable_pool_i_d 奖池, cost_item_i_d 抽奖消耗道具,
-  first_one_need_item_num 首抽消耗数量 / one_need_item_num 每抽消耗数量
-  (首抽 6 后续 1, 语义按字段名推断)
-- turntable_pool.turntable_pool_item: {index 格子号, item_i_d, item_num,
-  limit_num 该格可抽次数, weight 权重, is_special}
-抽奖记录持久化到 turntable_record 表, 兼作各格 limit_num 的已抽计数
+# 活动扭蛋 2635 2636：首个单抽按 TurntableFirstOneNeed 使用菱石，
+# 十连不使用单抽折扣；主题款抽完后赠送剩余库存，未使用抽数不扣币。
+# 记录兼作库存计数，抽取后同步 ActivityTurntableDataNotice。
 """
 
 
 def _turntable_cfg(activity_id):
-    for row in res["ActivityTurntable"]["activity_turntable"]["datas"]:
-        if row.get("i_d") == template_id(activity_id):
-            return row
-    return None
-
-
-def _pool_items(pool_id):
-    for row in res["ActivityTurntable"]["turntable_pool"]["datas"]:
-        if row.get("i_d") == pool_id:
-            return row.get("turntable_pool_item", ())
-    return ()
+    return activity_state.turntable_config(activity_id)
 
 
 @packet_handler(MsgId.ActivityTurntableDrawReq)
@@ -46,21 +32,34 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = ActivityTurntableDrawReq()
         req.ParseFromString(data)
+        with activity_state.turntable_lock(session.player_id):
+            self._draw(session, req, packet_id)
 
+    def _draw(self, session, req, packet_id):
         rsp = ActivityTurntableDrawRsp()
         rsp.activity_id = req.activity_id
 
         cfg = _turntable_cfg(req.activity_id)
-        items = _pool_items(cfg.get("turntable_pool_i_d")) if cfg else ()
+        items = activity_state.turntable_pool_items(cfg)
         if not items:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)  # 2635,2636
             return
 
-        draw_times = min(max(req.draw_times, 1), Config.TURNTABLE_MAX_DRAW_TIMES)
-        cost_item = cfg.get("cost_item_i_d", 0)
-        first_num = cfg.get("first_one_need_item_num", 0)
-        one_num = cfg.get("one_need_item_num", 0)
+        if not 1 <= req.draw_times <= Config.TURNTABLE_MAX_DRAW_TIMES:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+            return
+        cost_item, one_num = cfg.get("cost_item_i_d"), cfg.get("one_need_item_num")
+        if not isinstance(cost_item, (int, str)) or not isinstance(one_num, (int, str)):
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+            return
+        cost_item, one_num = int(cost_item), int(one_num)
+        if cost_item <= 0 or one_num <= 0:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+            return
 
         pack = PackNotice()
         pack.status = StatusCode.StatusCode_OK
@@ -69,14 +68,16 @@ class Handler(PacketHandler):
         used = db.get_turntable_used_counts(session.player_id, req.activity_id)
         is_first = not db.has_turntable_drawn(session.player_id, req.activity_id)
 
-        # 按剩余可抽格子规划本次抽取
+        themes = [item for item in items if item["is_special"]]
+        # 先规划有偿抽取，主题款耗尽时立即停止，不扣未使用的抽数。
         plan = []
-        for _ in range(draw_times):
+        for _ in range(req.draw_times):
+            if themes and all(used.get(it["index"], 0) >= it["limit_num"] for it in themes):
+                break
             avail = [
                 it
                 for it in items
-                if used.get(it.get("index", 0), 0) < it.get("limit_num", 0)
-                or not it.get("limit_num", 0)  # limit_num 缺省视为不限
+                if used.get(it["index"], 0) < it["limit_num"]
             ]
             if not avail:
                 break
@@ -85,40 +86,59 @@ class Handler(PacketHandler):
                 hit = random.choices(avail, weights=weights)[0]
             else:
                 hit = random.choice(avail)
-            used[hit.get("index", 0)] = used.get(hit.get("index", 0), 0) + 1
+            used[hit["index"]] = used.get(hit["index"], 0) + 1
             plan.append(hit)
 
-        if not plan:
+        gifts = []
+        if themes and all(used.get(it["index"], 0) >= it["limit_num"] for it in themes):
+            for it in items:
+                remaining = max(0, it["limit_num"] - used.get(it["index"], 0))
+                gifts.extend([it] * remaining)
+        if not plan and not gifts:
             rsp.status = StatusCode.StatusCode_TURNTABLE_NO_REWARD_REMAIN
             session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)  # 2635,2636
             return
 
-        # 抽奖消耗: 首抽 first_one_need_item_num, 之后每抽 one_need_item_num
-        cost = (first_num if is_first else one_num) + (len(plan) - 1) * one_num
-        if cost_item and not db.consume_item(session.player_id, cost_item, cost, pack):
-            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-            session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)  # 2635,2636
-            return
-
-        # 写入持久化抽奖记录, 供 ActivityTurntableRecord 查询及 limit_num 计数
-        now = int(time.time())
-        for it in plan:
-            db.add_turntable_record(
-                session.player_id,
-                req.activity_id,
-                it.get("index", 0),
-                it.get("item_i_d", 0),
-                it.get("item_num", 0),
-                now,
+        costs = [(cost_item, len(plan) * one_num)] if plan else []
+        if plan and is_first and req.draw_times == 1:
+            values = next(
+                (row.get("values") for row in table_rows("GlobalConfig", "config")
+                 if isinstance(row, dict) and row.get("key") == "TurntableFirstOneNeed"),
+                None,
             )
+            if (
+                not isinstance(values, (list, tuple)) or len(values) != 2
+                or any(not isinstance(value, (int, str)) for value in values)
+            ):
+                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+                return
+            first_item, first_num = map(int, values)
+            if first_item <= 0 or first_num <= 0:
+                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+                return
+            costs = [(first_item, first_num)]
 
-        rsp.status = StatusCode.StatusCode_OK
-        rewards = []
-        for it in plan:
-            rsp.reward_indexes.append(it.get("index", 0))
-            if it.get("item_i_d") and it.get("item_num", 0) > 0:
+        with achieve_track.batch(session):
+            if not item_mgr.consume_items(session.player_id, costs, pack_notice=pack, session=session):
+                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+                return
+            now = int(time.time())
+            rewards = []
+            for it in plan + gifts:
+                db.add_turntable_record(
+                    session.player_id, req.activity_id, it["index"], it["item_i_d"], it["item_num"], now
+                )
                 rewards.append((it["item_i_d"], it["item_num"]))
-        db.grant_rewards(session.player_id, rewards, rsp.rewards, pack)
-
-        session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)  # 2635,2636
-        session.send(MsgId.PackNotice, pack, 0)
+            rsp.status = StatusCode.StatusCode_OK
+            rsp.reward_indexes.extend(it["index"] for it in plan)
+            item_mgr.grant_items(
+                session.player_id, rewards, rsp_items=rsp.rewards, pack_notice=pack, session=session
+            )
+            session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+            session.send(MsgId.PackNotice, pack, 0)
+            notice = ActivityTurntableDataNotice(status=StatusCode.StatusCode_OK)
+            activity_state.fill_turntable_info(session.player_id, req.activity_id, notice.activities.add())
+            session.send(MsgId.ActivityTurntableDataNotice, notice, 0)

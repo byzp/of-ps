@@ -2,15 +2,21 @@
 
 from datetime import datetime
 import time
+import threading
 
 from config import Config
 from proto import net_pb2 as pb
 from network.msg_id import MsgId
 import utils.db as db
 from utils import achieve_track, refresh
-from utils.res_loader import res
+from utils.res_loader import find_row, res, table_rows
 
 _PERIOD_SPECS = None
+_TURNTABLE_LOCKS = {}
+
+
+def turntable_lock(player_id):
+    return _TURNTABLE_LOCKS.setdefault(player_id, threading.RLock())
 
 
 def period_specs():
@@ -96,15 +102,72 @@ def template_id(activity_id):
     override = Config.ACTIVITY_INSTANCES.get(activity_id)
     if override:
         return override[1]
-    row = next(
-        (
-            r
-            for r in res["Activity"]["activity"]["datas"]
-            if r.get("i_d") == activity_id
-        ),
-        None,
-    )
-    return row.get("activity_i_d", activity_id) if row else activity_id
+    row = find_row("Activity", "activity", activity_id)
+    value = row.get("activity_i_d", activity_id) if row else activity_id
+    return int(value) if isinstance(value, (int, str)) else activity_id
+
+
+def turntable_config(activity_id):
+    return find_row("ActivityTurntable", "activity_turntable", template_id(activity_id))
+
+
+def turntable_pool_items(config):
+    """校验有限扭蛋库存及奖励；配置缺失或形状错误返回空序列。"""
+    pool_id = config.get("turntable_pool_i_d") if isinstance(config, dict) else None
+    if not isinstance(pool_id, (int, str)):
+        return ()
+    pool = find_row("ActivityTurntable", "turntable_pool", int(pool_id))
+    entries = pool.get("turntable_pool_item") if pool else None
+    if not isinstance(entries, (list, tuple)) or not entries:
+        return ()
+    item_ids = {
+        int(row["i_d"]) for row in table_rows("Item", "item")
+        if isinstance(row, dict) and isinstance(row.get("i_d"), (int, str))
+    }
+    result, indexes = [], set()
+    for entry in entries:
+        keys = ("index", "item_i_d", "item_num", "limit_num", "weight")
+        if not isinstance(entry, dict) or any(
+            not isinstance(entry.get(key), (int, str)) for key in keys
+        ):
+            return ()
+        item = {key: int(entry[key]) for key in keys}
+        special = entry.get("is_special", False)
+        if (
+            item["index"] <= 0 or item["index"] in indexes
+            or item["item_i_d"] not in item_ids or item["item_num"] <= 0
+            or item["limit_num"] <= 0 or item["weight"] < 0
+            or not isinstance(special, bool)
+        ):
+            return ()
+        indexes.add(item["index"])
+        item["is_special"] = special
+        result.append(item)
+    return tuple(result)
+
+
+def fill_turntable_info(player_id, activity_id, info, start=None, end=None):
+    """登录和抽取后同步同一份已持久化的剩余库存。"""
+    items = turntable_pool_items(turntable_config(activity_id))
+    if not items:
+        return False
+    if start is None or end is None:
+        window = next(
+            (entry for entry in active_instances() if entry[0] == activity_id and entry[1] == 6),
+            None,
+        )
+        start, end = window[-2:] if window else (0, 0)
+    info.activity_id, info.open_time, info.close_time = activity_id, start, end
+    with turntable_lock(player_id):
+        used = db.get_turntable_used_counts(player_id, activity_id)
+        first = not db.has_turntable_drawn(player_id, activity_id)
+    for item in items:
+        slot = info.items[item["index"]]
+        slot.index, slot.item_id, slot.item_num = item["index"], item["item_i_d"], item["item_num"]
+        slot.remain_count = max(0, item["limit_num"] - used.get(slot.index, 0))
+        slot.is_special = item["is_special"]
+    info.single_discount = first
+    return True
 
 
 def active_instances():
@@ -117,16 +180,23 @@ def active_instances():
         for aid, entry in Config.ACTIVITY_INSTANCES.items()
         if aid in Config.ACTIVITY_VISIBLE_IDS
     }
-    for row in res["Activity"]["activity"]["datas"]:
-        aid = row["i_d"]
+    for row in table_rows("Activity", "activity"):
+        if not isinstance(row, dict) or not isinstance(row.get("i_d"), (int, str)):
+            continue
+        aid = int(row["i_d"])
         kind = row.get("new_activity_type", 0)
         template = row.get("activity_i_d", aid)
+        if not isinstance(kind, (int, str)) or not isinstance(template, (int, str)):
+            continue
+        kind, template = int(kind), int(template)
         if (
-            aid not in Config.ACTIVITY_VISIBLE_IDS
+            (aid not in Config.ACTIVITY_VISIBLE_IDS and kind != 6)
             or aid in entries
             or aid in Config.INACTIVE_ACTIVITY_IDS
             or (kind, template) in replaced
         ):
+            continue
+        if kind == 6 and turntable_config(aid) is None:
             continue
         opening = row.get("opening_time")
         closing = row.get("closing_time")
@@ -143,8 +213,7 @@ def active_instances():
         entries[aid] = (kind, template, start, end)
     return [
         (aid, *entries[aid])
-        for aid in Config.ACTIVITY_VISIBLE_IDS
-        if aid in entries
+        for aid in entries
         for kind, template, start, end in (entries[aid],)
         if start <= now and (not end or now <= end)
     ]
@@ -391,35 +460,8 @@ def send_login_notices(session):
                 if key.startswith(f"{aid}:")
             )
         elif kind == 6:
-            row = next(
-                (
-                    r
-                    for r in res["ActivityTurntable"]["activity_turntable"]["datas"]
-                    if r["i_d"] == template
-                ),
-                {},
-            )
-            pool = next(
-                (
-                    r
-                    for r in res["ActivityTurntable"]["turntable_pool"]["datas"]
-                    if r["i_d"] == row.get("turntable_pool_i_d")
-                ),
-                {},
-            )
-            used = db.get_turntable_used_counts(pid, aid)
-            for item in pool.get("turntable_pool_item", ()):
-                slot = info.items[item["index"]]
-                slot.index, slot.item_id, slot.item_num = (
-                    item["index"],
-                    item["item_i_d"],
-                    item["item_num"],
-                )
-                slot.remain_count = max(
-                    0, item.get("limit_num", 0) - used.get(slot.index, 0)
-                )
-                slot.is_special = item.get("is_special", False)
-            info.single_discount = not db.has_turntable_drawn(pid, aid)
+            if not fill_turntable_info(pid, aid, info, start, end):
+                del notice.activities[-1]
     # 官服登录序列；未参与的玩法仍发送空状态通知。
     for kind in (4, 3, 2):
         notice = notices[kind]
