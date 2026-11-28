@@ -1,11 +1,3 @@
-import pickle as _pk
-
-import time as _t
-
-from proto.net_pb2 import Buff as _Buff
-
-from proto.net_pb2 import PlayerBuff as _PB
-
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 import time
@@ -15,9 +7,7 @@ from proto.net_pb2 import (
     PlayerMainDataRsp,
     StatusCode,
     PackNotice,
-    SceneDataNotice,
     ChatMsgRecordInitNotice,
-    ActivitySignInDataNotice,
     ChangeChatChannelRsp,
     BlessTreeNotice,
     QuestStatus,
@@ -31,16 +21,7 @@ from proto.net_pb2 import (
     PetWarehouseLimitNotice,
     ShopInitNotice,
     PrivateChatOfflineNotice,
-    ActivityQuestDataNotice,
-    ActivityGiftDataNotice,
-    ActivityTurntableDataNotice,
-    ActivitySandbagNotice,
-    ActivityRegularDataNotice,
-    ActivityBattlePassInfoNotice,
-    ActivityRecallNotice,
-    ActivityKoiNotice,
     IntimacyGiftDayCountNotice,
-    AbyssServerRankNotice,
     PlayerBuffNotice,
     ModuleCloseNotice,
     GMRecommendChannelNotice,
@@ -50,12 +31,10 @@ from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer
 from utils import quest_track
-from utils import activity_state, chat_expression, global_buff
+from utils import activity_state, chat_expression, global_buff, flag_state, abyss_rank
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
 from server.scene_data import up_scene_action
-import random
-import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +80,8 @@ class Handler(PacketHandler):
         sync_player(session)
 
         for chr in db.get_characters(player_id):
-            rsp.characters.add().ParseFromString(chr)
+            character = rsp.characters.add()
+            character.ParseFromString(chr)
 
         rsp.scene_id = session.scene_id
         rsp.channel_id = session.channel_id
@@ -145,6 +125,13 @@ class Handler(PacketHandler):
         rsp.sp_open_status = True
         rsp.sp_check_status = True
         session.send(MsgId.PlayerMainDataRsp, rsp, packet_id)  # 1005,1006
+
+        # 已有任务也核对一次历史条件，恢复条件先完成、任务仍在进行中的进度。
+        quest_track.advance_many(
+            session,
+            [condition.condition_id for quest in tuple(session.quests.values())
+             for condition in quest.conditions],
+        )
 
         # 计算体力和精力的回复
         # last_login_time 统一使用毫秒时间戳。
@@ -208,6 +195,7 @@ class Handler(PacketHandler):
                 )  # 按物品类型分组发送items物品数据
 
         # 场景状态紧随初始物品，功能和活动初始化在其后。
+        flag_state.unlock_world_level_challenges(session, notify=False)
         session.send(MsgId.SceneDataNotice, make_SceneDataNotice(session), 0)
         chat_expression.send_login_notice(session)
 
@@ -229,11 +217,11 @@ class Handler(PacketHandler):
 
         for notice_cls, notice_msg_id in (
             (IntimacyGiftDayCountNotice, MsgId.IntimacyGiftDayCountNotice),
-            (AbyssServerRankNotice, MsgId.AbyssServerRankNotice),
         ):
             rsp = notice_cls()
             rsp.status = StatusCode.StatusCode_OK
             session.send(notice_msg_id, rsp, 0)
+        abyss_rank.send_rank(session)
 
         rsp = PetWarehouseLimitNotice()
         rsp.status = StatusCode.StatusCode_OK
@@ -257,12 +245,9 @@ class Handler(PacketHandler):
 
         # 未过期的料理 Buff 重推(LIFE)
 
-        _raw = db.get_kv(player_id, "buffs", "life", b"")
-        store = _pk.loads(_raw) if _raw else {}
-        now = int(_t.time())
-        live = {bid: end for bid, end in store.items() if end > now}
-        if live != store:
-            db.set_kv(player_id, "buffs", "life", _pk.dumps(live))
+        now = int(time.time())
+        db.expire_buffs(player_id, "life", now)
+        live = db.get_buffs(player_id, "life", now)
         if live:
 
             bn = PlayerBuffNotice()
@@ -277,10 +262,10 @@ class Handler(PacketHandler):
 
         rsp = ChangeChatChannelRsp()
         rsp.status = StatusCode.StatusCode_OK
-        rsp.channel_id = session.channel_id
+        rsp.channel_id = session.chat_channel_id
         session.send(MsgId.ChangeChatChannelRsp, rsp, packet_id)
 
-        for i in db.get_chat_history(player_id):
+        for i in db.get_chat_history(session.scene_id, session.channel_id, session.chat_channel_id):
             if not i["msg"]:
                 continue
             rsp = ChatMsgRecordInitNotice()

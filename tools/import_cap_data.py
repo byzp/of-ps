@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import pickle
 import re
 import struct
@@ -46,10 +45,12 @@ RESTORE_MESSAGES = IDENTITY_MESSAGES | frozenset(
         "GetMailsRsp",
         "GetLifeInfoRsp",
         "GetAchieveOneGroupRsp",
+        "WorldLevelAchieveListRsp",
         "SceneGardenFurnitureUpdateNotice",
         "SceneGardenFurnitureRemoveNotice",
         "ChatMsgRecordInitNotice",
         "ChangeSceneChannelRsp",
+        "ChangeChatChannelRsp",
         "GardenPlaceCharacterNotice",
     )
 )
@@ -248,6 +249,7 @@ class CaptureRestore:
         self.quests = defaultdict(dict)
         self.chapters = defaultdict(dict)
         self.achieves = {}
+        self.world_levels = defaultdict(set)
         self.life_base = defaultdict(dict)
         self.life_skills = defaultdict(dict)
         self.furnitures = {}
@@ -257,6 +259,7 @@ class CaptureRestore:
         self.friends = {}
         self.scene_state = {}
         self.current_scene = None
+        self.current_chat_channel = None
         self.active_uid = None
         self.stats = defaultdict(int)
         self.import_priority = 0
@@ -560,6 +563,14 @@ class CaptureRestore:
         chat_type = int(message.type)
         if chat_type not in (0, 1):
             return
+        if chat_type == 0:
+            if self.current_scene is None:
+                return
+            scope = self.current_scene
+        else:
+            if self.current_chat_channel is None:
+                return
+            scope = (0, self.current_chat_channel)
         for item in message.msg:
             value = {
                 "player_id": self.uid(item.player_id),
@@ -577,7 +588,7 @@ class CaptureRestore:
                 value["text"],
                 value["expression"],
             )
-            self.chat[chat_type][signature] = value
+            self.chat[(chat_type, *scope)][signature] = value
 
     def apply(self, name, message, stamp):
         if message is None:
@@ -633,6 +644,12 @@ class CaptureRestore:
                     stamp,
                     _copy_message(achieve),
                 )
+        elif name == "WorldLevelAchieveListRsp" and self.active_uid:
+            self.world_levels[self.active_uid].update(message.unlock_world_levels)
+            for achieve in message.achieves:
+                self.achieves[(self.active_uid, int(achieve.achieve_id))] = (
+                    stamp, _copy_message(achieve),
+                )
         elif name == "SceneDataNotice":
             self._merge_scene(message, stamp)
         elif name == "SceneGardenFurnitureUpdateNotice":
@@ -641,6 +658,8 @@ class CaptureRestore:
             self._scene_update(message, stamp, remove=True)
         elif name == "ChatMsgRecordInitNotice":
             self._merge_chat(message)
+        elif name == "ChangeChatChannelRsp":
+            self.current_chat_channel = int(message.channel_id)
         elif name == "ChangeSceneChannelRsp":
             if message.scene_id or message.channel_id or message.channel_label:
                 channel_uid = int(message.channel_label or self.uid(message.channel_id))
@@ -675,6 +694,7 @@ class CaptureRestore:
         self.import_priority = priority
         self.active_uid = None
         self.current_scene = None
+        self.current_chat_channel = None
         for _, stamp, msg_id, body in stream:
             name = id_to_name.get(msg_id)
             self.stats[name] += 1
@@ -735,7 +755,7 @@ def _ensure_player_defaults(data):
         "level": 1,
         "exp": 0,
         "sex": 0,
-        "world_level": 1,
+        "world_level": 0,
         "head": 41101,
         "team_leader_badge": 5000,
         "sign": "",
@@ -813,28 +833,6 @@ def _upsert_player(conn, uid, data):
         )
 
 
-def _repair_achieve_schema(conn):
-    """Fix the legacy achievement foreign key inside the imported database."""
-    fks = conn.execute("PRAGMA foreign_key_list(achieve)").fetchall()
-    if not any(row[3] == "achieve_id" for row in fks):
-        return
-    conn.execute("ALTER TABLE achieve RENAME TO achieve_legacy")
-    conn.execute("""
-        CREATE TABLE achieve (
-            player_id INTEGER NOT NULL,
-            achieve_id INTEGER NOT NULL,
-            achieve_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, achieve_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        )
-    """)
-    conn.execute(
-        "INSERT INTO achieve (player_id, achieve_id, achieve_blob) "
-        "SELECT player_id, achieve_id, achieve_blob FROM achieve_legacy"
-    )
-    conn.execute("DROP TABLE achieve_legacy")
-
-
 def _write_db(restore, db_path):
     restore.prepare_players()
     Config.DB_PATH = str(db_path)
@@ -842,11 +840,6 @@ def _write_db(restore, db_path):
 
     db.init()
     conn = db.conn
-    # The legacy achieve table has an incorrect foreign key on achieve_id.
-    # The running server also leaves SQLite foreign-key enforcement disabled,
-    # so keep the import consistent with the existing database contract.
-    conn.execute("PRAGMA foreign_keys=OFF")
-    _repair_achieve_schema(conn)
     conn.commit()
     conn.execute("BEGIN")
     try:
@@ -876,6 +869,12 @@ def _write_db(restore, db_path):
                 "INSERT OR REPLACE INTO characters (player_id, character_id, character_blob) VALUES (?, ?, ?)",
                 (uid, cid, character.SerializeToString()),
             )
+
+        for uid, levels in restore.world_levels.items():
+            db.add_unlocked_world_levels(uid, levels)
+        for uid, data in restore.players.items():
+            if set(Config.TUTORIAL_UNLOCK_FUNCTIONS) <= set(data.get("unlock_functions", ())):
+                db.record_tutorial(uid, 9)
 
         for (uid, kind, key), (_, detail) in restore.items.items():
             table = "items_s" if kind == "instance" else "items"
@@ -921,20 +920,15 @@ def _write_db(restore, db_path):
             )
 
         for uid, life_map in restore.life_base.items():
-            current = {}
             for life_type, (_, value) in life_map.items():
-                current[life_type] = value.SerializeToString()
-            if current:
                 conn.execute(
-                    "INSERT OR REPLACE INTO life_info (player_id, life_blob) VALUES (?, ?)",
-                    (uid, pickle.dumps(current)),
+                    "INSERT INTO life_info (player_id, life_type, life_blob) VALUES (?, ?, ?) "
+                    "ON CONFLICT(player_id, life_type) DO UPDATE SET life_blob=excluded.life_blob",
+                    (uid, life_type, value.SerializeToString()),
                 )
         for uid, life_map in restore.life_skills.items():
             for life_type, (_, skills) in life_map.items():
-                conn.execute(
-                    "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (?, 'life_skill', ?, ?)",
-                    (uid, str(life_type), pickle.dumps(skills)),
-                )
+                db.set_life_skills(uid, life_type, skills)
 
         for uid, (likes, access, furniture_num) in restore.garden_info.items():
             conn.execute(
@@ -942,15 +936,7 @@ def _write_db(restore, db_path):
                 (uid, likes, access, furniture_num),
             )
             if uid in restore.placements:
-                conn.execute(
-                    "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (?, 'garden', 'placements', ?)",
-                    (
-                        uid,
-                        json.dumps(
-                            restore.placements[uid], separators=(",", ":")
-                        ).encode(),
-                    ),
-                )
+                db.set_placements(uid, restore.placements[uid])
 
         for (scene_id, channel_uid), state in restore.scene_state.items():
             conn.execute(
@@ -969,12 +955,12 @@ def _write_db(restore, db_path):
                     ),
                 )
 
-        for chat_type, messages in restore.chat.items():
-            raw = conn.execute(
-                "SELECT v FROM player_kv WHERE player_id=0 AND ns='chat_history' AND k=?",
-                (str(chat_type),),
-            ).fetchone()
-            existing = pickle.loads(raw[0]) if raw and raw[0] else []
+        for (chat_type, scene_id, channel_id), messages in restore.chat.items():
+            columns = ('player_id', 'head', 'badge', 'name', 'text', 'expression', 'send_time')
+            existing = [dict(zip(columns, row)) for row in conn.execute(
+                'SELECT '+','.join(columns)+' FROM chat_messages WHERE chat_type=? AND pair_low=0 AND pair_high=0 AND scene_id=? AND channel_id=? ORDER BY id',
+                (chat_type, scene_id, channel_id)
+            ).fetchall()]
             merged = {}
             for item in existing:
                 signature = (
@@ -988,10 +974,11 @@ def _write_db(restore, db_path):
             result = sorted(
                 merged.values(), key=lambda item: int(item.get("send_time", 0))
             )[-MAX_CHAT:]
-            conn.execute(
-                "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (0, 'chat_history', ?, ?)",
-                (str(chat_type), pickle.dumps(result)),
-            )
+            conn.execute('DELETE FROM chat_messages WHERE chat_type=? AND pair_low=0 AND pair_high=0 AND scene_id=? AND channel_id=?',
+                         (chat_type, scene_id, channel_id))
+            for message in result:
+                db.append_chat_history(chat_type, message, scene_id=scene_id, channel_id=channel_id)
+
 
         for (owner, friend), (
             tag,

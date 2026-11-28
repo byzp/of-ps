@@ -45,10 +45,14 @@ class Handler(PacketHandler):
         rsp.analysis_account_id = db.get_analysis_account_id(player_id)
         # rsp.server_time_zone # int(datetime.now(timezone.utc).astimezone().utcoffset().total_seconds())。。
         if rsp.player_name == "" and not Config.SKIP_QUESTS:
-            session.scene_id = 100  # 新玩家
+            rsp.player_name = "p" + str(player_id)
+            db.set_players_info(player_id, "player_name", rsp.player_name)
+
+        # 昵称在网页注册或首次登录时就已设置，不能作为教程完成标记。
+        # TutorialReq(9) 完成初始空间并解锁功能；此前每次重登都继续教学。
+        if not Config.SKIP_QUESTS and db.get_tutorial_count(player_id, 9) == 0:
+            session.scene_id = Config.TUTORIAL_SCENE_ID
             session.channel_id = player_id
-            db.set_players_info(player_id, "player_name", "p"+str(player_id))
-            rsp.player_name="p"+str(player_id)
         else:
             session.scene_id = scene_data.get_scene_id(player_id)
             session.channel_id = scene_data.get_channel_id(player_id)
