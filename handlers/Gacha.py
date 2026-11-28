@@ -61,7 +61,6 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.GachaRsp, rsp, packet_id)
             return
-        gacha_state.ensure_pity_groups(session.player_id)
         if not item_mgr.consume_items(
             session.player_id, [(cost_id, cost_num)], pack_notice=pack, session=session
         ):

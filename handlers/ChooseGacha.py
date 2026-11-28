@@ -18,10 +18,8 @@ class Handler(PacketHandler):
 
         rsp = ChooseGachaRsp()
         rsp.status = StatusCode.StatusCode_OK
-        # 选择自选卡池: 持久化到 kv, 重登不丢
-        db.set_kv(
-            session.player_id, "gacha_choose", str(req.gacha_id), req.choose_gacha_pool
-        )
+        # 选择自选卡池: 保存到 gacha_selections 表, 重登不丢
+        db.set_gacha_chosen_pool(session.player_id, int(str(req.gacha_id)), req.choose_gacha_pool)
         rsp.choose_gacha_pool = req.choose_gacha_pool
         rsp.gacha_id = req.gacha_id
 

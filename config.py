@@ -494,6 +494,8 @@ class Config:
     GACHA_FIVE_STAR_PITY = 70
     GACHA_FOUR_STAR_RATE = 0.05
     GACHA_FOUR_STAR_PITY = 10
+    # 定轨服装占服装奖励分支的一半概率；硬保底仍按独立计数触发。
+    GACHA_FASHION_WISH_RATE = 0.5
     # 本区服景点语音。
     SCENIC_VOICE_IDS = {1002: 101}
     # 教程完成后新增的功能。

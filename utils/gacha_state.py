@@ -1,6 +1,5 @@
 """普通、角色 UP、映像 UP 分组保底；金映像与金角色使用相同基础概率。"""
 
-import pickle
 import random
 import threading
 from functools import lru_cache
@@ -73,35 +72,6 @@ def _primary_tag(info):
     return EBagItemTag.EBagItemTag_Card
 
 
-def ensure_pity_groups(player_id):
-    """首次使用时按抽取记录拆分旧全池计数；没有记录则保留已有计数。"""
-    with player_lock(player_id):
-        if db.get_kv(player_id, "gacha_state", "pity_groups", 0):
-            return
-        history = db.get_gacha_history(player_id)
-        if history:
-            infos = info_rows()
-            counts = {key: [0, 0] for key in (0, 3000, 5000)}
-            for gacha_id, item_id in history:
-                info = infos.get(gacha_id)
-                if not info or info.get("new_u_i_gacha_type") == 5:
-                    continue
-                key = counter_id(gacha_id, info)
-                five, four = counts[key]
-                five, four = five + 1, four + 1
-                meta = item_rows().get(item_id, {})
-                tag, quality = meta.get("new_bag_item_tag"), meta.get("quality", 0)
-                if quality == 4 and tag == _primary_tag(info):
-                    five, four = 0, 0
-                elif tag == EBagItemTag.EBagItemTag_Card and quality >= 3:
-                    four = 0
-                counts[key] = [five, four]
-            for key, (five, four) in counts.items():
-                db.set_gacha_guarantee(player_id, key, five)
-                db.set_kv(player_id, "gacha_guarantee_four", str(key), four)
-        db.set_kv(player_id, "gacha_state", "pity_groups", 1)
-
-
 def extra_rewards(item_id, duplicate, star=0):
     """首次获得角色无附赠；重复角色/映像按品质发放附赠奖励。"""
     item = item_rows().get(item_id)
@@ -150,19 +120,7 @@ def extra_rewards(item_id, duplicate, star=0):
 
 def selection(player_id, gacha_id):
     """返回心愿物品和选择的子卡池；两种选择请求都参与实际抽取。"""
-    raw = db.get_kv(player_id, "gacha_optional_up", str(gacha_id))
-    optional = pickle.loads(raw) if isinstance(raw, (bytes, bytearray)) and raw else {}
-    if not isinstance(optional, dict):
-        optional = {}
-    chosen = db.get_kv(player_id, "gacha_choose", str(gacha_id))
-    if chosen is None:
-        chosen = optional.get("pool_id", 0)
-    item_id = optional.get("item_id", 0)
-    if not isinstance(item_id, (int, str)):
-        item_id = 0
-    if not isinstance(chosen, (int, str)):
-        chosen = 0
-    return int(item_id), int(chosen)
+    return db.get_gacha_selection(player_id, gacha_id)
 
 
 def banner(player_id, gacha_id):
@@ -259,13 +217,13 @@ def banner(player_id, gacha_id):
         "primary_tag": primary_tag,
         "counter_id": counter_id(gacha_id, info),
         "fashion": fashion,
+        "up_pool": draw_info.get("new_u_i_gacha_type") in (3, 4),
         "optional": optional,
     }
 
 
 def remaining(player_id, gacha_id, info):
     """列表、抽取和自选响应读取同一分组的持久化保底。"""
-    ensure_pity_groups(player_id)
     key = counter_id(gacha_id, info)
     return max(
         0,
@@ -280,31 +238,40 @@ def fill_info(player_id, gacha_id, info, target):
     target.optional_up_item, target.choose_pool_id = selection(player_id, gacha_id)
 
 
+def _featured_up_guaranteed(player_id, counter_key):
+    return bool(db.get_gacha_up_guaranteed(player_id, counter_key))
+
+
 def draw_item(player_id, gacha_id, current, fixed_item=0):
     """抽取并保存一次保底进度；由调用方先完成配置与消耗检查。"""
-    ensure_pity_groups(player_id)
     key = current["counter_id"]
-    five = db.get_gacha_guarantee(player_id, key) + 1
-    four = int(db.get_kv(player_id, "gacha_guarantee_four", str(key), 0)) + 1
+    five, four, up_guaranteed = db.get_gacha_pity(player_id, key)
+    five += 1
+    four += 1
     pools = current["pools"]
     if current["fashion"]:
         optional = current["optional"]
         if optional and five >= Config.GACHA_FIVE_STAR_PITY:
             item_id = optional
         elif four >= Config.GACHA_FOUR_STAR_PITY:
-            item_id = random.choice(pools[40004])
+            item_id = _fashion_wish_item(pools[40004], optional)
         else:
             # 桌面版本的扭蛋分池权重：服装、家具、金武器、紫武器、染剂。
             pool_id = random.choices(
                 (40004, 40001, 40003, 40002, 40000), weights=(2, 50, 4, 35, 9)
             )[0]
-            item_id = random.choice(pools[pool_id])
+            item_id = (
+                _fashion_wish_item(pools[pool_id], optional)
+                if pool_id == 40004
+                else random.choice(pools[pool_id])
+            )
         if item_id in pools[40004]:
             four = 0
         if item_id == optional:
             five = 0
     else:
         big_items = pools[current["big_pool"]]
+        forced_featured = bool(up_guaranteed) if current["up_pool"] else False
         if fixed_item:
             item_id = fixed_item
         elif five >= Config.GACHA_FIVE_STAR_PITY:
@@ -312,17 +279,20 @@ def draw_item(player_id, gacha_id, current, fixed_item=0):
         else:
             roll = random.random()
             if roll < Config.GACHA_FIVE_STAR_RATE:
-                # 目标金角色/映像与其常驻候选各占一半；硬保底使用当前池。
-                primary = (
-                    current["golden_characters"]
-                    if current["primary_tag"] == EBagItemTag.EBagItemTag_Card
-                    else current["golden_posters"]
-                )
-                standard = [item for item in primary if item not in big_items]
-                candidates = [big_items]
-                if standard:
-                    candidates.append(standard)
-                item_id = random.choice(random.choice(candidates))
+                if forced_featured:
+                    item_id = random.choice(big_items)
+                else:
+                    # 首次五星按当前 UP 与常驻候选各 50% 分配。
+                    primary = (
+                        current["golden_characters"]
+                        if current["primary_tag"] == EBagItemTag.EBagItemTag_Card
+                        else current["golden_posters"]
+                    )
+                    standard = [item for item in primary if item not in big_items]
+                    candidates = [big_items]
+                    if standard:
+                        candidates.append(standard)
+                    item_id = random.choice(random.choice(candidates))
             elif (
                 four >= Config.GACHA_FOUR_STAR_PITY
                 or roll < Config.GACHA_FIVE_STAR_RATE + Config.GACHA_FOUR_STAR_RATE
@@ -341,8 +311,18 @@ def draw_item(player_id, gacha_id, current, fixed_item=0):
         if meta.get("quality") == 4 and meta.get("new_bag_item_tag") == current["primary_tag"]:
             five = 0
             four = 0
+            if current["up_pool"]:
+                up_guaranteed = int(item_id not in big_items)
         elif meta.get("new_bag_item_tag") == EBagItemTag.EBagItemTag_Card and meta.get("quality", 0) >= 3:
             four = 0
-    db.set_gacha_guarantee(player_id, key, five)
-    db.set_kv(player_id, "gacha_guarantee_four", str(key), four)
+    db.set_gacha_pity(player_id, key, five, four, up_guaranteed)
     return item_id
+
+
+def _fashion_wish_item(pool, optional):
+    if not optional:
+        return random.choice(pool)
+    other_items = [item_id for item_id in pool if item_id != optional]
+    if not other_items or random.random() < Config.GACHA_FASHION_WISH_RATE:
+        return optional
+    return random.choice(other_items)
