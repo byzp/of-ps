@@ -44,7 +44,7 @@ class Handler(PacketHandler):
         )
         rsp.analysis_account_id = db.get_analysis_account_id(player_id)
         # rsp.server_time_zone # int(datetime.now(timezone.utc).astimezone().utcoffset().total_seconds())。。
-        if rsp.player_name == "" and not Config.SKIP_QUESTS:
+        if rsp.player_name == "":
             rsp.player_name = "p" + str(player_id)
             db.set_players_info(player_id, "player_name", rsp.player_name)
 

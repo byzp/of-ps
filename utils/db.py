@@ -232,7 +232,7 @@ def init_player(player_id):
             cur_time,
             unlock_funcs,
             team,
-            1 if not Config.SKIP_QUESTS else 10,
+            1 if not Config.SKIP_QUESTS else 50,
             0 if not Config.SKIP_QUESTS else 200,
             cur_time * 1000,
         ),
