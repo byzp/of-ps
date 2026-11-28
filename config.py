@@ -5,8 +5,7 @@ class Config:
     # HTTP Server
     HTTP_HOST = "0.0.0.0"
     HTTP_PORT = 21000
-    RES_VERSION = "2026-10-21-14-05-50_2026-11-25-19-54-41"  # cn
-    #RES_VERSION = "2026-10-24-12-00-58_2026-11-25-17-28-12"  # global
+    CLIENT_VERSIONS_PATH = "resources/client_versions.json"
     RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"
 
     GAME_SERVER_GADGET_IP = "127.0.0.1"  # access

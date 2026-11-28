@@ -10,6 +10,7 @@ import os
 from urllib.parse import urlencode
 
 from http_server.handlers.dispatch_handler import DispatchHandler
+from http_server.client_versions import request_params
 from http_server.handlers.oauth_handler import OAuthHandler
 import utils.db as db
 from config import Config
@@ -62,7 +63,7 @@ async def hello_world():
 
 @app.post("/dispatch/client_hot_update")
 async def route_client_hot_update(request: Request):
-    return JSONResponse(DispatchHandler.hot_update())
+    return JSONResponse(DispatchHandler.hot_update(await request_params(request)))
 
 
 @app.get("/Resources/{version:path}/{filename:path}")
@@ -82,7 +83,7 @@ async def get_image(version: str, filename: str, request: Request):
 
 @app.post("/dispatch/region_info")
 async def route_region_info(request: Request):
-    return JSONResponse(DispatchHandler.region_info())
+    return JSONResponse(DispatchHandler.region_info(await request_params(request)))
 
 
 @app.post("/dispatch/get_notice_url_list")
