@@ -165,13 +165,13 @@ def channel_owner_id(session):
     return session.channel_id if owner else session.player_id
 
 
-def consume_like(player_id):
-    """消耗一次今日点赞次数, 返回剩余次数; 用尽返回 None"""
-    return db.consume_like(player_id, Config.DAILY_LIKE_LIMIT)
+def consume_like(player_id, target_player_id):
+    """消耗对指定花园的一次今日点赞次数，返回剩余次数；用尽返回 None。"""
+    return db.consume_like(player_id, target_player_id, Config.DAILY_LIKE_LIMIT)
 
 
-def get_like_left(player_id):
-    return db.get_like_left(player_id, Config.DAILY_LIKE_LIMIT)
+def get_like_left(player_id, target_player_id):
+    return db.get_like_left(player_id, target_player_id, Config.DAILY_LIKE_LIMIT)
 
 
 def add_like_record(target_player_id, liker_player_id):

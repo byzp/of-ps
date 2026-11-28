@@ -1054,7 +1054,7 @@ def make_SceneDataNotice(session):
         likes, visits, _, _, _ = db.get_garden_info(owner_id)
         data.scene_garden_data.likes_num = likes
         data.scene_garden_data.access_player_num = visits
-        data.scene_garden_data.left_like_num = garden_state.get_like_left(session.player_id)
+        data.scene_garden_data.left_like_num = garden_state.get_like_left(session.player_id, owner_id)
         owner = db.get_players_info(owner_id, "player_name")
         data.scene_garden_data.garden_name = owner[0] or "" if owner else ""
     unlocked_flags = flag_state.visible_ids(session.player_id)

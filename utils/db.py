@@ -1738,7 +1738,7 @@ def give_garden_like(player_id, target_player_id, limit=10):
     if row is None:
         raise ValueError("garden owner does not exist")
     total = int(row[0] or 0)
-    left = consume_like(player_id, limit)
+    left = consume_like(player_id, target_player_id, limit)
     if left is None:
         return None, total
     total += 1
@@ -2767,25 +2767,31 @@ def set_garden_password(player_id, password, expire_time):
     )
 
 
-def consume_like(player_id, limit=10):
+def consume_like(player_id, target_player_id, limit=10):
+    """消耗对指定花园的一次当日点赞额度，用尽返回 None。"""
     if limit <= 0:
         return None
     row = db.execute(
-        "INSERT INTO garden_like_daily(player_id,day,used) VALUES(?,?,1) "
-        "ON CONFLICT(player_id,day) DO UPDATE SET used=used+1 WHERE used<? RETURNING used",
-        (player_id, datetime.date.today().isoformat(), limit),
+        "INSERT INTO garden_like_daily(player_id,target_player_id,day,used) VALUES(?,?,?,1) "
+        "ON CONFLICT(player_id,target_player_id,day) DO UPDATE SET used=used+1 WHERE used<? RETURNING used",
+        (player_id, target_player_id, datetime.date.today().isoformat(), limit),
     ).fetchone()
     return limit-row[0] if row else None
 
 
-def get_like_left(player_id, limit=10):
+def get_like_left(player_id, target_player_id, limit=10):
+    """查询对指定花园的当日剩余点赞次数。"""
     return max(
         0,
         limit
         - _value(
             "garden_like_daily",
             "used",
-            {"player_id": player_id, "day": datetime.date.today().isoformat()},
+            {
+                "player_id": player_id,
+                "target_player_id": target_player_id,
+                "day": datetime.date.today().isoformat(),
+            },
             0,
         ),
     )

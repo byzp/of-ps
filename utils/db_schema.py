@@ -620,10 +620,12 @@ CREATE TABLE IF NOT EXISTS daily_task_entries (
 
 CREATE TABLE IF NOT EXISTS garden_like_daily (
     player_id INTEGER NOT NULL,
+    target_player_id INTEGER NOT NULL,
     day TEXT NOT NULL,
     used INTEGER NOT NULL,
-    PRIMARY KEY (player_id, day),
-    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+    PRIMARY KEY (player_id, target_player_id, day),
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE,
+    FOREIGN KEY (target_player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS garden_like_records (
