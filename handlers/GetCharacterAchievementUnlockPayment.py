@@ -5,18 +5,17 @@ from proto.net_pb2 import (
     GetCharacterAchievementUnlockPaymentReq,
     GetCharacterAchievementUnlockPaymentRsp,
     StatusCode,
-    Character,
+    PackNotice,
 )
 
-import utils.db as db
+from utils import character_achievement, shop_state
 
 """
 # 付费解锁角色成就 1483 1484
 解锁状态持久化在 Character.is_unlock_payment(characters 表 blob, 重启不丢,
 GetCharacterAchievementAward 领付费档时校验该位)。
-注: 解锁费用不扣任何道具, update_item 留空 —— 已查 Character.json 各分表与
-GlobalConfig 均无对应道具/货币配置, new_reward_price_type 仅是档位标记,
-该解锁在官服走平台内购(法币), 私服无支付渠道, 故直接置解锁成功
+费用由 Character.shop_i_d 对应的 Shop 商品配置提供，每个角色独立购买一次。
+这里只解锁进阶奖励组，达成各档条件后再由领奖请求领取。
 """
 
 
@@ -29,24 +28,17 @@ class Handler(PacketHandler):
         rsp = GetCharacterAchievementUnlockPaymentRsp()
         rsp.character_id = req.character_id
 
-        characters = db.get_characters(session.player_id, req.character_id)
-        if not characters:
-            rsp.status = StatusCode.StatusCode_BAD_REQ
-            session.send(MsgId.GetCharacterAchievementUnlockPaymentRsp, rsp, packet_id)
-            return
-
-        chr = Character()
-        chr.ParseFromString(characters[0])
-        if not chr.is_unlock_payment:
-            chr.is_unlock_payment = True
-            db.set_character(
-                session.player_id, req.character_id, chr.SerializeToString()
+        notice = PackNotice(status=StatusCode.StatusCode_OK)
+        with shop_state.purchase_lock(session.player_id):
+            rsp.status, updated, _ = character_achievement.unlock_payment(
+                session.player_id, req.character_id, notice
             )
-        rsp.update_item.main_item.character.CopyFrom(chr)
-        rsp.update_item.main_item.item_id = req.character_id
-
-        rsp.status = StatusCode.StatusCode_OK
-        rsp.is_unlock = True
+        if updated is not None:
+            rsp.is_unlock = True
+            notice.items.add().CopyFrom(updated)
+            rsp.update_item.extend(notice.items)
         session.send(
             MsgId.GetCharacterAchievementUnlockPaymentRsp, rsp, packet_id
         )  # 1483,1484
+        if notice.items:
+            session.send(MsgId.PackNotice, notice, 0)

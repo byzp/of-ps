@@ -43,6 +43,6 @@ class Handler(PacketHandler):
             c = PbChar()
             c.ParseFromString(chars[0])
             rsp.rewarded_id_lst.extend(c.reward_index_lst)
-            rsp.has_rewarded_ids.extend(c.reward_index_lst)
+            rsp.has_rewarded_ids.extend(c.rewarded_achievement_id_lst)
             rsp.is_unlocked_payment = c.is_unlock_payment
         session.send(MsgId.GetCharacterAchievementListRsp, rsp, packet_id)  # 1479,1480

@@ -16,7 +16,7 @@ from utils.res_loader import res
 from utils.pb_create import make_item
 from utils.reward_resolver import resolve_reward
 from utils import achieve_track
-from utils import shop_state
+from utils import character_achievement, shop_state
 
 
 @packet_handler(MsgId.ShopBuyReq)
@@ -29,6 +29,11 @@ class Handler(PacketHandler):
             self._buy(session, req, packet_id)
 
     def _buy(self, session, req, packet_id):
+
+        character = character_achievement.character_for_shop(req.shop_id)
+        if character is not None:
+            self._unlock_character_payment(session, req, packet_id, character["i_d"])
+            return
 
         player_level = int(db.get_players_info(session.player_id, "level")[0] or 0)
 
@@ -49,7 +54,7 @@ class Handler(PacketHandler):
                 for grid_cfg in shop_state.grid_rows(req.shop_id) or ():
                     if grid_cfg["grid_i_d"] == req.grid_id:
                         max_cnt = grid_cfg.get("buy_max_count", -1)
-                        limit_key = shop_state.limit_key(grid_cfg)
+                        limit_period = shop_state.limit_period(grid_cfg)
                         bought = shop_state.buy_times(session.player_id, grid_cfg)
                         if 0 <= max_cnt < bought + req.buy_times:
                             rsp.status = StatusCode.StatusCode_FAIL
@@ -68,10 +73,13 @@ class Handler(PacketHandler):
                                         "pool_index", 1
                                     ):
                                         continue
+                                    gift_item = item_pool.get("item_i_d")
+                                    if not gift_item:
+                                        continue
                                     # 多商品池: 客户端指定 item_id 时仅购买该商品
                                     if (
                                         req.item_id
-                                        and item_pool.get("item_i_d") != req.item_id
+                                        and gift_item != req.item_id
                                     ):
                                         continue
                                     _item_matched = True
@@ -187,25 +195,19 @@ class Handler(PacketHandler):
                                             achieve_track.report(
                                                 session, "shop_collect_buy", match=k
                                             )
-                                    db.set_kv(
-                                        session.player_id,
-                                        "shop_buy",
-                                        limit_key,
-                                        bought + req.buy_times,
-                                    )
+                                    db.set_shop_purchase_count(session.player_id, grid_cfg["shop_pool_i_d"], limit_period, bought + req.buy_times)
                                     new_buy_times = bought + req.buy_times
-                                    _gift_item = item_pool["item_i_d"]
                                     _gift_tag = next(
                                         (
                                             e.get("new_bag_item_tag")
                                             for e in res["Item"]["item"]["datas"]
                                             if isinstance(e, dict)
-                                            and e.get("i_d") == _gift_item
+                                            and e.get("i_d") == gift_item
                                         ),
                                         0,
                                     )
                                     _expanded = (
-                                        resolve_reward(_gift_item, player_level)
+                                        resolve_reward(gift_item, player_level)
                                         if _gift_tag == 1
                                         else []
                                     )
@@ -225,7 +227,7 @@ class Handler(PacketHandler):
                                         session.player_id,
                                         [
                                             (
-                                                item_pool["item_i_d"],
+                                                gift_item,
                                                 item_pool.get("item_num", 1)
                                                 * req.buy_times,
                                             )
@@ -250,3 +252,24 @@ class Handler(PacketHandler):
         session.send(MsgId.ShopBuyRsp, rsp, packet_id)
         if rsp.status == StatusCode.StatusCode_OK:
             session.send(MsgId.PackNotice, rsp1, 0)
+
+    def _unlock_character_payment(self, session, req, packet_id, character_id):
+        rsp = ShopBuyRsp(shop_id=req.shop_id)
+        notice = PackNotice(status=StatusCode.StatusCode_OK)
+        if req.buy_times != 1 or req.item_id not in (0, character_id):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+        else:
+            rsp.status, updated, grid = character_achievement.unlock_payment(
+                session.player_id, character_id, notice, req.grid_id
+            )
+            if updated is not None:
+                rsp.items.add().CopyFrom(updated)
+                notice.items.add().CopyFrom(updated)
+                rsp.grids.id = req.shop_id
+                rsp.grids.grid_id = grid["grid_i_d"]
+                rsp.grids.pool_id = grid["shop_pool_i_d"]
+                rsp.grids.pool_index = grid["pool_index"]
+                rsp.grids.buy_times = 1
+        session.send(MsgId.ShopBuyRsp, rsp, packet_id)
+        if notice.items:
+            session.send(MsgId.PackNotice, notice, 0)

@@ -15,7 +15,7 @@ def purchase_lock(player_id):
     return _purchase_locks.setdefault(player_id, threading.Lock())
 
 
-def limit_key(grid):
+def limit_period(grid):
     """展示与购买使用同一周期计数；每日沿用全服游戏日重置时间。"""
     refresh_type = grid.get("new_shop_refresh_type")
     if refresh_type == 2:
@@ -26,11 +26,11 @@ def limit_key(grid):
         period = "m" + time.strftime("%Y%m")
     else:
         period = "p"
-    return f"{grid['shop_pool_i_d']}:{period}"
+    return period
 
 
 def buy_times(player_id, grid):
-    return int(db.get_kv(player_id, "shop_buy", limit_key(grid), 0) or 0)
+    return int(db.get_shop_purchase_count(player_id, grid["shop_pool_i_d"], limit_period(grid)) or 0)
 
 
 def grid_rows(shop_id):

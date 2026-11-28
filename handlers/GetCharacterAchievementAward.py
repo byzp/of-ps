@@ -9,7 +9,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr
+from utils import item_mgr, shop_state
 from utils.res_loader import res
 
 """
@@ -31,6 +31,10 @@ class Handler(PacketHandler):
         req = GetCharacterAchievementAwardReq()
         req.ParseFromString(data)
 
+        with shop_state.purchase_lock(session.player_id):
+            self._award(session, req, packet_id)
+
+    def _award(self, session, req, packet_id):
         rsp = GetCharacterAchievementAwardRsp()
         rsp.character_id = req.character_id
 
@@ -70,7 +74,20 @@ class Handler(PacketHandler):
             session.send(MsgId.GetCharacterAchievementAwardRsp, rsp, packet_id)
             return
 
-        if req.reward_index in chr.reward_index_lst or not db.try_claim(
+        if req.reward_index in chr.reward_index_lst:
+            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+            rsp.rewarded_index_lst.extend(chr.reward_index_lst)
+            session.send(MsgId.GetCharacterAchievementAwardRsp, rsp, packet_id)
+            return
+
+        # 纪念章数量是领取门槛，免费档和进阶档分别领取，均不消耗纪念章。
+        if item_mgr.get_num(session.player_id, cfg.get("unlock_item_i_d", 0)) < cfg.get("unlock_item_count", 0):
+            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+            rsp.rewarded_index_lst.extend(chr.reward_index_lst)
+            session.send(MsgId.GetCharacterAchievementAwardRsp, rsp, packet_id)
+            return
+
+        if not db.try_claim(
             session.player_id, "chr_achieve", f"{req.character_id}:{req.reward_index}"
         ):
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
