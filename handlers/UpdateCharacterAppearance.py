@@ -10,21 +10,23 @@ from proto.net_pb2 import (
     CharacterAppearanceUpdateNotice,
     UpdateCharacterAppearanceReq,
     UpdateCharacterAppearanceRsp,
+    ServerSceneSyncDataNotice,
+    SceneActionType,
     StatusCode,
 )
 import utils.db as db
 from utils import achieve_track
 from utils.res_loader import res
-from server.scene_data import broadcast_scene
+from server.scene_data import up_scene_action
 
 logger = logging.getLogger(__name__)
 
 
 """
-# 角色外观更新 2619 2620(广播 2630)
+# 角色外观更新 2619 2620(本人通知 2630)
 # - umbrella/badge 等字段按请求非默认值覆盖
 # - 校验: 角色已拥有 / 雨伞在 Umbrella.umbrella 配置内
-# - 广播 CharacterAppearanceUpdateNotice 给同场景频道玩家
+# - 场景外观通过携带 player_id 的 ServerSceneSyncDataNotice 同步
 """
 
 
@@ -98,12 +100,29 @@ class Handler(PacketHandler):
             )
             session.badge_id = req.appearance.badge
 
+        rsp.appearance.CopyFrom(character.character_appearance)
         session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
 
-        # 场景广播外观变更
+        # 此通知没有玩家 ID，只能发给本人，不能用于场景广播。
         notice = CharacterAppearanceUpdateNotice()
         notice.status = StatusCode.StatusCode_OK
         notice.appearance.CopyFrom(character.character_appearance)
-        broadcast_scene(
-            session.scene_id, session.channel_id, MsgId.CharacterAppearanceUpdateNotice, notice, source=session
+        session.send(MsgId.CharacterAppearanceUpdateNotice, notice, 0)
+
+        # 只更新当前场景队伍中对应角色的外观，保留位置和副本队伍状态。
+        team = session.scene_player.team
+        scene_characters = [
+            member for member in (team.char1, team.char2, team.char3)
+            if member.char_id == char_id
+        ]
+        if not scene_characters:
+            return
+        for member in scene_characters:
+            member.character_appearance.CopyFrom(character.character_appearance)
+        notice = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
+        entry = notice.data.add(player_id=session.player_id)
+        change = entry.server_data.add(
+            action_type=SceneActionType.SceneActionType_UPDATE_APPEARANCE
         )
+        change.player.CopyFrom(session.scene_player)
+        up_scene_action(session.scene_id, session.channel_id, notice)
