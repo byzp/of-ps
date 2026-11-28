@@ -20,6 +20,7 @@ class Handler(PacketHandler):
         # 查询把该商品加入心愿单的好友
         key = (req.shop_id, req.grid_id)
         with ps.lock_wish:
+            ps.refresh_wish_week()
             wisher_ids = [pid for pid, wish in ps.wish_lists.items() if key in wish]
             rsp.week_send_count = ps.week_send_count.get(session.player_id, 0)
 

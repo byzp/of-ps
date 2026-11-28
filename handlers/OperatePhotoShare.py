@@ -34,15 +34,24 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_OK
             match req.operate_type:
                 case PhotoOperateType.PhotoOperateType_LIKE:
-                    record["likes"].add(session.player_id)
+                    if session.player_id not in record["likes"]:
+                        db.set_photo_relation(req.code, session.player_id, "likes", True)
+                        record["likes"].add(session.player_id)
                 case PhotoOperateType.PhotoOperateType_LIKE_CANCEL:
-                    record["likes"].discard(session.player_id)
+                    if session.player_id in record["likes"]:
+                        db.set_photo_relation(req.code, session.player_id, "likes", False)
+                        record["likes"].discard(session.player_id)
                 case PhotoOperateType.PhotoOperateType_FAVORITE:
-                    record["favorites"].add(session.player_id)
+                    if session.player_id not in record["favorites"]:
+                        db.set_photo_relation(req.code, session.player_id, "favorites", True)
+                        record["favorites"].add(session.player_id)
                 case PhotoOperateType.PhotoOperateType_FAVORITE_CANCEL:
-                    record["favorites"].discard(session.player_id)
+                    if session.player_id in record["favorites"]:
+                        db.set_photo_relation(req.code, session.player_id, "favorites", False)
+                        record["favorites"].discard(session.player_id)
                 case PhotoOperateType.PhotoOperateType_DEL:
                     if record["player_id"] == session.player_id:
+                        db.del_photo_share(str(req.code), session.player_id)
                         del ps.photos[req.code]
                     else:
                         rsp.status = StatusCode.StatusCode_FAIL
@@ -51,6 +60,7 @@ class Handler(PacketHandler):
                     record["is_activity"] = not record.get("is_activity", False)
                     if record["is_activity"]:
                         record["activity_id"] = req.activity_id
+                    db.set_photo_activity(req.code, record["is_activity"], record["activity_id"])
                 case _:
                     logger.info(
                         "OperatePhotoShareReq 未知 operate_type=%s", req.operate_type

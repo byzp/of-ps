@@ -18,6 +18,7 @@ class Handler(PacketHandler):
         rsp.player_id = req_player_id
         # 返回该玩家心愿单(ps.wish_lists 已持久化)
         with ps.lock_wish:
+            ps.refresh_wish_week()
             wish = ps.wish_lists.get(req_player_id, {})
             for entry in wish.values():
                 info = rsp.wish_list.add()

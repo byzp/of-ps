@@ -19,7 +19,7 @@ class Handler(PacketHandler):
         rsp = GardenLikeRecordRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        # 点赞记录已持久化到 player_kv
+        # 点赞记录已持久化到 garden_like_records
         for liker_id, like_num in garden_state.get_like_records(session.player_id):
             info = db.get_players_info(
                 liker_id, "player_name,head,sign,team_leader_badge"

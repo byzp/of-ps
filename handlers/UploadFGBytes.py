@@ -21,5 +21,6 @@ class Handler(PacketHandler):
             team = mp_team.get_team_by_player(session.player_id)
             if team is not None and team["room"] is not None:
                 team["room"]["fg_bytes"][session.player_id] = req.info
+            mp_team.persist(team)
 
         session.send(MsgId.UploadFGBytesRsp, rsp, packet_id)  # 2521,2522 上传FG数据

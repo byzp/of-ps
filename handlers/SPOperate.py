@@ -30,7 +30,7 @@ class Handler(PacketHandler):
         rsp.operate_type = req.operate_type
 
         # SP 推测为隐私空间/二级密码: Open 设置密码, Change 改密, Check 校验, Close 关闭
-        # 状态经 photo_share 快照持久化
+        # 状态保存到 secondary_passwords 表
         with ps.lock_sp:
             state = ps.sp_state.setdefault(
                 session.player_id, {"password": "", "open": False}
@@ -66,5 +66,6 @@ class Handler(PacketHandler):
                 case _:
                     logger.info("SPOperateReq 未知 operate_type=%s", req.operate_type)
             rsp.sp_open_status = state["open"]
+            ps.persist_sp(session.player_id)
 
         session.send(MsgId.SPOperateRsp, rsp, packet_id)  # 2695,2696

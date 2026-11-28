@@ -28,6 +28,7 @@ class Handler(PacketHandler):
                 "items": [(item.item_id, item.num) for item in req.items],
                 "order_no": order_no,
             }
+            ps.persist_address(session.player_id)
         logger.info(
             "玩家上传收货地址 player=%s name=%s phone=%s address=%s order_no=%s",
             session.player_id,

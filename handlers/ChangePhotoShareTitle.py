@@ -24,6 +24,7 @@ class Handler(PacketHandler):
             record["title"] = req.title
             record["tag1"] = req.tag1
             record["tag2"] = req.tag2
+            db.update_photo_title(req.code, req.title, req.tag1, req.tag2)
 
         rsp.status = StatusCode.StatusCode_OK
         rsp.title = req.title

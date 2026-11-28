@@ -1,20 +1,15 @@
 """social 组共享内存态模块(照片分享墙 / 实物奖品收货地址 / 心愿单 / SP密码)。
 
 本模块不含 Handler 类, 仅被 social 组 handler import。
-状态通过 player_kv(player_id=0) 做整体快照持久化: 启动时 load(),
-后台线程周期性脏检测保存, 重启不丢。
+业务状态写入对应领域表，内存字典只用于协议查询缓存。
 """
 
 import logging
-import pickle
 import threading
 import time
 
 logger = logging.getLogger(__name__)
 
-_PERSIST_KEY = ("photo_share", "snapshot")
-_autosave_started = [False]
-_last_snapshot = [None]
 
 # ---------------- 照片分享墙 ----------------
 photos = {}
@@ -83,7 +78,7 @@ lock_express = threading.Lock()
 
 # ---------------- 心愿单 ----------------
 wish_lists = {}
-# 本周为好友赠送次数 {player_id: int} (自动保存线程每周一清零)
+# 本周为好友赠送次数 {player_id: int}（读取时按周切换）
 week_send_count = {}
 lock_wish = threading.Lock()
 
@@ -111,77 +106,75 @@ sp_state = {}
 lock_sp = threading.Lock()
 
 
-# ---------------- 持久化(整体快照) ----------------
-
-
-def _snapshot():
-    return {
-        "photos": photos,
-        "extra_upload_grid": extra_upload_grid,
-        "express_address": express_address,
-        "wish_lists": wish_lists,
-        "week_send_count": week_send_count,
-        "sp_state": sp_state,
-        "next_code": _next_code[0],
-    }
-
-
-def _restore(snap: dict):
-    photos.update(snap.get("photos", {}))
-    extra_upload_grid.update(snap.get("extra_upload_grid", {}))
-    express_address.update(snap.get("express_address", {}))
-    wish_lists.update(snap.get("wish_lists", {}))
-    week_send_count.update(snap.get("week_send_count", {}))
-    sp_state.update(snap.get("sp_state", {}))
-    _next_code[0] = max(_next_code[0], snap.get("next_code", 0))
+# ---------------- 领域表持久化 ----------------
 
 
 def load():
-    """启动时从 player_kv 恢复快照(需在 db.init() 之后调用)"""
+    """从领域表恢复缓存，不启动周期快照线程。"""
     import utils.db as db
 
-    try:
-        raw = db.get_kv(0, *_PERSIST_KEY)
-        if raw:
-            _restore(pickle.loads(raw))
-            logger.info(
-                "photo_share state restored: %d photos, %d wish lists",
-                len(photos),
-                len(wish_lists),
-            )
-    except Exception:
-        logger.exception("photo_share load failed")
-    _start_autosave()
+    with lock_photo:
+        photos.clear()
+        photos.update(db.load_social_photos())
+        _next_code[0] = max([_next_code[0], *photos])
+        extra, addresses, wishes, weekly, passwords = db.load_social_accounts(time.strftime("%G-W%V"))
+        extra_upload_grid.clear()
+        extra_upload_grid.update(extra)
+    with lock_express:
+        express_address.clear()
+        express_address.update(addresses)
+    with lock_wish:
+        wish_lists.clear()
+        wish_lists.update(wishes)
+        week_send_count.clear()
+        week_send_count.update(weekly)
+    with lock_sp:
+        sp_state.clear()
+        sp_state.update(passwords)
+
+
+def persist_photo(code):
+    import utils.db as db
+    record = photos.get(code)
+    if record is None:
+        db.del_photo_share(str(code))
+    else:
+        db.save_social_photo(record)
+
+
+def persist_address(player_id):
+    import utils.db as db
+    db.set_express_address(player_id, express_address[player_id])
+
+
+def persist_wish(player_id):
+    import utils.db as db
+    db.set_wish_list(player_id, wish_lists.get(player_id, {}))
+
+
+def persist_week_count(player_id):
+    import utils.db as db
+    db.set_wish_weekly_count(player_id, time.strftime("%G-W%V"), week_send_count.get(player_id, 0))
+
+
+def persist_sp(player_id):
+    import utils.db as db
+    db.set_secondary_password(player_id, sp_state[player_id])
 
 
 def save():
-    """整体快照写入 player_kv"""
-    import utils.db as db
-
-    try:
-        snap = pickle.dumps(_snapshot())
-        if snap != _last_snapshot[0]:
-            db.set_kv(0, *_PERSIST_KEY, snap)
-            _last_snapshot[0] = snap
-    except Exception:
-        logger.exception("photo_share save failed")
+    """业务变更已经写入内存数据库，磁盘保存由顶层 db.save 负责。"""
 
 
-def _start_autosave():
-    if _autosave_started[0]:
-        return
-    _autosave_started[0] = True
 
-    def _loop():
-        week = [time.strftime("%G-W%V")]
-        while True:
-            time.sleep(10)
-            # 周重置: 好友赠送次数每周清零
-            cur = time.strftime("%G-W%V")
-            if cur != week[0]:
-                week[0] = cur
-                with lock_wish:
-                    week_send_count.clear()
-            save()
+_week_token = time.strftime("%G-W%V")
 
-    threading.Thread(target=_loop, daemon=True, name="photo-share-autosave").start()
+
+def refresh_wish_week():
+    global _week_token
+    current = time.strftime("%G-W%V")
+    if current != _week_token:
+        import utils.db as db
+        week_send_count.clear()
+        week_send_count.update(db.get_wish_weekly_counts(current))
+        _week_token = current

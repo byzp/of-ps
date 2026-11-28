@@ -1,4 +1,4 @@
-"""花园与探索玩法的持久化层，状态存 player_kv。"""
+"""花园与探索玩法的持久化层，状态存对应领域表。"""
 
 from config import Config
 from utils import item_mgr as items_util
@@ -126,28 +126,20 @@ def set_interval(player_id, state):
 
 
 def save_scheme(player_id, scheme_id, furnitures):
-    schemes = db.get_schemes(player_id)
-    sch = schemes.setdefault(scheme_id, {"name": "", "furnitures": []})
-    sch["furnitures"] = list(furnitures)
-    db.set_schemes(player_id, schemes)
+    db.save_scheme_furniture(player_id, scheme_id, furnitures)
 
 
 def get_scheme(player_id, scheme_id):
-    schemes = db.get_schemes(player_id)
-    return schemes.get(scheme_id)
+    return db.get_scheme(player_id, scheme_id)
 
 
 def set_scheme_name(player_id, scheme_id, name):
-    schemes = db.get_schemes(player_id)
-    sch = schemes.setdefault(scheme_id, {"name": "", "furnitures": []})
-    sch["name"] = name
-    db.set_schemes(player_id, schemes)
+    db.set_scheme_name(player_id, scheme_id, name)
 
 
 def get_scheme_names(player_id):
     """返回 {scheme_id: name}"""
-    schemes = db.get_schemes(player_id)
-    return {k: v["name"] for k, v in schemes.items()}
+    return db.get_scheme_names(player_id)
 
 
 # ---------------- 花园开关/密码 ----------------
@@ -162,6 +154,15 @@ def get_garden_password(player_id):
 
 
 # ---------------- 点赞 ----------------
+
+
+def channel_owner_id(session):
+    """玩家花园频道使用主人 ID；兼容旧版共享默认频道。"""
+    owner = (
+        db.get_players_info(session.channel_id, "player_id")
+        if session.channel_id else None
+    )
+    return session.channel_id if owner else session.player_id
 
 
 def consume_like(player_id):

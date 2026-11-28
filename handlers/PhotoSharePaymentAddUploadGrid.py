@@ -24,6 +24,7 @@ class Handler(PacketHandler):
             ps.extra_upload_grid[session.player_id] = (
                 ps.extra_upload_grid.get(session.player_id, 0) + 5
             )
+            db.set_photo_upload_grid(session.player_id, ps.extra_upload_grid[session.player_id])
 
         session.send(
             MsgId.PhotoSharePaymentAddUploadGridRsp, rsp, packet_id

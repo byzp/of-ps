@@ -59,6 +59,7 @@ class Handler(PacketHandler):
                 session.send(MsgId.UploadPhotoShareRsp, rsp, packet_id)
                 return
             ps.photos[record["code"]] = record
+            ps.persist_photo(record["code"])
 
         rsp.status = StatusCode.StatusCode_OK
         ps.fill_detail(rsp.info, record, session.player_id)

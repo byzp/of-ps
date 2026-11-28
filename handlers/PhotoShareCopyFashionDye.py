@@ -77,6 +77,7 @@ class Handler(PacketHandler):
             record = ps.photos.get(req.code)
             if record:
                 record["dye_download_total"] += 1
+                db.add_photo_dye_download(req.code)
 
         rsp.status = StatusCode.StatusCode_OK
         session.send(MsgId.PhotoShareCopyFashionDyeRsp, rsp, packet_id)  # 2561,2562
