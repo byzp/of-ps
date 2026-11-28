@@ -22,7 +22,7 @@ from server import scene_data
 
 """
 # 放置角色到花园家具 2625 2626(广播 2628)
-# 校验: 家具已摆放/角色已拥有/不在当前队伍/座位未被占/角色未被他座占用
+# 校验: 自带座位直接使用场景ID，玩家家具座位查询摆放记录；角色已拥有且座位可用
 # 持久化: garden_placements 表  {"furniture_id:seat_id": character_id}
 # 进花园/查花园信息时由 replay_placements 重放通知
 """
@@ -94,17 +94,18 @@ class Handler(PacketHandler):
                 return
             db.remove_placement(session.player_id, req.furniture_id, req.seat_id)
         elif req.character_id:
-            # 家具必须已摆放在花园中
-            furniture_row = db.get_furniture(
-                session.scene_id,
-                session.channel_id,
-                session.player_id,
-                req.furniture_id,
-            )
-            if not furniture_row:
-                rsp.status = StatusCode.StatusCode_FURNITURE_NOT_EXIST
-                session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
-                return
+            # 自带座位使用非负场景ID，不在furnitures表中；摆放家具使用负实例ID。
+            if req.furniture_id < 0:
+                furniture_row = db.get_furniture(
+                    session.scene_id,
+                    session.channel_id,
+                    session.player_id,
+                    -req.furniture_id,
+                )
+                if not furniture_row:
+                    rsp.status = StatusCode.StatusCode_FURNITURE_NOT_EXIST
+                    session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
+                    return
             # 角色必须已拥有
             chars = db.get_characters(session.player_id, req.character_id)
             if not chars:
@@ -116,11 +117,7 @@ class Handler(PacketHandler):
             # 不能与当前队伍角色重复(角色正在队伍中)
             team_info = db.get_players_info(session.player_id, "team")
             if team_info:
-                team_ids = {
-                    int(x)
-                    for x in str(team_info[0]).replace(" ", "").split(",")
-                    if x.strip().isdigit()
-                }
+                team_ids = set(team_info[0])
             else:
                 team_ids = set()
             if req.character_id in team_ids:
