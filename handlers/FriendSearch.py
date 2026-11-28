@@ -2,7 +2,7 @@ from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
 
-from proto.net_pb2 import FriendSearchReq, FriendSearchRsp, StatusCode
+from proto.net_pb2 import FriendSearchReq, FriendSearchRsp, FriendStatus, StatusCode
 
 import utils.db as db
 from server.scene_data import get_session
@@ -60,6 +60,8 @@ class Handler(PacketHandler):
             stat = db.get_friend_info(session.player_id, player_id, "friend_status")[0]
             if stat:
                 rsp.friend_status = stat
+            if player_id == session.player_id:
+                rsp.friend_status = FriendStatus.FriendStatus_FRIEND
             other_info.player_label = other_info.player_id
             online_sessions = get_session()
             online_player_ids = [s.player_id for s in online_sessions]

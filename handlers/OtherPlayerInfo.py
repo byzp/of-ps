@@ -3,7 +3,7 @@ from network.msg_id import MsgId
 
 
 import utils.db as db
-from proto.net_pb2 import OtherPlayerInfoReq, OtherPlayerInfoRsp, StatusCode
+from proto.net_pb2 import OtherPlayerInfoReq, OtherPlayerInfoRsp, FriendStatus, StatusCode
 from server.scene_data import get_session
 
 
@@ -72,6 +72,8 @@ class Handler(PacketHandler):
         ):
             # 任意一方黑名单都导致双方不可加好友
             rsp.friend_status = 3
+        if player_id == session.player_id:
+            rsp.friend_status = FriendStatus.FriendStatus_FRIEND
         session.send(
             MsgId.OtherPlayerInfoRsp, rsp, packet_id
         )  # 1965 1966 获取其他玩家信息

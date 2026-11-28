@@ -22,6 +22,11 @@ class Handler(PacketHandler):
         rsp = FriendAddRsp()
         rsp.status = StatusCode.StatusCode_OK
 
+        if req.player_id == session.player_id:
+            rsp.status = StatusCode.StatusCode_FRIEND_EXIST
+            session.send(MsgId.FriendAddRsp, rsp, packet_id)
+            return
+
         stat = db.get_friend_info(req.player_id, session.player_id, "friend_status")[0]
 
         if stat != None:
