@@ -3,7 +3,6 @@ from server.scene_data import get_session
 import datetime as _dt
 
 import calendar
-import json
 import time
 from proto.net_pb2 import (
     Vector3,
@@ -18,7 +17,6 @@ from proto.net_pb2 import (
     SceneDataNotice,
     ScenePlayer,
     ScenePlacedCharacter,
-    PBCollectionRewardData,
     PlayerBriefInfo,
     Quest,
     QuestStatus,
@@ -36,7 +34,7 @@ from utils.res_loader import res
 import random
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
-from utils import flag_config, flag_state, collection_state, weather, global_buff
+from utils import flag_config, flag_state, collection_state, weather, global_buff, garden_state, quest_track, abyss_rank
 from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids
 
@@ -53,7 +51,9 @@ def make_ScenePlayer(session):
         sorted(global_buff.active(session.player_id).keys())
     )
 
-    birthday_str, char_ids = db.get_players_info(session.player_id, "birthday,team")
+    birthday_str, char_ids, hide_value = db.get_players_info(session.player_id, "birthday,team,hide_value")
+    session.abyss_rank = abyss_rank.title_ranks().get(session.player_id, 0)
+    player.abyss_rank = abyss_rank.visible_rank(session.abyss_rank, hide_value)
     if birthday_str:
         # 历史脏数据容错: 仅 %Y-%m-%d 形状且日期合法时才解析(strptime 唯一抛点)
         valid_date = (
@@ -366,6 +366,69 @@ def _property_group_index(groups, level):
         if group.get("min_level", 0) <= level <= group.get("max_level", 0):
             return index
     raise ValueError(f"装备等级{level}不在资源属性区间内")
+
+
+def _box_equipment_level(item_id, max_level):
+    item = next(
+        (
+            row
+            for row in res["Item"]["item"]["datas"]
+            if row.get("i_d") == item_id
+        ),
+        None,
+    )
+    if not item:
+        raise ValueError(f"宝箱装备 {item_id} 缺少物品配置")
+    if item.get("new_bag_item_tag") == EBagItemTag.EBagItemTag_Weapon:
+        equip_table, property_table, property_key, groups_key = (
+            "Weapon",
+            "weapon",
+            "weapon_property_i_d",
+            "weapon_property_group_info",
+        )
+    elif item.get("new_bag_item_tag") == EBagItemTag.EBagItemTag_Armor:
+        equip_table, property_table, property_key, groups_key = (
+            "Armor",
+            "armor",
+            "armor_property_i_d",
+            "armor_property_group_info",
+        )
+    else:
+        raise ValueError(f"宝箱装备 {item_id} 不是武器或防具")
+    equipment = next(
+        (
+            row
+            for row in res[equip_table][property_table]["datas"]
+            if row.get("i_d") == item_id
+        ),
+        None,
+    )
+    property_id = equipment.get(property_key) if equipment else None
+    property_cfg = next(
+        (
+            row
+            for row in res[equip_table][f"{property_table}_property"]["datas"]
+            if row.get("i_d") == property_id
+        ),
+        None,
+    )
+    groups = property_cfg.get(groups_key) if property_cfg else None
+    if not isinstance(groups, (list, tuple)) or not groups:
+        raise ValueError(f"宝箱装备 {item_id} 缺少属性等级区间")
+    if any(
+        not isinstance(group, dict)
+        or "min_level" not in group
+        or "max_level" not in group
+        for group in groups
+    ):
+        raise ValueError(f"宝箱装备 {item_id} 属性等级区间配置无效")
+    available = [group for group in groups if group["min_level"] <= max_level]
+    if available:
+        group = max(available, key=lambda row: row["min_level"])
+        upper = min(max_level, group["max_level"])
+        return random.randint(max(1, group["min_level"]), upper)
+    lowest = min(groups, key=lambda row: row["min_level"])
+    return lowest["min_level"]
 
 
 def make_item(
@@ -699,7 +762,7 @@ def make_treasure_box_item(
         (
             row
             for row in res["Level"]["world_level"]["datas"]
-            if row["i_d"] == max(1, world_level)
+            if row.get("level", 0) == world_level
         ),
         {},
     )
@@ -719,11 +782,12 @@ def make_treasure_box_item(
     count = num or random.randint(*Config.NORMAL_BOX_EQUIPMENT_COUNT)
     for _ in range(count if kinds else 0):
         tag = random.choice(kinds)
+        item_id = random.choice(pools[tag])
         item = make_item(
-            random.choice(pools[tag]),
+            item_id,
             1,
             player_id,
-            equipment_level=random.randint(1, max_level),
+            equipment_level=_box_equipment_level(item_id, max_level),
         )
         item.pack_type = ItemDetail.PackType.PackType_TempStorageArea
         items.append(item)
@@ -887,26 +951,16 @@ def make_scene_treasure_boxes(session, include_dynamic=True):
             if _fill_tb(tbd, index, c["ID"], store_key):
                 boxes.append(tbd)
     if include_dynamic:
-        for k in db.get_kv_keys(session.player_id, "dyn_box"):
-            if not k.isdigit():
-                continue
-            v = db.get_kv(session.player_id, "dyn_box", k, "")
-            idx = int(k)
-            if v:
-                tbd = TreasureBoxData()
-                if _fill_tb(tbd, idx, int(v), -idx):
-                    boxes.append(tbd)
+        for idx, box_id in db.get_dynamic_chests(session.player_id).items():
+            tbd = TreasureBoxData()
+            if _fill_tb(tbd, idx, box_id, -idx):
+                boxes.append(tbd)
     return boxes
 
 
 def make_scene_placed_characters(player_id):
     """Restore the garden owner's characters, including seat zero and signed IDs."""
-    raw = db.get_kv(player_id, "garden", "placements", b"")
-    if not raw:
-        return []
-    placements = json.loads(raw)
-    if not isinstance(placements, dict):
-        return []
+    placements = db.get_placements(player_id)
     result = []
     for key, character_id in sorted(placements.items()):
         parts = key.split(":")
@@ -956,7 +1010,7 @@ def make_SceneDataNotice(session):
         owner_session = next(
             (
                 other
-                for other in scene_data.get_session()
+                for other in scene_data.get_scene_sessions(session.scene_id, session.channel_id)
                 if other.player_id == session.channel_id
                 and other.scene_id == session.scene_id
                 and other.channel_id == session.channel_id
@@ -975,6 +1029,9 @@ def make_SceneDataNotice(session):
                     player_id=session.channel_id, player_name=owner_info[0]
                 )
                 owner.team.CopyFrom(make_SceneTeam(session.channel_id, owner_info[1]))
+                rank = abyss_rank.title_ranks().get(session.channel_id, 0)
+                hide_value = db.get_players_info(session.channel_id, "hide_value")[0]
+                owner.abyss_rank = abyss_rank.visible_rank(rank, hide_value)
                 data.players.add().CopyFrom(owner)
     for collection_type, items in collection_state.scene_items(
         session.player_id, session.scene_id
@@ -993,6 +1050,13 @@ def make_SceneDataNotice(session):
         )
     if session.scene_id == 9999:
         data.placed_characters.extend(make_scene_placed_characters(session.channel_id))
+        owner_id = garden_state.channel_owner_id(session)
+        likes, visits, _, _, _ = db.get_garden_info(owner_id)
+        data.scene_garden_data.likes_num = likes
+        data.scene_garden_data.access_player_num = visits
+        data.scene_garden_data.left_like_num = garden_state.get_like_left(session.player_id)
+        owner = db.get_players_info(owner_id, "player_name")
+        data.scene_garden_data.garden_name = owner[0] or "" if owner else ""
     unlocked_flags = flag_state.visible_ids(session.player_id)
     for m in flag_config.flag_rows():
         if m.get("scene_i_d") != session.scene_id:
@@ -1019,7 +1083,7 @@ def make_SceneDataNotice(session):
             if (
                 relation_id
                 and relation_id not in battle_ids
-                and db.get_kv(session.player_id, "flag_battle", f"b:{relation_id}", 0)
+                and db.has_flag_battle(session.player_id, relation_id)
             ):
                 battle_ids.add(relation_id)
                 battle = data.flags.add()
@@ -1211,6 +1275,7 @@ def make_QuestNotice(session, conds, qn=None):
                             condition.status == QuestStatus.QuestStatus_Finish
                             for condition in tmp.conditions
                         )
+                    next_quest_id = None
                     if sf_cond:
                         tmp.status = QuestStatus.QuestStatus_Finish
                         session.quests.pop(tmp.quest_id, None)
@@ -1232,20 +1297,19 @@ def make_QuestNotice(session, conds, qn=None):
                             and quest_rows[pos + 1].get("quest_group")
                             == quest_rows[pos].get("quest_group")
                         ):
-                            q = qn.quests.add()
-                            make_Quest(player_id, quest_rows[pos + 1]["i_d"], q)
-                            db.set_quest(
-                                player_id,
-                                q.quest_id,
-                                q.SerializeToString(),
-                            )
-                            session.quests[q.quest_id] = q
-                            flag_state.unlock_for_quest(session, q)
+                            next_quest_id = quest_rows[pos + 1]["i_d"]
                     db.set_quest(
                         player_id,
                         tmp.quest_id,
                         tmp.SerializeToString(),
                     )
+                    if next_quest_id is not None:
+                        result = quest_track.start_quest(session, next_quest_id, send=False)
+                        if result is not None:
+                            next_notice, pack_notice = result
+                            qn.quests.extend(next_notice.quests)
+                            if pack_notice.items:
+                                session.send(MsgId.PackNotice, pack_notice, 0)
                     return qn
 
 

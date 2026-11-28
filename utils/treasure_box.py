@@ -22,15 +22,8 @@ def player_box_lock(player_id):
 
 def reset_dungeon_boxes(player_id, dungeon_id):
     """新一轮材料本清除上一轮箱状态和扣费标记，不影响世界箱。"""
-    prefix = f"dungeon:{dungeon_id}:"
     with player_box_lock(player_id):
-        for key, _blob in db.get_treasure_box_records(player_id):
-            if isinstance(key, str) and key.startswith(prefix):
-                db.delete_treasure_box(player_id, key)
-        for namespace in ("dungeon_box_paid", "dungeon_box_multiple"):
-            for key in db.get_kv_keys(player_id, namespace):
-                if key.startswith(prefix):
-                    db.del_kv(player_id, namespace, key)
+        db.reset_dungeon_boxes(player_id, dungeon_id)
 
 
 def normalize_refresh_time(timestamp):
@@ -56,27 +49,26 @@ def refresh_interval(box_id, is_dungeon=False):
 def expire_due_records(player_id, scene_id=0, dungeon_id=0, now=None):
     """删除目标场景中到期的静态刷新箱记录, 使其回到未开启状态。"""
     now = int(now if now is not None else time.time())
-    prefix = f"dungeon:{int(dungeon_id)}:" if dungeon_id else f"scene:{int(scene_id)}:"
-
-    did_expire = False
-    for store_key, blob in db.get_treasure_box_records(player_id):
-        if not isinstance(store_key, str) or not store_key.startswith(prefix):
-            continue
+    expired, normalized = [], []
+    for store_key, blob in db.get_scoped_treasure_boxes(player_id, scene_id, dungeon_id):
         saved = TreasureBoxData()
         saved.ParseFromString(blob)
         normalized_time = normalize_refresh_time(saved.next_refresh_time)
-        if normalized_time != saved.next_refresh_time:
+        changed = normalized_time != saved.next_refresh_time
+        if changed:
             saved.next_refresh_time = normalized_time
-            db.set_treasure_box(player_id, store_key, saved.SerializeToString())
         interval = refresh_interval(saved.box_id, is_dungeon=bool(dungeon_id))
         is_expired = interval > 0 and (
             (saved.next_refresh_time > 0 and saved.next_refresh_time <= now)
             or (saved.next_refresh_time == 0 and not saved.rewards)
         )
         if is_expired:
-            db.delete_treasure_box(player_id, store_key)
-            did_expire = True
-    return did_expire
+            expired.append(store_key)
+        elif changed:
+            normalized.append((store_key, saved.SerializeToString()))
+    db.set_treasure_boxes(player_id, normalized)
+    db.delete_treasure_boxes(player_id, expired)
+    return bool(expired)
 
 
 def static_store_key(session, index, loc_type=0):
@@ -110,7 +102,7 @@ def resolve(session, box_type, index, loc_type=0):
     pack0/1772958201 实锤副本箱可开)。"""
 
     if box_type == TREASURE_BOX_TYPE_DYNAMIC:
-        v = db.get_kv(session.player_id, "dyn_box", index, "")
+        v = db.get_dynamic_chest(session.player_id, int(index))
         if not v:
             return None
         return -int(index), int(v)

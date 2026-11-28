@@ -65,7 +65,7 @@ class Handler(PacketHandler):
                 and cfg
                 and cfg.get("new_consumption_mode")
                 == Config.DUNGEON_BOX_CONSUMPTION_MODE
-                and not db.get_kv(session.player_id, "dungeon_box_paid", store_key, 0)
+                and not db.get_dungeon_chest(session.player_id, session.dungeon[0], req.box_index)[1]
             ):
                 if not item_mgr.consume_items(
                     session.player_id,
@@ -74,12 +74,7 @@ class Handler(PacketHandler):
                             cfg.get("item_i_d", 0),
                             cfg.get("item_num", 0)
                             * int(
-                                db.get_kv(
-                                    session.player_id,
-                                    "dungeon_box_multiple",
-                                    store_key,
-                                    1,
-                                )
+                                db.get_dungeon_chest(session.player_id, session.dungeon[0], req.box_index)[0]
                             ),
                         )
                     ],
@@ -89,7 +84,7 @@ class Handler(PacketHandler):
                     rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
                     session.send(MsgId.TreasureBoxPickupRsp, rsp, packet_id)
                     return
-                db.set_kv(session.player_id, "dungeon_box_paid", store_key, 1)
+                db.mark_dungeon_chest_paid(session.player_id, session.dungeon[0], req.box_index)
             item_mgr.pickup_rewards(session, picks, rsp.items, rsp1)
             if req.pick_index == -1:
                 tb.ClearField("rewards")

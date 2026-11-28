@@ -126,9 +126,7 @@ class Handler(PacketHandler):
                 box_items = make_dungeon_rewards(
                     session.player_id, material_cfg, multiple
                 )
-                db.set_kv(
-                    session.player_id, "dungeon_box_multiple", store_key, multiple
-                )
+                db.set_dungeon_chest_multiple(session.player_id, session.dungeon[0], req.treasure_box_index, multiple)
             elif tutorial:
                 box_items = _make_box_extra(
                     *Config.TUTORIAL_BOX_REWARDS.get(

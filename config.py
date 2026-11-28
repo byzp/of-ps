@@ -122,6 +122,8 @@ class Config:
     INVITE_CODE_REWARDS_FALLBACK = [(104, 1), (102, 30), (101, 5000)]
 
     VITALITY_ITEM_ID = 10
+    # 秘境最终箱抓包固定附带 1 张普通招募券。
+    DUNGEON_FINAL_BOX_REWARDS = ((104, 1),)
     # 每轮经验 = 体力 ×10。
     EXP_PER_VITALITY = 10
 
