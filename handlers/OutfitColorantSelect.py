@@ -63,12 +63,7 @@ class Handler(PacketHandler):
                 rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
                 session.send(MsgId.OutfitColorantSelectRsp, rsp, packet_id)
                 return
-        _db.set_kv(
-            session.player_id,
-            "outfit_dye",
-            "selected_colorant",
-            int(req.colorant_item_id or 0),
-        )
+        _db.set_selected_colorant(session.player_id, int(req.colorant_item_id or 0))
 
         ensure_swirl(session)
         rsp.param.picture_id = session.color_data[1]

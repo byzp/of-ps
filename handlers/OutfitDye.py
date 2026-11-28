@@ -22,7 +22,7 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
         rsp = OutfitDyeRsp(status=StatusCode.StatusCode_OK, outfit_id=req.outfit_id)
 
-        value = db.get_kv(session.player_id, "outfit_dye", "selected_colorant", 0)
+        value = db.get_selected_colorant(session.player_id)
         if not isinstance(value, (int, str)):
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.OutfitDyeRsp, rsp, packet_id)
@@ -66,13 +66,14 @@ class Handler(PacketHandler):
             rsp.pos_color.red, rsp.pos_color.green, rsp.pos_color.blue = map(int, color[:3])
         # specify_color 通常不带 pos，拷贝后必须使用实际请求部位。
         rsp.pos_color.pos = req.pos
-        guarantee = db.get_kv(session.player_id, "outfit_dye", "guarantee", 0)
+        guarantee = db.get_dye_guarantee(session.player_id)
         if not isinstance(guarantee, (int, str)):
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.OutfitDyeRsp, rsp, packet_id)
             return
         guarantee = int(guarantee)
-        consumed = bool(colorant) and not custom
+        # 指定颜色也属于一次染色请求，已选染剂同样只在生成结果时扣一次。
+        consumed = bool(colorant)
         pack = PackNotice(status=StatusCode.StatusCode_OK)
         with achieve_track.batch(session):
             # 每次染一个部位消耗一份染剂，五个候选颜色不是五次消耗。
@@ -84,19 +85,15 @@ class Handler(PacketHandler):
                 return
             if consumed:
                 guarantee = 0 if guarantee >= 10 else guarantee + 1
-                db.set_kv(session.player_id, "outfit_dye", "guarantee", guarantee)
+                db.set_dye_guarantee(session.player_id, guarantee)
                 achieve_track.report(session, "outfit_dye")
             rsp.total_guarantee_dye_num = guarantee
             # 仅在成功后保存颜色与已付费来源；失败不影响下一次保存。
             session.color_data[2].CopyFrom(rsp.pos_color)
-            for key, value in (
-                # 是否属于自定义染色只影响保存时的菱石费用；染色剂已在本请求结算。
-                ("pending_paid", int(consumed)),
-                ("pending_color", rsp.pos_color.SerializeToString()),
-                ("pending_outfit", req.outfit_id),
-                ("pending_scheme", req.scheme_index),
-            ):
-                db.set_kv(session.player_id, "outfit_dye", key, value)
+            db.set_pending_dye(
+                session.player_id, bool(consumed), req.outfit_id, req.scheme_index,
+                rsp.pos_color.SerializeToString(),
+            )
             session.send(MsgId.OutfitDyeRsp, rsp, packet_id)
             if pack.items:
                 session.send(MsgId.PackNotice, pack, 0)

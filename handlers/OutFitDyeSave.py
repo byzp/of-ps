@@ -11,8 +11,6 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils.res_loader import table_rows
-from utils import item_mgr
 
 
 @packet_handler(MsgId.OutFitDyeSaveReq)
@@ -25,7 +23,7 @@ class Handler(PacketHandler):
         pack = None
 
         if req.is_save_dye_result:
-            # 在任何扣费之前确认衣装及方案有效。
+            # 保存只检查衣装及方案；生成颜色时已结算，不检查任何资源余额。
             blob = db.get_item_detail(session.player_id, req.outfit_id)
             if not isinstance(blob, (bytes, bytearray)) or not blob:
                 rsp.status = StatusCode.StatusCode_BAD_REQ
@@ -46,43 +44,8 @@ class Handler(PacketHandler):
                 rsp.status = StatusCode.StatusCode_OUTFIT_SCHEME_INDEX_NOT_UNLOCK
                 session.send(MsgId.OutFitDyeSaveRsp, rsp, packet_id)
                 return
-            paid = (
-                db.get_kv(session.player_id, "outfit_dye", "pending_paid", 0) == 1
-                and db.get_kv(session.player_id, "outfit_dye", "pending_outfit") == req.outfit_id
-                and db.get_kv(session.player_id, "outfit_dye", "pending_scheme") == req.scheme_index
-                and db.get_kv(session.player_id, "outfit_dye", "pending_color")
-                == session.color_data[2].SerializeToString()
-                and session.color_data[2].pos == req.pos
-            )
             pack = PackNotice()
             pack.status = StatusCode.StatusCode_OK
-            _price = next(
-                (
-                    e.get("values")
-                    for e in table_rows("GlobalConfig", "config")
-                    if isinstance(e, dict) and e.get("key") == "Fashion_Customize_Color_Price"
-                ),
-                "102:100",
-            )
-            if isinstance(_price, (list, tuple)):
-                _price = _price[0] if _price else "102:100"
-            if _price is None:
-                _price = "102:100"
-            if not isinstance(_price, str):
-                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
-                session.send(MsgId.OutFitDyeSaveRsp, rsp, packet_id)
-                return
-            _pid, _, _pnum = _price.partition(":")
-            # 染剂已经在 OutfitDye 扣除，仅自定义取色收取保存费用。
-            if not paid and not item_mgr.consume_items(
-                session.player_id,
-                [(int(_pid), int(_pnum or 100))],
-                pack_notice=pack,
-                session=session,
-            ):
-                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                session.send(MsgId.OutFitDyeSaveRsp, rsp, packet_id)
-                return
 
         rsp.status = StatusCode.StatusCode_OK
 

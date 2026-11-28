@@ -41,6 +41,6 @@ class Handler(PacketHandler):
         session.color_data[2].red = rsp.pos_color.red
         session.color_data[2].green = rsp.pos_color.green
         session.color_data[2].blue = rsp.pos_color.blue
-        db.set_kv(session.player_id, "outfit_dye", "pending_paid", 0)
+        db.clear_pending_dye(session.player_id)
 
         session.send(MsgId.OutfitRandomColorRsp, rsp, packet_id)  # 1653,1654
