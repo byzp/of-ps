@@ -20,7 +20,7 @@ class Handler(PacketHandler):
         rsp = IntervalQuickRsp()
 
         info = garden_state.get_interval(session.player_id)
-        if info is None:
+        if info is None or not info["finish_time"]:
             rsp.status = StatusCode.StatusCode_INTERVAL_NOT_EXISTS
             session.send(MsgId.IntervalQuickRsp, rsp, packet_id)  # 1837,1838
             return

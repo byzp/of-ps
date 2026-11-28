@@ -1,6 +1,7 @@
 from config import Config
 
 import time as _t
+import random
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -124,12 +125,16 @@ class Handler(PacketHandler):
         # 发放产出物(explore_area.explore_area_item.rewar_item_i_d)
         pack = PackNotice()
         pack.status = StatusCode.StatusCode_OK
-        for item_id in garden_state.explore_collect_items(req.explore_id):
+        candidates = garden_state.explore_collect_items(req.explore_id)
+        if candidates:
+            item_id = random.choice(candidates)
             gain, total = garden_state.grant_stack_item(
                 session.player_id, item_id, Config.EXPLORE_REWARD_COUNT_PER_ITEM
             )
             rsp.reward_item.add().CopyFrom(gain)
             pack.items.add().CopyFrom(total)
+
+        rsp.interval_id = garden_state.discover_interval(session.player_id, req.explore_id)
 
         # 委托/探索奖励领取计数(仅普通探索，活动探索不是委托奖励)。
         achieve_track.report(session, "explore_reward")

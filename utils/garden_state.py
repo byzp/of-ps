@@ -7,10 +7,18 @@ from proto.net_pb2 import ItemDetail
 
 
 import random
+import threading
 import time
 
 import utils.db as db
 from utils.res_loader import res
+
+_interval_locks = {}
+
+
+def interval_lock(player_id):
+    """同一主人间隙的开始、加入和领奖共享锁，防止重复扣费或发奖。"""
+    return _interval_locks.setdefault(player_id, threading.RLock())
 
 
 def now_ms():
@@ -59,6 +67,42 @@ def random_interval_cfg():
     if rows:
         return random.choice(rows)
     return None
+
+
+def discover_interval(player_id, explore_id):
+    """调查领奖时按难度发现一个待开启的间隙，不覆盖待开启或进行中的间隙。"""
+    with interval_lock(player_id):
+        return _discover_interval(player_id, explore_id)
+
+
+def _discover_interval(player_id, explore_id):
+    cfg = explore_area_cfg(explore_id)
+    if cfg is None:
+        return 0
+    difficulty = cfg.get("new_explore_difficulty", 0)
+    chance = Config.EXPLORE_INTERVAL_CHANCES.get(difficulty, 0)
+    interval_id = Config.EXPLORE_INTERVAL_IDS.get(difficulty, 0)
+    interval = interval_cfg(interval_id)
+    if not interval or chance <= 0:
+        return 0
+    current = get_interval(player_id)
+    now = now_ms()
+    if current is not None:
+        current_cfg = interval_cfg(current["interval_id"])
+        retention = current_cfg.get("retention_time", 0) * 1000 if current_cfg else 0
+        if current["finish_time"] > now:
+            return 0
+        if not current["finish_time"] and (
+            not retention or now < current["create_time"] + retention
+        ):
+            return 0
+    if chance < 1 and random.random() >= chance:
+        return 0
+    set_interval(player_id, {
+        "interval_id": interval_id, "finish_time": 0,
+        "create_time": now, "member": [],
+    })
+    return interval_id
 
 
 # ---------------- 探索 ----------------
@@ -120,6 +164,17 @@ def reset_interval(player_id):
 def set_interval(player_id, state):
     """持久化间隙状态"""
     db.set_interval(player_id, state)
+
+
+def interval_rewards():
+    """完成奖励与进入消耗分离；四季钥匙四选一，两个稀有奖励独立判定。"""
+    rewards = [(random.choice(Config.INTERVAL_KEY_ITEMS), 1)]
+    rewards.extend(Config.INTERVAL_FIXED_REWARDS)
+    rewards.extend(
+        (item_id, count) for item_id, count, chance in Config.INTERVAL_RANDOM_REWARDS
+        if random.random() < chance
+    )
+    return rewards
 
 
 # ---------------- 家具方案 ----------------

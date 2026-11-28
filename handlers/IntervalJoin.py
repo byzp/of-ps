@@ -6,17 +6,18 @@ from proto.net_pb2 import (
     IntervalJoinReq,
     IntervalJoinRsp,
     IntervalChangeNotice,
+    PackNotice,
     StatusCode,
 )
 import utils.garden_state as garden_state
-import utils.db as db
+from utils import item_mgr
 from server.scene_data import get_session
 
 """
 # 加入好友的间隙帮忙加速 1835 1836 -> 1832
 配置来源 Explore.json explore_interval:
 - retention_time(秒): 间隙保留时长, 超过后不可再加入(INTERVAL_OVERDUE)
-- member_count: 参与人数上限
+- member_count: 成员加入时消耗的need_item_i_d数量，不作为人数上限
 - 每人帮忙缩短 time/member_count 秒: 表中无单次加速字段,
   按"满员恰好加速完整个 time"推算(机制为推测, 数值来自表)
 """
@@ -28,11 +29,18 @@ class Handler(PacketHandler):
         req = IntervalJoinReq()
         req.ParseFromString(data)
 
+        with garden_state.interval_lock(req.friend_id):
+            self._join(session, req, packet_id)
+
+    def _join(self, session, req, packet_id):
         rsp = IntervalJoinRsp()
         rsp.friend_id = str(req.friend_id)
 
-        # 好友间隙可能未在内存态(如重启后), 容错创建
-        info = garden_state.get_interval(req.friend_id, create=True)
+        info = garden_state.get_interval(req.friend_id)
+        if info is None or not info["finish_time"]:
+            rsp.status = StatusCode.StatusCode_INTERVAL_NOT_EXISTS
+            session.send(MsgId.IntervalJoinRsp, rsp, packet_id)
+            return
         cfg = garden_state.interval_cfg(info["interval_id"])
         rsp.explore_id = info["interval_id"]
         rsp.finish_time = info["finish_time"]
@@ -57,11 +65,18 @@ class Handler(PacketHandler):
             session.send(MsgId.IntervalJoinRsp, rsp, packet_id)  # 1835,1836
             return
 
-        # 人数上限(explore_interval.member_count)
-        member_limit = cfg.get("member_count", 0) if cfg else 0
-        if member_limit and len(info["member"]) >= member_limit:
-            rsp.status = StatusCode.StatusCode_FAIL  # 无专用"间隙人数已满"状态码
-            session.send(MsgId.IntervalJoinRsp, rsp, packet_id)  # 1835,1836
+        if cfg is None:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.IntervalJoinRsp, rsp, packet_id)
+            return
+
+        pack = PackNotice(status=StatusCode.StatusCode_OK)
+        if not item_mgr.consume_items(
+            session.player_id, [(cfg["need_item_i_d"], cfg["member_count"])],
+            pack_notice=pack, session=session,
+        ):
+            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+            session.send(MsgId.IntervalJoinRsp, rsp, packet_id)
             return
 
         # 加速: 每人缩短 time/member_count 秒(见文件头注释)
@@ -86,6 +101,8 @@ class Handler(PacketHandler):
         garden_state.set_interval(req.friend_id, info)
 
         session.send(MsgId.IntervalJoinRsp, rsp, packet_id)  # 1835,1836
+        if pack.items:
+            session.send(MsgId.PackNotice, pack, 0)
 
         # 通知在线的间隙主人: 完成时间发生变化
         for s in get_session():

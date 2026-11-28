@@ -96,6 +96,14 @@ class Config:
 
     EXPLORE_COLLECT_REWARD_COUNT = 5
     EXPLORE_REWARD_COUNT_PER_ITEM = 10
+    # 间隙调查难度0/1/2分别对应两个、两个、一个地点，领奖时发现间隙的概率。
+    EXPLORE_INTERVAL_CHANCES = {0: 0.5, 1: 0.75, 2: 1.0}
+    EXPLORE_INTERVAL_IDS = {0: 101, 1: 102, 2: 103}
+    # 间隙完成奖励：固定随机一把四季钥匙、100经验、1000金币。
+    INTERVAL_KEY_ITEMS = (711, 712, 713, 714)
+    INTERVAL_FIXED_REWARDS = ((1, 100), (101, 1000))
+    # 女装之魂（1天）20%概率一个，招募券10%概率一张，分别判定。
+    INTERVAL_RANDOM_REWARDS = ((481, 1, 0.2), (104, 1, 0.1))
 
     FISHING_COST_ITEM_FALLBACK = 11
     FISHING_COST_COUNT_FALLBACK = 1
