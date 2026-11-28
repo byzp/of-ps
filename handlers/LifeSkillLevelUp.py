@@ -11,7 +11,6 @@ from proto.net_pb2 import (
     LifeSkillLevelUpRsp,
     StatusCode,
     LifeBaseInfo,
-    ItemDetail,
     PackNotice,
 )
 
@@ -63,8 +62,7 @@ class Handler(PacketHandler):
 
         levels, lv_key, need_key = _skill_cfg(req.life_type, req.skill_id)
 
-        skills = db.get_life_skills(session.player_id, req.life_type)
-        lv, start_time = skills.get(req.skill_id, (0, 0))
+        lv, start_time = db.get_life_skill(session.player_id, req.life_type, req.skill_id)
 
         cfg = None
         if levels is not None:
@@ -127,11 +125,8 @@ class Handler(PacketHandler):
                     rsp.items.add().CopyFrom(it)
                 session.send(MsgId.PackNotice, pack, 0)
 
-        skills = db.get_life_skills(session.player_id, req.life_type)
-        lv, _ = skills.get(req.skill_id, (0, 0))
         lv += 1
-        skills[req.skill_id] = (lv, now)
-        db.set_life_skills(session.player_id, req.life_type, skills)
+        db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, now)
 
         rsp.life_skills.life_type = req.life_type
         skill = rsp.life_skills.life_skill_info.add()

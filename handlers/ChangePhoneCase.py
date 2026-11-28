@@ -26,6 +26,6 @@ class Handler(PacketHandler):
         rsp.phone_case = req.phone_case
 
         # 手机壳持久化(players 表无对应列, 存 kv ns=player)
-        db.set_kv(session.player_id, "player", "phone_case", int(req.phone_case))
+        db.set_phone_case(session.player_id, int(req.phone_case))
 
         session.send(MsgId.ChangePhoneCaseRsp, rsp, packet_id)  # 更换手机壳 1539 1540

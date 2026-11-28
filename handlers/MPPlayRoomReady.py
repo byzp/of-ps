@@ -52,5 +52,6 @@ class Handler(PacketHandler):
                 ev.game_start_time = room["game_start_time"]
                 ev.play_mode = team["game_mode"]
                 mp_team.broadcast(team, MsgId.MPPlayRoomEventNotice, notice)  # 2504
+            mp_team.persist(team)
 
         session.send(MsgId.MPPlayRoomReadyRsp, rsp, packet_id)  # 2505,2506 房间内准备

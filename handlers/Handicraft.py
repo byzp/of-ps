@@ -129,7 +129,7 @@ class Handler(PacketHandler):
                 session.player_id, get_detail.SerializeToString(), get_item_id
             )
             # 生活图鉴计数
-            db.incr_kv(session.player_id, "life_book", "4:" + str(get_item_id), 1)
+            db.add_life_craft_count(session.player_id, 4, get_item_id, 1)
             # 成就: 装饰品制作/加工材料/制作[成品](事件层归族)
             achieve_track.report(session, "craft_furniture", match=get_item_id)
             pack.items.add().CopyFrom(get_detail)

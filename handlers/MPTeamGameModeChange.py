@@ -62,6 +62,7 @@ class Handler(PacketHandler):
                     notice,
                     exclude=session.player_id,
                 )  # 2421
+            mp_team.persist(team)
 
         session.send(
             MsgId.MPTeamGameModeChangeRsp, rsp, packet_id

@@ -1,5 +1,5 @@
 # 餐厅经营小游戏持久化层(RestaurantGame.json)
-# 进度已迁移到 utils/db.py 的 player_kv 表, 服务器重启不丢失
+# 进度已迁移到 utils/db.py 的 餐厅进度和明细表, 服务器重启不丢失
 from config import Config
 import random
 

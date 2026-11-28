@@ -28,8 +28,9 @@ class Handler(PacketHandler):
         rsp.pet_instance_ids.extend(req.pet_instance_ids)
 
         reward_items = {}
-        for pet_instance_id in req.pet_instance_ids:
-            pet_b = db.get_item_detail(session.player_id, None, pet_instance_id)
+        pets = db.get_instance_items(session.player_id, req.pet_instance_ids)
+        for pet_instance_id in dict.fromkeys(req.pet_instance_ids):
+            pet_b = pets.get(pet_instance_id)
             if not pet_b:
                 continue
             tmp = ItemDetail()
@@ -50,7 +51,7 @@ class Handler(PacketHandler):
                                     )
                                 break
                     break
-            db.del_item_detail(session.player_id, pet_instance_id)
+        db.delete_instance_items(session.player_id, pets)
 
         for item_id, total_num in reward_items.items():
             existing = db.get_item_detail(session.player_id, item_id)

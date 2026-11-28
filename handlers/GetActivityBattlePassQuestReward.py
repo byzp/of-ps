@@ -75,11 +75,8 @@ class Handler(PacketHandler):
         )
         rsp.add_exp = add_exp
         rsp.current_lv = lv
-        # 周经验按 ISO 周累计(kv ns=battle_pass_week)
-        week_key = "exp:" + time.strftime("%G-W%V")
-        rsp.current_week_exp = db.incr_kv(
-            session.player_id, "battle_pass_week", week_key, add_exp
-        )
+        # 周经验按 ISO 周累计(battle_pass_weekly 表)
+        rsp.current_week_exp = db.add_battle_pass_week_exp(session.player_id, time.strftime("%G-W%V"), add_exp)
         rsp.current_total_exp = total
         rsp.current_exp = cur
 

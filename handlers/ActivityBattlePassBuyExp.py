@@ -57,7 +57,7 @@ class Handler(PacketHandler):
         pack.items.add().CopyFrom(cur_item)
 
         # BattlePass.battle_pass.battle_pass_level_ups 各级 exp 均为 1000,
-        # 与 Config.BP_EXP_PER_LEVEL 一致; 战令经验持久化到 player_kv
+        # 与 Config.BP_EXP_PER_LEVEL 一致; 战令经验持久化到 battle_pass_progress
         lv, total, cur = db.bp_add_exp(
             session.player_id, req.activity_battle_pass_id, add_exp
         )

@@ -136,9 +136,9 @@ class Handler(PacketHandler):
                 punish_list = [int(x) for x in str(_raw).split(",")]
             if punish_list:
                 rename_cnt = int(
-                    db.get_kv(session.player_id, "profile", "rename_count", 0) or 0
+                    db.get_rename_count(session.player_id) or 0
                 )
-                db.set_kv(session.player_id, "profile", "rename_count", rename_cnt + 1)
+                db.set_rename_count(session.player_id, rename_cnt + 1)
 
         session.send(MsgId.ChangeNickNameRsp, rsp, packet_id)  # 修改昵称 1527 1528
         if pack.items:

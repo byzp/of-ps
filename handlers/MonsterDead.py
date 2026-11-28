@@ -84,7 +84,7 @@ class Handler(PacketHandler):
             )
             if drops:
                 # 击杀只生成待领取掉落；实例号在此分配，领取时才入包。
-                rsp.drop_item.index = db.incr_kv(session.player_id, "drop", "seq")
+                rsp.drop_item.index = db.next_drop_index(session.player_id)
                 for item in drops:
                     item.pack_type = ItemDetail.PackType.PackType_TempStorageArea
                     rsp.drop_item.items.add().CopyFrom(item)

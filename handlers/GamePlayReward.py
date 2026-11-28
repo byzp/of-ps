@@ -37,8 +37,8 @@ class Handler(PacketHandler):
             return
 
         rsp.status = StatusCode.StatusCode_OK
-        idx = db.incr_kv(session.player_id, "dyn_box", "seq")
-        db.set_kv(session.player_id, "dyn_box", idx, box_id)
+        idx = db.next_dynamic_chest_index(session.player_id)
+        db.set_dynamic_chest(session.player_id, int(idx), box_id)
         rsp.dynamic_treasure_box_info.box_id = box_id
         rsp.dynamic_treasure_box_info.index = idx
 

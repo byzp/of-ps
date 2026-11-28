@@ -1,6 +1,6 @@
 """战令(BattlePass)经验/等级 —— 薄封装, 统一委托 utils/db.py。
 
-历史双轨(battle_pass_exp vs battle_pass)已收敛到 player_kv ns=battle_pass,
+经验保存在 battle_pass_progress 表，
 真实经验曲线见 db._bp_*。
 """
 

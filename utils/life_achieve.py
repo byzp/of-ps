@@ -103,10 +103,10 @@ def proficiency_gain(player_id, conditions, previous):
         before = previous[aid]
         after = achieve_track.progress(player_id, aid)
         key = f"{day}:{aid}"
-        baseline = db.get_kv(player_id, "life_proficiency_base", key)
+        baseline = db.get_life_quest_baseline(player_id, refresh.day_index(), aid)
         if baseline is None:
             baseline = before
-            db.set_kv(player_id, "life_proficiency_base", key, baseline)
+            db.set_life_quest_baseline(player_id, refresh.day_index(), aid, baseline)
         target = achieve_track.target_of(aid) or 1
         before, after = (
             max(0, before - int(baseline)) // target,

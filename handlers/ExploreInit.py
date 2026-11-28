@@ -1,4 +1,3 @@
-import pickle as _pk
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -33,14 +32,9 @@ class Handler(PacketHandler):
         # activity_explore: Explore.explore_activity(单活动 901)状态回填
         _act = next(iter(res["Explore"]["explore_activity"]["datas"]), None)
         if _act:
-            _raw = db.get_kv(
-                session.player_id,
-                "activity_explore",
-                str(_act["i_d"]),
-                b"",
-            )
+            _raw = db.get_activity_explore(session.player_id, int(str(_act['i_d'])))
 
-            st = _pk.loads(_raw) if _raw else {}
+            st = _raw
             info = rsp.activity_explore.add()
             info.explore_id = _act["i_d"]
             info.times = int(st.get("times", 0))

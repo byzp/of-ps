@@ -26,9 +26,9 @@ def interval_seconds():
 
 
 def next_reward_time(player_id):
-    value = db.get_kv(player_id, "player", "supply_box_next")
+    value = db.get_supply_box_next(player_id)
     if value is None:
         created = db.get_players_info(player_id, "create_time")[0]
         value = int(created) + interval_seconds()
-        db.set_kv(player_id, "player", "supply_box_next", value)
+        db.set_supply_box_next(player_id, value)
     return int(value)

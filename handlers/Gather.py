@@ -50,24 +50,14 @@ class Handler(PacketHandler):
                     limit = int(rule.get(col, 0) or 0)
                     day = refresh.day_index()
                     cnt = int(
-                        db.get_kv(
-                            session.player_id,
-                            "gather_daily",
-                            f"{col}:{day}",
-                            0,
-                        )
+                        db.get_gather_count(session.player_id, col, int(day))
                         or 0
                     )
                     if limit and cnt >= limit:
                         rsp.status = StatusCode.StatusCode_GATHER_LIMIT
                         session.send(MsgId.GatherRsp, rsp, packet_id)
                         return
-                    db.set_kv(
-                        session.player_id,
-                        "gather_daily",
-                        f"{col}:{day}",
-                        cnt + 1,
-                    )
+                    db.set_gather_count(session.player_id, col, int(day), cnt + 1)
                     rsp.group_gather_limit.gather_group_id = data["i_d"]
                     gather_limit = rsp.group_gather_limit.gather_limit
                     gather_limit.gather_type = info["new_weapon_type"]

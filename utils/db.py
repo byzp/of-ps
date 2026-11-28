@@ -1,3 +1,5 @@
+"""数据库封装和全部访问接口；表及索引定义见 db_schema。"""
+
 import datetime
 import logging
 import os
@@ -7,6 +9,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import wraps
 
 from config import Config
 from proto.net_pb2 import (
@@ -23,29 +26,38 @@ from proto.net_pb2 import (
     LifeBaseInfo,
     Chapter,
     MailContentType,
-    PBCollectionRewardData,
+    Vector3,
 )
-from utils import item_mgr as items_util
-from utils import activity_state
-from utils.pb_create import make_item, make_Quest
+from server import mp_team
+from utils import activity_state, item_mgr as items_util, pb_create, supply_box
+from utils.db_schema import SCHEMA
 from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
 
 conn = None
 db = None
-# RLock: SIGTERM 处理器与主线程同线程, 可能在已持锁处打断, 需可重入
-lock_db = threading.RLock()
+
+
+def operation(callback):
+    """组合操作统一交给当前 db_warp 执行；装饰时不绑定连接。"""
+
+    @wraps(callback)
+    def execute(*args, **kwargs):
+        return db.run(callback, *args, **kwargs)
+
+    return execute
 
 
 class db_result:
     """已脱离 SQLite 游标的查询结果，保留调用方使用的取值接口。"""
 
-    __slots__ = ("_rows", "_position")
+    __slots__ = ("_rows", "_position", "rowcount")
 
-    def __init__(self, rows):
+    def __init__(self, rows, rowcount=-1):
         self._rows = rows
         self._position = 0
+        self.rowcount = rowcount
 
     def fetchone(self):
         if self._position >= len(self._rows):
@@ -65,17 +77,79 @@ class db_warp:
 
     def __init__(self, conn, max_workers=16):
         self._conn = conn
-        self._rw_lock = lock_db
+        # SIGTERM可能打断同线程数据库操作，组合操作也会调用execute，必须可重入。
+        self._rw_lock = threading.RLock()
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
 
     def execute(self, *args, **kwargs):
         with self._rw_lock:
+            if self._conn is None:
+                raise RuntimeError("database is closed")
             # execute 后的取值和游标释放同样会访问共享连接，必须一并持锁。
             # 不向 handler 暴露原始游标，避免锁外 fetch 与其他线程的 SQL 并发。
             cur = self._conn.execute(*args, **kwargs)
             rows = cur.fetchall()
+            rowcount = cur.rowcount
             cur.close()
-            return db_result(rows)
+            return db_result(rows, rowcount)
+
+    def run(self, operation, *args, **kwargs):
+        """统一执行一次组合读改写；不提交、不备份，异常原样传播。"""
+        with self._rw_lock:
+            if self._conn is None:
+                raise RuntimeError("database is closed")
+            return operation(*args, **kwargs)
+
+    def execute_values(self, prefix, rows, suffix="", parameters=()):
+        """批量 VALUES；只在超出 SQLite 参数上限时拆批，统一持锁执行。"""
+        rows = tuple(tuple(row) for row in rows)
+        if not rows:
+            return db_result([], 0)
+        width = len(rows[0])
+        if not width or any(len(row) != width for row in rows):
+            raise ValueError("batch rows must have the same nonzero width")
+        parameters = tuple(parameters)
+        with self._rw_lock:
+            if self._conn is None:
+                raise RuntimeError("database is closed")
+            batch_size = (
+                self._conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+                - len(parameters)
+            ) // width
+            if batch_size < 1:
+                raise ValueError("batch row exceeds SQLite parameter limit")
+            group = "(" + ",".join("?" for _ in range(width)) + ")"
+            result, affected = [], 0
+            for start in range(0, len(rows), batch_size):
+                batch = rows[start : start + batch_size]
+                values = tuple(value for row in batch for value in row)
+                current = self.execute(
+                    prefix + ",".join(group for _ in batch) + suffix,
+                    parameters + values,
+                )
+                result.extend(current.fetchall())
+                affected += current.rowcount
+            return db_result(result, affected)
+
+    def save(self):
+        """仅由显式save或退出调用，统一锁库保存。"""
+        with self._rw_lock:
+            if self._conn is None:
+                return
+            self._conn.commit()
+            if Config.IN_MEMORY:
+                disk = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
+                self._conn.backup(disk)
+                disk.commit()
+                disk.close()
+
+    def close(self):
+        with self._rw_lock:
+            if self._conn is None:
+                return
+            self.save()
+            self._conn.close()
+            self._conn = None
 
     def execute_async(self, *args, **kwargs):
         return self._executor.submit(self.execute, *args, **kwargs)
@@ -83,29 +157,19 @@ class db_warp:
 
 def exit():
     global db, conn
-    with lock_db:
-        if conn is None:
-            return  # 已关闭(幂等)
-        conn.commit()
-        if Config.IN_MEMORY:
-            disk = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
-            conn.backup(disk)
-            disk.commit()
-            disk.close()
-        conn.close()
+    current = db
+    if current is None:
+        return
+    current.close()
+    if db is current:
         conn = None
         db = None
 
 
 def save():
-    with lock_db:
-        if conn is None:
-            return  # 已关闭(幂等)
-        conn.commit()
-        if Config.IN_MEMORY:
-            disk = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
-            conn.backup(disk)
-            disk.commit()
+    current = db
+    if current is not None:
+        current.save()
 
 
 def init():
@@ -126,299 +190,11 @@ def init():
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.commit()
 
+    conn.execute("PRAGMA foreign_keys = ON;")
     db = db_warp(conn)
 
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL,
-            user_token TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS players (
-            player_id INTEGER PRIMARY KEY,
-            player_name TEXT,
-            level INTEGER DEFAULT 10,
-            exp INTEGER DEFAULT 200,
-            sex INTEGER DEFAULT 0,
-            world_level INTEGER DEFAULT 1,
-            head INTEGER DEFAULT 41101,
-            team_leader_badge INTEGER DEFAULT 5000,
-            is_online INTEGER DEFAULT 0,
-            sign TEXT DEFAULT '',
-            guild_name TEXT DEFAULT '',
-            character_id INTEGER DEFAULT 101001,
-            garden_like_num INTEGER DEFAULT 0,
-            register_time INTEGER,
-            create_time INTEGER,
-            region_name TEXT DEFAULT 'cn_prod_main',
-            client_log_server_token TEXT DEFAULT '',
-            server_time_zone INTEGER DEFAULT 28800,
-            phone_background INTEGER DEFAULT 8000,
-            birthday TEXT DEFAULT '1992-02-25',
-            is_hide_birthday INTEGER DEFAULT 0,
-            hide_value INTEGER DEFAULT 0,
-            account_type INTEGER DEFAULT 9999,
-            unlock_functions BLOB,
-            team BLOB,
-            avatar_frame INTEGER DEFAULT 0,
-            pendant INTEGER DEFAULT 0,
-            pet_instance_id INTEGER DEFAULT 0,
-            last_login_time INTEGER DEFAULT 1700000000000
-        );
-
-        CREATE TABLE IF NOT EXISTS characters (
-            player_id INTEGER NOT NULL,
-            character_id INTEGER NOT NULL,
-            character_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, character_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS items (
-            player_id INTEGER NOT NULL,
-            item_id INTEGER NOT NULL,
-            item_detail_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, item_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS items_s (
-            player_id INTEGER NOT NULL,
-            instance_id INTEGER NOT NULL,
-            item_detail_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, instance_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-        
-        CREATE TABLE IF NOT EXISTS quests (
-            player_id INTEGER NOT NULL,
-            quest_id INTEGER NOT NULL,
-            quest_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, quest_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-        
-        CREATE TABLE IF NOT EXISTS chapters (
-            player_id INTEGER NOT NULL,
-            chapter_id INTEGER NOT NULL,
-            chapter_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, chapter_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS treasure_box (
-            player_id INTEGER NOT NULL,
-            box_id INTEGER NOT NULL,
-            box_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, box_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-        
-        CREATE TABLE IF NOT EXISTS month_card (
-            player_id INTEGER PRIMARY KEY,
-            over_due_time INTEGER DEFAULT 0,
-            reward_days INTEGER DEFAULT 0,
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-         
-        CREATE TABLE IF NOT EXISTS garden_info (
-            player_id INTEGER PRIMARY KEY,
-            like_num INTEGER DEFAULT 0,
-            access_num INTEGER DEFAULT 0,
-            furniture_num INTEGER DEFAULT 0,
-            furniture_limit_num INTEGER DEFAULT 50000,
-            is_open INTEGER DEFAULT 1,
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS life_info (
-            player_id INTEGER PRIMARY KEY,
-            life_blob BLOB NOT NULL,
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS mail (
-            player_id INTEGER NOT NULL,
-            mail_id INTEGER NOT NULL,
-            mail_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, mail_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS friend (
-            player_id INTEGER NOT NULL,
-            friend_id INTEGER NOT NULL,
-            friend_status INTEGER DEFAULT 0,
-            alias TEXT DEFAULT '',
-            friend_tag INTEGER DEFAULT 0,
-            friend_intimacy INTEGER DEFAULT 0,
-            friend_background INTEGER DEFAULT 0,
-            PRIMARY KEY (player_id, friend_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE,
-            FOREIGN KEY(friend_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS achieve (
-            player_id INTEGER NOT NULL,
-            achieve_id INTEGER NOT NULL,
-            achieve_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, achieve_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE,
-            FOREIGN KEY(achieve_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS instance (
-            player_id INTEGER NOT NULL,
-            instance_id INTEGER NOT NULL,
-            PRIMARY KEY (player_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS bless_tree (
-            player_id INTEGER NOT NULL,
-            def_id INTEGER NOT NULL,
-            tree_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, def_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ability_tree (
-            player_id INTEGER NOT NULL,
-            scene_id INTEGER NOT NULL,
-            tree_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, scene_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS collections (
-            player_id INTEGER NOT NULL,
-            item_id INTEGER NOT NULL,
-            collection_type INTEGER NOT NULL,
-            item_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, item_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS gacha_record (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            player_id INTEGER NOT NULL,
-            gacha_id INTEGER NOT NULL,
-            item_id INTEGER NOT NULL,
-            gacha_time INTEGER NOT NULL,
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS gacha_guarantee (
-            player_id INTEGER NOT NULL,
-            gacha_id INTEGER NOT NULL,
-            guarantee INTEGER DEFAULT 0,
-            PRIMARY KEY (player_id, gacha_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS furnitures (
-            scene_id INTEGER NOT NULL,
-            channel_id INTEGER NOT NULL,
-            player_id INTEGER NOT NULL,
-            furniture_id INTEGER NOT NULL,
-            furniture_detail_blob BLOB NOT NULL,
-            PRIMARY KEY (scene_id, channel_id, player_id, furniture_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS areas (
-            player_id INTEGER NOT NULL,
-            scene_id INTEGER NOT NULL,
-            area_id INTEGER NOT NULL,
-            area_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, scene_id, area_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS challenges (
-            player_id INTEGER NOT NULL,
-            scene_id INTEGER NOT NULL,
-            challenge_id INTEGER NOT NULL,
-            challenge_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, scene_id, challenge_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS dungeons (
-            player_id INTEGER NOT NULL,
-            dungeon_id INTEGER NOT NULL,
-            dungeon_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, dungeon_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS boss_rush_info (
-            player_id INTEGER NOT NULL,
-            season_id INTEGER NOT NULL,
-            info_blob BLOB NOT NULL,
-            PRIMARY KEY (player_id, season_id),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS player_kv (
-            player_id INTEGER NOT NULL,
-            ns TEXT NOT NULL,
-            k TEXT NOT NULL,
-            v BLOB,
-            PRIMARY KEY (player_id, ns, k),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS claimed_rewards (
-            player_id INTEGER NOT NULL,
-            system TEXT NOT NULL,
-            key TEXT NOT NULL,
-            claim_time INTEGER DEFAULT 0,
-            PRIMARY KEY (player_id, system, key),
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS photo_shares (
-            share_code TEXT PRIMARY KEY,
-            player_id INTEGER NOT NULL,
-            title TEXT DEFAULT '',
-            data_blob BLOB,
-            likes INTEGER DEFAULT 0,
-            create_time INTEGER DEFAULT 0,
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS redeem_codes (
-            code TEXT PRIMARY KEY,
-            code_type TEXT DEFAULT 'redeem',
-            rewards TEXT DEFAULT '',
-            max_uses INTEGER DEFAULT 0,
-            used INTEGER DEFAULT 0,
-            expire_time INTEGER DEFAULT 0
-        );
-
-        CREATE TABLE IF NOT EXISTS redeem_code_uses (
-            code TEXT NOT NULL,
-            player_id INTEGER NOT NULL,
-            use_time INTEGER DEFAULT 0,
-            PRIMARY KEY (code, player_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS turntable_record (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            player_id INTEGER NOT NULL,
-            activity_id INTEGER NOT NULL,
-            "index" INTEGER NOT NULL,
-            item_id INTEGER NOT NULL,
-            item_num INTEGER NOT NULL,
-            draw_time INTEGER NOT NULL,
-            FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
-        );
-
-        INSERT OR IGNORE INTO users (id, username, password, user_token) VALUES (1000000, "", "", "");
-    """)
+    conn.executescript(SCHEMA)
+    mp_team._restore()
 
 
 def _quest_trackers(player_id):
@@ -489,17 +265,16 @@ def init_player(player_id):
         if Config.SKIP_QUESTS
         else Config.NEW_PLAYER_ITEMS
     )
-    for k, v in initial_items.items():
-        item = make_item(k, v)
-
-        set_item_detail(player_id, item.SerializeToString(), k)
-
-    # 初始化 Achieve
-    for achieve in res["Achieve"]["achieve"]["datas"]:
-        if achieve.get("i_d", 0):
-            tmp = Achieve()
-            tmp.achieve_id = achieve["i_d"]
-            set_achieve(player_id, achieve["i_d"], tmp.SerializeToString())
+    set_item_details(
+        player_id,
+        ((k, pb_create.make_item(k, v).SerializeToString()) for k, v in initial_items.items()),
+    )
+    _put_many(
+        "achieve", ("player_id", "achieve_id"), ("achieve_blob",),
+        ((player_id, row["i_d"], Achieve(achieve_id=row["i_d"]).SerializeToString())
+         for row in res["Achieve"]["achieve"]["datas"] if row.get("i_d")),
+    )
+    quests = []
 
     # 跳过任务
     if Config.SKIP_QUESTS:
@@ -521,37 +296,35 @@ def init_player(player_id):
                         break
             tmp.status = QuestStatus.QuestStatus_Finish
             tmp.bonus_times = 1
-            set_quest(player_id, quest["i_d"], tmp.SerializeToString())
+            quests.append((player_id, quest["i_d"], tmp.SerializeToString()))
     else:
         # 登录包已包含八个教学任务；正式主线100011仍在离开初始空间后接取。
         for quest_id in Config.INITIAL_QUEST_IDS:
-            quest = make_Quest(player_id, quest_id)
-            set_quest(player_id, quest_id, quest.SerializeToString())
+            quest = pb_create.make_Quest(player_id, quest_id)
+            quests.append((player_id, quest_id, quest.SerializeToString()))
+
+    _put_many("quests", ("player_id", "quest_id"), ("quest_blob",), quests)
 
     # 初始化任务章节
+    chapters = []
     for chapter in res["Story"]["story_chapter"]["datas"]:
         tmp = Chapter()
         tmp.chapter_id = chapter["i_d"]
         if Config.SKIP_QUESTS:
             for story in chapter["story_list"]:
                 tmp.rewarded_story_ids.append(story)
-            set_chapter(player_id, chapter["i_d"], tmp.SerializeToString())
+            chapters.append((player_id, chapter["i_d"], tmp.SerializeToString()))
         # 对齐模式: 章节剧情均未领取, 由 ClaimQuestReward 按需创建
-    # 初始化生活信息
-    life_list = {}
-    for i in range(1, 7):
-        tmp = LifeBaseInfo()
-        tmp.life_type = i
-        tmp.level = 1
-        life_list[i] = tmp.SerializeToString()
-    db.execute(
-        f"INSERT OR REPLACE INTO life_info (player_id, life_blob) VALUES (?, ?)",
-        (player_id, pickle.dumps(life_list)),
+    _put_many("chapters", ("player_id", "chapter_id"), ("chapter_blob",), chapters)
+    _put_many(
+        "life_info", ("player_id", "life_type"), ("life_blob",),
+        ((player_id, kind, LifeBaseInfo(life_type=kind, level=1).SerializeToString()) for kind in range(1, 7)),
     )
-    # 初始化祈愿树
-    for tree in res["BlessingTree"]["blessing_tree_info"]["datas"]:
-        tree_id = []
-        set_bless_tree(player_id, tree["i_d"], tree_id)
+    _put_many(
+        "bless_tree", ("player_id", "def_id"), ("tree_blob",),
+        ((player_id, tree["i_d"], pickle.dumps([]))
+         for tree in res["BlessingTree"]["blessing_tree_info"]["datas"]),
+    )
     # 初始化空间收集物, 没有就是未收集
 
     # 一封欢迎邮件
@@ -727,18 +500,11 @@ def get_analysis_account_id(player_id):
 
 
 def get_SupplyBox_next_reward_time(player_id):
-    cur = db.execute(
-        "SELECT next_reward_time FROM supply_box WHERE player_id=?", (player_id,)
-    )
-    row = cur.fetchone()
-    return row[0] if row else int(time.time() + 3600)
+    return supply_box.next_reward_time(player_id)
 
 
 def set_SupplyBox_next_reward_time(player_id, next_time):
-    db.execute(
-        "INSERT OR REPLACE INTO supply_box (player_id, next_reward_time) VALUES (?, ?)",
-        (player_id, next_time),
-    )
+    set_supply_box_next(player_id, next_time)
 
 
 def get_garden_info(player_id):
@@ -922,7 +688,8 @@ def get_month_card_over_due_time(player_id):
 
 def set_month_card_over_due_time(player_id, over_due_time):
     db.execute(
-        "INSERT OR REPLACE INTO month_card (player_id, over_due_time) VALUES (?, ?)",
+        "INSERT INTO month_card (player_id, over_due_time) VALUES (?, ?) "
+        "ON CONFLICT(player_id) DO UPDATE SET over_due_time=excluded.over_due_time",
         (player_id, over_due_time),
     )
 
@@ -942,34 +709,9 @@ def set_month_card_reward_days(player_id, reward_days):
     )
 
 
-def get_chat_history(player_id):
-    """公共频道聊天记录(kv player_id=0, 由 SendChatMsg 写入);
-    无记录的频道返回空 msg, 上层不下发初始化包。"""
-
-    result = []
-    for chat_type in (0, 1, 2, 3):
-        raw = get_kv(0, "chat_history", str(chat_type), b"")
-        msgs = []
-        if raw:
-            msgs = pickle.loads(raw)
-        result.append({"type": chat_type, "msg": msgs})
-    return result
-
-
 def add_chat_message(player_id, chat_type, message):
-    """添加聊天消息"""
-    history = get_chat_history(player_id)
-
-    # 找到对应类型的聊天记录
-    for chat in history:
-        if chat["type"] == chat_type:
-            chat["msg"].append(message)
-            break
-
-    db.execute(
-        "UPDATE chat_history SET history_data=? WHERE player_id=?",
-        (pickle.dumps(history), player_id),
-    )
+    """向公共频道添加消息；公共记录由全服共享。"""
+    append_chat_history(chat_type, message)
 
 
 def get_character_achievement_lst(player_id, chr_id):
@@ -979,25 +721,14 @@ def get_character_achievement_lst(player_id, chr_id):
     return None
 
 
-def set_character_equip(player_id, chr_id, equipment_preset):
-    """更新角色装备"""
-    db.execute(
-        """INSERT OR REPLACE INTO character_equip 
-        (player_id, character_id, equipment_preset) VALUES (?, ?, ?)""",
-        (player_id, chr_id, pickle.dumps(equipment_preset)),
-    )
-
-
-def get_character_equip(player_id, chr_id):
-    """获取角色装备"""
-    cur = db.execute(
-        "SELECT equipment_preset FROM character_equip WHERE player_id=? AND character_id=?",
-        (player_id, chr_id),
-    )
-    row = cur.fetchone()
-    if row and row[0]:
-        return pickle.loads(row[0])
-    return None
+@operation
+def unlock_character_payment(player_id, character_id, pool_id, period):
+    """统一持锁更新最新角色数据和该角色奖励组的购买次数。"""
+    character = Character.FromString(get_characters(player_id, character_id)[0])
+    character.is_unlock_payment = True
+    set_character(player_id, character_id, character.SerializeToString())
+    set_shop_purchase_count(player_id, pool_id, period, 1)
+    return character
 
 
 def get_friend_info(player_id, friend_id=None, info_name="*"):
@@ -1203,24 +934,24 @@ def delete_treasure_box(player_id, box_id):
 
 
 def get_life(player_id, life_index=None):
-    cur = db.execute(
-        "SELECT life_blob FROM life_info WHERE player_id=?",
-        (player_id,),
-    )
-    row = cur.fetchone()
-    if row:
-        if life_index:
-            return pickle.loads(row[0]).get(life_index)
-        else:
-            return pickle.loads(row[0])
+    """指定生活类型返回 protobuf bytes；未指定返回 {life_type: bytes}。"""
+    if life_index is not None:
+        row = db.execute(
+            "SELECT life_blob FROM life_info WHERE player_id=? AND life_type=?",
+            (player_id, life_index),
+        ).fetchone()
+        return row[0] if row else None
+    rows = db.execute(
+        "SELECT life_type, life_blob FROM life_info WHERE player_id=?", (player_id,)
+    ).fetchall()
+    return dict(rows)
 
 
 def set_life(player_id, life_index, life_blob):
-    life_list = get_life(player_id)
-    life_list[life_index] = life_blob
     db.execute(
-        f"INSERT OR REPLACE INTO life_info (player_id, life_blob) VALUES (?, ?)",
-        (player_id, pickle.dumps(life_list)),
+        "INSERT INTO life_info (player_id, life_type, life_blob) VALUES (?, ?, ?) "
+        "ON CONFLICT(player_id, life_type) DO UPDATE SET life_blob=excluded.life_blob",
+        (player_id, life_index, life_blob),
     )
 
 
@@ -1267,22 +998,17 @@ def del_mail(
 
 
 def get_instance_id(player_id, no_change=False):
-    cur = db.execute(
-        "SELECT instance_id FROM instance WHERE player_id=?",
+    """单条 SQL 分配实例号；no_change 只查看下一号，不写入。"""
+    if no_change:
+        row = db.execute(
+            "SELECT instance_id+1 FROM instance WHERE player_id=?", (player_id,)
+        ).fetchone()
+        return row[0] if row else 1
+    return db.execute(
+        "INSERT INTO instance(player_id,instance_id) VALUES(?,1) "
+        "ON CONFLICT(player_id) DO UPDATE SET instance_id=instance_id+1 RETURNING instance_id",
         (player_id,),
-    )
-    row = cur.fetchone()
-    if row:
-        if no_change:
-            return row[0] + 1
-        instance_id = row[0] + 1
-    else:
-        instance_id = 1
-    db.execute(
-        f"INSERT OR REPLACE INTO instance (player_id, instance_id) VALUES (?, ?)",
-        (player_id, instance_id),
-    )
-    return instance_id
+    ).fetchone()[0]
 
 
 def get_bless_tree(player_id, def_id=0):
@@ -1387,7 +1113,7 @@ def get_gacha_records(player_id, gacha_id, page=1, page_size=5):
         SELECT item_id, gacha_time
         FROM gacha_record
         WHERE player_id=? AND gacha_id=?
-        ORDER BY gacha_time DESC
+        ORDER BY gacha_time DESC, id DESC
         LIMIT ? OFFSET ?
         """,
         (player_id, gacha_id, page_size, offset),
@@ -1413,7 +1139,7 @@ def get_total_gacha_num(player_id, gacha_id):
 
 def set_gacha_guarantee(player_id, gacha_id, guarantee):
     db.execute(
-        "INSERT OR REPLACE INTO gacha_guarantee (player_id, gacha_id, guarantee) VALUES (?, ?, ?)",
+        "INSERT INTO gacha_guarantee (player_id, gacha_id, guarantee) VALUES (?, ?, ?) ON CONFLICT(player_id,gacha_id) DO UPDATE SET guarantee=excluded.guarantee",
         (player_id, gacha_id, guarantee),
     )
 
@@ -1555,6 +1281,38 @@ def set_dungeon(player_id, dungeon_id, dungeon_blob):
     )
 
 
+def save_abyss_best_time(player_id, dungeon_id, bonus_type, time_ms):
+    """单条 SQL 保留该难度的最短用时，返回本次是否刷新纪录。"""
+    return db.execute(
+        "INSERT INTO abyss_best_times VALUES(?,?,?,?) "
+        "ON CONFLICT(player_id,dungeon_id,bonus_type) DO UPDATE "
+        "SET best_time_ms=excluded.best_time_ms "
+        "WHERE excluded.best_time_ms<best_time_ms RETURNING best_time_ms",
+        (player_id, dungeon_id, bonus_type, time_ms),
+    ).fetchone() is not None
+
+
+def get_abyss_board(dungeon_ids, bonus_type, limit=50):
+    """一条聚合查询取得完成全部指定关卡的玩家，按总用时、玩家 ID 排序。"""
+    ids = tuple(dict.fromkeys(dungeon_ids))
+    if not ids:
+        return []
+    return db.execute(
+        "SELECT player_id,SUM(best_time_ms) FROM abyss_best_times "
+        "WHERE bonus_type=? AND dungeon_id IN (" + ",".join("?" for _ in ids) + ") "
+        "GROUP BY player_id HAVING COUNT(*)=? "
+        "ORDER BY SUM(best_time_ms),player_id LIMIT ?",
+        (bonus_type, *ids, len(ids), limit),
+    ).fetchall()
+
+
+def get_player_hide_values(player_ids):
+    return dict(db.execute_values(
+        "SELECT player_id,hide_value FROM players WHERE player_id IN (VALUES ",
+        ((pid,) for pid in dict.fromkeys(player_ids)), ")",
+    ).fetchall())
+
+
 def get_boss_rush_info(player_id, season_id):
     cur = db.execute(
         "SELECT info_blob FROM boss_rush_info WHERE player_id=? AND season_id=?",
@@ -1568,12 +1326,24 @@ def get_boss_rush_info(player_id, season_id):
 
 def set_boss_rush_info(player_id, season_id, info_blob):
     db.execute(
-        "INSERT OR REPLACE INTO boss_rush_info (player_id, season_id, info_blob) VALUES (?, ?, ?)",
+        "INSERT INTO boss_rush_info (player_id, season_id, info_blob) VALUES (?, ?, ?) ON CONFLICT(player_id,season_id) DO UPDATE SET info_blob=excluded.info_blob",
         (player_id, season_id, info_blob),
     )
 
 
+@operation
 def add_character(player_id, character_id, c=None):
+    """创建角色；已有角色原样返回，默认衣装不覆盖已有染色。"""
+    return _add_character(player_id, character_id, c)
+
+
+def _add_character(player_id, character_id, c=None):
+    owned = get_characters(player_id, character_id)
+    if owned:
+        if c is None:
+            c = Character()
+        c.ParseFromString(owned[0])
+        return c
     for i in res["Character"]["character"]["datas"]:
         if i["i_d"] == character_id:
             if c == None:
@@ -1601,33 +1371,31 @@ def add_character(player_id, character_id, c=None):
             c.equipment_presets.add().preset_index = 1
             c.equipment_presets.add().preset_index = 2
 
-            for iter in range(0, 3):
-                o = c.outfit_presets.add()
-                item = ItemDetail()
-                item.main_item.item_tag = EBagItemTag.EBagItemTag_Fashion
-                item.main_item.outfit.dye_schemes.add().is_un_lock = True
-                o.hat = i.get("hat_i_d") or 0
-                if o.hat:
-                    item.main_item.item_id = o.hat
-                    item.main_item.outfit.outfit_id = o.hat
-                    set_item_detail(player_id, item.SerializeToString(), o.hat)
-                o.hair = i.get("hair_i_d") or 0
-                if o.hair:
-                    item.main_item.item_id = o.hair
-                    item.main_item.outfit.outfit_id = o.hair
-                    set_item_detail(player_id, item.SerializeToString(), o.hair)
-                o.clothes = i.get("cloth_i_d") or 0
-                if o.clothes:
-                    item.main_item.item_id = o.clothes
-                    item.main_item.outfit.outfit_id = o.clothes
-                    set_item_detail(player_id, item.SerializeToString(), o.clothes)
-                o.ornament = (i.get("orn_i_d") and i.get("orn_i_d")[0]) or 0
-                if o.ornament:
-                    item.main_item.item_id = o.ornament
-                    item.main_item.outfit.outfit_id = o.ornament
-                    set_item_detail(player_id, item.SerializeToString(), o.ornament)
-                o.preset_index = iter
-                o.outfit_hide_info.CopyFrom(OutfitHideInfo())
+            outfits = {}
+            for preset_index in range(3):
+                outfit = c.outfit_presets.add()
+                outfit.hat = i.get("hat_i_d") or 0
+                outfit.hair = i.get("hair_i_d") or 0
+                outfit.clothes = i.get("cloth_i_d") or 0
+                outfit.ornament = (i.get("orn_i_d") and i["orn_i_d"][0]) or 0
+                outfit.preset_index = preset_index
+                outfit.outfit_hide_info.CopyFrom(OutfitHideInfo())
+                for outfit_id in (outfit.hat, outfit.hair, outfit.clothes, outfit.ornament):
+                    if not outfit_id or outfit_id in outfits:
+                        continue
+                    item = ItemDetail()
+                    item.main_item.item_tag = EBagItemTag.EBagItemTag_Fashion
+                    item.main_item.item_id = outfit_id
+                    item.main_item.outfit.outfit_id = outfit_id
+                    item.main_item.outfit.dye_schemes.add().is_un_lock = True
+                    outfits[outfit_id] = item.SerializeToString()
+            # 已拥有衣装直接跳过，保留原有染色；三个预设只写一批。
+            db.execute_values(
+                "INSERT INTO items(player_id,item_id,item_detail_blob) VALUES ",
+                ((player_id, oid, blob) for oid, blob in outfits.items()),
+                " ON CONFLICT(player_id,item_id) DO NOTHING",
+            )
+            record_item_acquisitions(player_id, outfits)
 
             c.character_appearance.badge = 5000
             c.character_appearance.umbrella_id = 4050
@@ -1654,7 +1422,7 @@ def add_character(player_id, character_id, c=None):
             s.skill_level = 1
 
             default_weapon_id = i.get("default_weapon_i_d") or 1101104
-            item = make_item(default_weapon_id, 1, player_id, equipment_level=1)
+            item = pb_create.make_item(default_weapon_id, 1, player_id, equipment_level=1)
             item.main_item.weapon.wearer_id = i["i_d"]
             instance_id = item.main_item.weapon.instance_id
             set_item_detail(
@@ -1671,25 +1439,7 @@ def add_character(player_id, character_id, c=None):
             return c
 
 
-# ============ 通用玩家 KV(player_kv 表) ============
-# 用于无独立表的小状态: 档案/手机壳/能力等级/购买次数/签到/战令/
-
-
-def get_kv(player_id, ns, k, default=None):
-    cur = db.execute(
-        "SELECT v FROM player_kv WHERE player_id=? AND ns=? AND k=?",
-        (player_id, ns, str(k)),
-    )
-    row = cur.fetchone()
-    return row[0] if row else default
-
-
-def get_kv_keys(player_id, ns):
-    """列出某命名空间下的全部 key"""
-    cur = db.execute(
-        "SELECT k FROM player_kv WHERE player_id=? AND ns=?", (player_id, ns)
-    )
-    return [row[0] for row in cur.fetchall()]
+# ============ 领域状态 ============
 
 
 def get_quest_trackers(player_id):
@@ -1746,69 +1496,26 @@ def add_player_exp(player_id, amount):
     return level, exp
 
 
-def set_kv(player_id, ns, k, v):
-    db.execute(
-        "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (?, ?, ?, ?)",
-        (player_id, ns, str(k), v),
-    )
-
-
-def del_kv(player_id, ns, k=None):
-    if k is None:
-        db.execute("DELETE FROM player_kv WHERE player_id=? AND ns=?", (player_id, ns))
-    else:
-        db.execute(
-            "DELETE FROM player_kv WHERE player_id=? AND ns=? AND k=?",
-            (player_id, ns, str(k)),
-        )
-
-
-def get_kv_ns(player_id, ns):
-    """返回整个命名空间 {k: v}"""
-    cur = db.execute(
-        "SELECT k, v FROM player_kv WHERE player_id=? AND ns=?", (player_id, ns)
-    )
-    return {row[0]: row[1] for row in cur.fetchall()}
-
-
-def incr_kv(player_id, ns, k, delta=1):
-    """整数值原子自增, 返回自增后的值(不存在按 0 起)"""
-    with lock_db:
-        cur = conn.execute(
-            "SELECT v FROM player_kv WHERE player_id=? AND ns=? AND k=?",
-            (player_id, ns, str(k)),
-        )
-        row = cur.fetchone()
-        val = (int(row[0]) if row and row[0] is not None else 0) + delta
-        conn.execute(
-            "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (?, ?, ?, ?)",
-            (player_id, ns, str(k), val),
-        )
-        return val
-
-
 # ============ 统一领奖去重(claimed_rewards 表) ============
 
 
 def try_claim(player_id, system, key):
     """原子领取: 未领过则记录并返回 True, 已领过返回 False"""
-    with lock_db:
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO claimed_rewards (player_id, system, key, claim_time)"
-            " VALUES (?, ?, ?, ?)",
-            (player_id, system, str(key), int(time.time())),
-        )
-        return cur.rowcount > 0
+    cur = db.execute(
+        "INSERT OR IGNORE INTO claimed_rewards (player_id, system, key, claim_time)"
+        " VALUES (?, ?, ?, ?)",
+        (player_id, system, str(key), int(time.time())),
+    )
+    return cur.rowcount > 0
 
 
 def rollback_claim(player_id, system, key):
     """撤销 try_claim 记录(校验失败时退还领取资格)"""
-    with lock_db:
-        cur = conn.execute(
-            "DELETE FROM claimed_rewards WHERE player_id=? AND system=? AND key=?",
-            (player_id, system, str(key)),
-        )
-        return cur.rowcount > 0
+    cur = db.execute(
+        "DELETE FROM claimed_rewards WHERE player_id=? AND system=? AND key=?",
+        (player_id, system, str(key)),
+    )
+    return cur.rowcount > 0
 
 
 def has_claimed(player_id, system, key):
@@ -1845,72 +1552,18 @@ def del_claimed(player_id, system, key=None):
 # ============ 照片分享(photo_shares 表) ============
 
 
-def add_photo_share(share_code, player_id, title, data_blob):
-    db.execute(
-        "INSERT OR REPLACE INTO photo_shares"
-        " (share_code, player_id, title, data_blob, likes, create_time)"
-        " VALUES (?, ?, ?, ?, COALESCE((SELECT likes FROM photo_shares WHERE share_code=?), 0), ?)",
-        (share_code, player_id, title, data_blob, share_code, int(time.time())),
-    )
-
-
-def get_photo_share(share_code=None, player_id=None, limit=50):
-    """share_code 查单条(返回 row 或 None); player_id 查玩家的; 都不传返回最新 limit 条。
-    row: (share_code, player_id, title, data_blob, likes, create_time)"""
-    if share_code is not None:
-        cur = db.execute(
-            "SELECT share_code, player_id, title, data_blob, likes, create_time"
-            " FROM photo_shares WHERE share_code=?",
-            (share_code,),
-        )
-        return cur.fetchone()
-    if player_id is not None:
-        cur = db.execute(
-            "SELECT share_code, player_id, title, data_blob, likes, create_time"
-            " FROM photo_shares WHERE player_id=? ORDER BY create_time DESC LIMIT ?",
-            (player_id, limit),
-        )
-        return cur.fetchall()
-    cur = db.execute(
-        "SELECT share_code, player_id, title, data_blob, likes, create_time"
-        " FROM photo_shares ORDER BY create_time DESC LIMIT ?",
-        (limit,),
-    )
-    return cur.fetchall()
-
-
-def set_photo_share_info(share_code, title=None, likes_delta=0, data_blob=None):
-    with lock_db:
-        if title is not None:
-            conn.execute(
-                "UPDATE photo_shares SET title=? WHERE share_code=?",
-                (title, share_code),
-            )
-        if likes_delta:
-            conn.execute(
-                "UPDATE photo_shares SET likes=MAX(0, likes+?) WHERE share_code=?",
-                (likes_delta, share_code),
-            )
-        if data_blob is not None:
-            conn.execute(
-                "UPDATE photo_shares SET data_blob=? WHERE share_code=?",
-                (data_blob, share_code),
-            )
-
-
 def del_photo_share(share_code, player_id=None):
     """player_id 传入时校验归属, 返回是否删除"""
-    with lock_db:
-        if player_id is not None:
-            cur = conn.execute(
-                "DELETE FROM photo_shares WHERE share_code=? AND player_id=?",
-                (share_code, player_id),
-            )
-        else:
-            cur = conn.execute(
-                "DELETE FROM photo_shares WHERE share_code=?", (share_code,)
-            )
-        return cur.rowcount > 0
+    if player_id is not None:
+        cur = db.execute(
+            "DELETE FROM photo_shares WHERE share_code=? AND player_id=?",
+            (share_code, player_id),
+        )
+    else:
+        cur = db.execute(
+            "DELETE FROM photo_shares WHERE share_code=?", (share_code,)
+        )
+    return cur.rowcount > 0
 
 
 # ============ 兑换码(redeem_codes / redeem_code_uses 表) ============
@@ -1919,39 +1572,41 @@ def del_photo_share(share_code, player_id=None):
 
 def add_redeem_code(code, rewards, max_uses=0, expire_time=0, code_type="redeem"):
     db.execute(
-        "INSERT OR REPLACE INTO redeem_codes (code, code_type, rewards, max_uses, used, expire_time)"
-        " VALUES (?, ?, ?, ?, COALESCE((SELECT used FROM redeem_codes WHERE code=?), 0), ?)",
-        (code, code_type, rewards, max_uses, code, expire_time),
+        "INSERT INTO redeem_codes (code, code_type, rewards, max_uses, expire_time)"
+        " VALUES (?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET "
+        "code_type=excluded.code_type, rewards=excluded.rewards, "
+        "max_uses=excluded.max_uses, expire_time=excluded.expire_time",
+        (code, code_type, rewards, max_uses, expire_time),
     )
 
 
+@operation
 def use_redeem_code(player_id, code, code_type=None):
     """原子核销兑换码。
 
     返回 (status, rewards_str):
     status: 0=成功, 1=码不存在/类型不符, 2=已过期, 3=次数用尽, 4=该玩家已用过
     """
-    with lock_db:
-        cur = conn.execute(
-            "SELECT code_type, rewards, max_uses, used, expire_time FROM redeem_codes WHERE code=?",
-            (code,),
-        )
-        row = cur.fetchone()
-        if not row or (code_type is not None and row[0] != code_type):
-            return 1, ""
-        ctype, rewards, max_uses, used, expire = row
-        if expire and time.time() > expire:
-            return 2, ""
-        if max_uses and used >= max_uses:
-            return 3, ""
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO redeem_code_uses (code, player_id, use_time) VALUES (?, ?, ?)",
-            (code, player_id, int(time.time())),
-        )
-        if cur.rowcount == 0:
-            return 4, ""
-        conn.execute("UPDATE redeem_codes SET used=used+1 WHERE code=?", (code,))
-        return 0, rewards or ""
+    cur = db.execute(
+        "SELECT code_type, rewards, max_uses, used, expire_time FROM redeem_codes WHERE code=?",
+        (code,),
+    )
+    row = cur.fetchone()
+    if not row or (code_type is not None and row[0] != code_type):
+        return 1, ""
+    ctype, rewards, max_uses, used, expire = row
+    if expire and time.time() > expire:
+        return 2, ""
+    if max_uses and used >= max_uses:
+        return 3, ""
+    cur = db.execute(
+        "INSERT OR IGNORE INTO redeem_code_uses (code, player_id, use_time) VALUES (?, ?, ?)",
+        (code, player_id, int(time.time())),
+    )
+    if cur.rowcount == 0:
+        return 4, ""
+    db.execute("UPDATE redeem_codes SET used=used+1 WHERE code=?", (code,))
+    return 0, rewards or ""
 
 
 # ============ 活动通用: 发奖/扣道具/战令经验/转盘记录 ============
@@ -1964,9 +1619,8 @@ def grant_rewards(player_id, reward_list, rsp_rewards, pack_notice):
     rsp_rewards: Rsp 中的 repeated ItemDetail 字段(数量填本次新增量), 可为 None
     pack_notice: PackNotice(items 填发放后的总量)
 
-    委托 utils/items.py 的 per-player lock, 不再使用 lock_db 全局锁。
+    委托 utils/item_mgr.py 的统一物品入口。
     """
-
     items_util.grant_items(
         player_id, reward_list, rsp_items=rsp_rewards, pack_notice=pack_notice
     )
@@ -1975,9 +1629,8 @@ def grant_rewards(player_id, reward_list, rsp_rewards, pack_notice):
 def consume_item(player_id, item_id, num, pack):
     """扣道具, 成功把扣后余量写入 pack 并返回 True。
 
-    委托 utils/items.py 的 per-player lock, 不再使用 lock_db 全局锁。
+    委托 utils/item_mgr.py 的统一物品入口。
     """
-
     return items_util.consume_items(player_id, [(item_id, num)], pack_notice=pack)
 
 
@@ -2011,15 +1664,15 @@ def _bp_lv_from_total(battle_pass_id, total):
 
 
 def bp_add_exp(player_id, battle_pass_id, exp):
-    """增加战令经验(持久化到 player_kv ns=battle_pass), 返回 (lv, total_exp, current_exp)"""
-    total = incr_kv(player_id, "battle_pass", battle_pass_id, exp)
+    """增加战令经验(持久化到 battle_pass_progress), 返回 (lv, total_exp, current_exp)"""
+    total = add_battle_pass_total(player_id, battle_pass_id, exp)
     lv, cur = _bp_lv_from_total(battle_pass_id, total)
     return lv, total, cur
 
 
 def bp_get_exp(player_id, battle_pass_id):
     """读取战令经验, 返回 (lv, total_exp, current_exp)"""
-    total = int(get_kv(player_id, "battle_pass", battle_pass_id, 0) or 0)
+    total = int(get_battle_pass_total(player_id, battle_pass_id) or 0)
     lv, cur = _bp_lv_from_total(battle_pass_id, total)
     return lv, total, cur
 
@@ -2073,202 +1726,2014 @@ def has_turntable_drawn(player_id, activity_id):
     return cur.fetchone() is not None
 
 
-# ============ 花园/探索/间隙/方案/点赞持久化(player_kv) ============
-# 原 utils/garden_state.py 的 6 个内存 dict 迁移至此,
+# ============ 花园/探索/间隙/方案/点赞持久化 ============
 
 
-def get_garden_password(player_id):
-    """返回 (password, expire_time_ms)"""
-    pw = get_kv(player_id, "garden", "password")
-    if pw is None:
-        return "", 0
-    return pickle.loads(pw)
-
-
-def set_garden_password(player_id, password, expire_time):
-    set_kv(player_id, "garden", "password", pickle.dumps((password, expire_time)))
-
-
-def consume_like(player_id, limit=10):
-    """消耗一次今日点赞次数, 返回剩余次数; 用尽返回 None。
-    limit 为每日上限(默认 10, 与 Config.DAILY_LIKE_LIMIT 一致)。"""
-
-    day = datetime.date.today().isoformat()
-    with lock_db:
-        cur = conn.execute(
-            "SELECT v FROM player_kv WHERE player_id=? AND ns='garden' AND k='like_state'",
-            (player_id,),
-        )
-        row = cur.fetchone()
-        if row:
-            st = pickle.loads(row[0])
-        else:
-            st = {"day": day, "left": limit}
-        if st["day"] != day:
-            st = {"day": day, "left": limit}
-        if st["left"] <= 0:
-            return None
-        st["left"] -= 1
-        conn.execute(
-            "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (?, 'garden', 'like_state', ?)",
-            (player_id, pickle.dumps(st)),
-        )
-        return st["left"]
-
-
-def get_like_left(player_id, limit=10):
-    """返回今日剩余点赞次数"""
-
-    day = datetime.date.today().isoformat()
-    raw = get_kv(player_id, "garden", "like_state")
-    if raw is None:
-        return limit
-    st = pickle.loads(raw)
-    if st["day"] != day:
-        return limit
-    return st["left"]
-
-
-def add_like_record(target_player_id, liker_player_id):
-    """记录一次点赞(被赞者维度)"""
-    with lock_db:
-        cur = conn.execute(
-            "SELECT v FROM player_kv WHERE player_id=? AND ns='garden' AND k='like_records'",
-            (target_player_id,),
-        )
-        row = cur.fetchone()
-        records = pickle.loads(row[0]) if row else {}
-        records[liker_player_id] = records.get(liker_player_id, 0) + 1
-        conn.execute(
-            "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (?, 'garden', 'like_records', ?)",
-            (target_player_id, pickle.dumps(records)),
-        )
-
-
-def get_like_records(player_id):
-    """返回 [(点赞者 player_id, 次数)]"""
-    raw = get_kv(player_id, "garden", "like_records")
-    if raw is None:
-        return []
-    return list(pickle.loads(raw).items())
-
-
-# --- 探索派遣 ---
-
-
-def get_explore(player_id, explore_id):
-    """获取玩家某探索点的进度 dict; 不存在返回默认值"""
-    raw = get_kv(player_id, "explore", str(explore_id))
-    if raw is None:
-        return {
-            "times": 0,
-            "start_time": 0,
-            "is_quick_finish": False,
-            "collect_reward": False,
-        }
-    return pickle.loads(raw)
-
-
-def set_explore(player_id, explore_id, state):
-    set_kv(player_id, "explore", str(explore_id), pickle.dumps(state))
-
-
-def get_all_explores(player_id):
-    """返回 {explore_id_str: state_dict}"""
-    return get_kv_ns(player_id, "explore")
-
-
-# --- 好友间隙 ---
-
-
-def get_interval(player_id):
-    """获取玩家间隙状态 dict; 不存在返回 None"""
-    raw = get_kv(player_id, "interval", "state")
-    if raw is None:
-        return None
-    return pickle.loads(raw)
-
-
-def set_interval(player_id, state):
-    set_kv(player_id, "interval", "state", pickle.dumps(state))
-
-
-def del_interval(player_id):
-    del_kv(player_id, "interval", "state")
-
-
-# --- 家具方案 ---
-
-
-def get_schemes(player_id):
-    """返回 {scheme_id: {"name": str, "furnitures": [...]}}"""
-    raw = get_kv(player_id, "garden", "schemes")
-    if raw is None:
-        return {}
-    return pickle.loads(raw)
-
-
-def set_schemes(player_id, schemes):
-    set_kv(player_id, "garden", "schemes", pickle.dumps(schemes))
-
-
-# --- 餐厅经营 ---
-
-
-def get_restaurant_state(player_id, activity_id):
-    """获取餐厅经营状态 dict; 不存在返回 None"""
-    raw = get_kv(player_id, "restaurant", str(activity_id))
-    if raw is None:
-        return None
-    return pickle.loads(raw)
-
-
-def set_restaurant_state(player_id, activity_id, state):
-    set_kv(player_id, "restaurant", str(activity_id), pickle.dumps(state))
-
-
-# --- 生活技能 ---
-
-
-def get_life_skills(player_id, life_type):
-    """获取生活技能 {skill_id: (lv, start_study_time)}; 不存在返回 {}"""
-    raw = get_kv(player_id, "life_skill", str(life_type))
-    if raw is None:
-        return {}
-    return pickle.loads(raw)
-
-
-def set_life_skills(player_id, life_type, skills):
-    set_kv(player_id, "life_skill", str(life_type), pickle.dumps(skills))
-
-
-# --- 遭遇战状态 ---
-
-
-def get_encounter_states(player_id):
-    """获取玩家所有遭遇战状态 {encounter_id: (state, box_id)}; 不存在返回 {}"""
-    raw = get_kv(player_id, "encounter", "states")
-    if raw is None:
-        return {}
-    return pickle.loads(raw)
-
-
-def set_encounter_state(player_id, encounter_id, state, box_id=0):
-    """记录/更新单个遭遇战状态; get→改→set 在 lock_db 内完成"""
-    with lock_db:
-        raw = conn.execute(
-            "SELECT v FROM player_kv WHERE player_id=? AND ns='encounter' AND k='states'",
-            (player_id,),
-        ).fetchone()
-        states = pickle.loads(raw[0]) if raw else {}
-        states[encounter_id] = (state, box_id)
-        conn.execute(
-            "INSERT OR REPLACE INTO player_kv (player_id, ns, k, v) VALUES (?, 'encounter', 'states', ?)",
-            (player_id, pickle.dumps(states)),
-        )
+@operation
+def give_garden_like(player_id, target_player_id, limit=10):
+    """串行更新剩余次数、两个总赞数字段及记录，返回 (剩余次数或None, 总赞数)。"""
+    row = db.execute(
+        "SELECT garden_like_num FROM players WHERE player_id=?", (target_player_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError("garden owner does not exist")
+    total = int(row[0] or 0)
+    left = consume_like(player_id, limit)
+    if left is None:
+        return None, total
+    total += 1
+    db.execute(
+        "UPDATE players SET garden_like_num=? WHERE player_id=?", (total, target_player_id)
+    )
+    db.execute(
+        "INSERT INTO garden_info (player_id, like_num) VALUES (?, ?) "
+        "ON CONFLICT(player_id) DO UPDATE SET like_num=excluded.like_num", (target_player_id, total)
+    )
+    add_like_record(target_player_id, player_id)
+    return left, total
 
 
 def get_player_ids():
     """全部已知玩家 id(榜单等跨玩家聚合用)"""
     cur = db.execute("SELECT player_id FROM players;")
     return [r[0] for r in cur.fetchall()]
+
+
+# ============ 领域状态访问（通过顶层 db 执行） ============
+
+
+def _rows(table, columns, where):
+    return db.execute(
+        f"SELECT {','.join(columns)} FROM {table} WHERE "
+        + " AND ".join(f"{key}=?" for key in where),
+        tuple(where.values()),
+    ).fetchall()
+
+
+def _value(table, column, where, default=None):
+    rows = _rows(table, (column,), where)
+    return rows[0][0] if rows else default
+
+
+def _put(table, keys, values):
+    data = {**keys, **values}
+    update = ",".join(f"{key}=excluded.{key}" for key in values)
+    db.execute(
+        f"INSERT INTO {table} ({','.join(data)}) VALUES ({','.join('?' for _ in data)}) "
+        f"ON CONFLICT ({','.join(keys)}) DO "
+        + (f"UPDATE SET {update}" if update else "NOTHING"),
+        tuple(data.values()),
+    )
+
+
+def _put_many(table, key_columns, value_columns, rows):
+    """按实际领域列批量写入，不做逐行查询或逐行执行。"""
+    columns = (*key_columns, *value_columns)
+    update = ",".join(f"{column}=excluded.{column}" for column in value_columns)
+    return db.execute_values(
+        f"INSERT INTO {table} ({','.join(columns)}) VALUES ",
+        rows,
+        f" ON CONFLICT ({','.join(key_columns)}) DO "
+        + (f"UPDATE SET {update}" if update else "NOTHING"),
+    )
+
+
+def _delete_many(table, where, columns, identities):
+    """按作用域及目标集合删除；空集合不执行 SQL。"""
+    predicate = " AND ".join(f"{key}=?" for key in where)
+    return db.execute_values(
+        f"DELETE FROM {table} WHERE {predicate} AND ({','.join(columns)}) IN (VALUES ",
+        dict.fromkeys(tuple(identity) for identity in identities),
+        ")",
+        tuple(where.values()),
+    )
+
+
+def _delete(table, where):
+    db.execute(
+        f"DELETE FROM {table} WHERE " + " AND ".join(f"{key}=?" for key in where),
+        tuple(where.values()),
+    )
+
+
+def _add(table, keys, column, amount):
+    data = {**keys, column: amount}
+    return db.execute(
+        f"INSERT INTO {table} ({','.join(data)}) VALUES ({','.join('?' for _ in data)}) "
+        f"ON CONFLICT ({','.join(keys)}) DO UPDATE SET {column}={column}+excluded.{column} "
+        f"RETURNING {column}",
+        tuple(data.values()),
+    ).fetchone()[0]
+
+
+def get_phone_case(player_id):
+    return _value("players", "phone_case", {"player_id": player_id}, 0)
+
+
+def set_phone_case(player_id, value):
+    db.execute(
+        "UPDATE players SET phone_case=? WHERE player_id=?", (value, player_id)
+    )
+
+
+def get_rename_count(player_id):
+    return _value("players", "rename_count", {"player_id": player_id}, 0)
+
+
+def set_rename_count(player_id, value):
+    db.execute(
+        "UPDATE players SET rename_count=? WHERE player_id=?", (value, player_id)
+    )
+
+
+def get_ach_login_day(player_id):
+    return _value("players", "last_ach_login_day", {"player_id": player_id}, None)
+
+
+def set_ach_login_day(player_id, value):
+    db.execute(
+        "UPDATE players SET last_ach_login_day=? WHERE player_id=?", (value, player_id)
+    )
+
+
+def get_supply_box_next(player_id):
+    return _value("players", "supply_box_next", {"player_id": player_id}, None)
+
+
+def set_supply_box_next(player_id, value):
+    db.execute(
+        "UPDATE players SET supply_box_next=? WHERE player_id=?", (value, player_id)
+    )
+
+
+def get_game_coin_recover_time(player_id):
+    return _value("players", "game_coin_recover_ts", {"player_id": player_id}, None)
+
+
+def set_game_coin_recover_time(player_id, value):
+    db.execute(
+        "UPDATE players SET game_coin_recover_ts=? WHERE player_id=?",
+        (value, player_id),
+    )
+
+
+def get_hot_channel_skip(player_id):
+    return _value("players", "hot_channel_skip", {"player_id": player_id}, 0)
+
+
+def set_hot_channel_skip(player_id, value):
+    db.execute(
+        "UPDATE players SET hot_channel_skip=? WHERE player_id=?", (value, player_id)
+    )
+
+
+def get_selected_colorant(player_id):
+    return _value("players", "selected_colorant", {"player_id": player_id}, 0)
+
+
+def set_selected_colorant(player_id, value):
+    db.execute(
+        "UPDATE players SET selected_colorant=? WHERE player_id=?", (value, player_id)
+    )
+
+
+def get_dye_guarantee(player_id):
+    return _value("players", "dye_guarantee", {"player_id": player_id}, 0)
+
+
+def set_dye_guarantee(player_id, value):
+    db.execute(
+        "UPDATE players SET dye_guarantee=? WHERE player_id=?", (value, player_id)
+    )
+
+
+def next_drop_index(player_id):
+    row = db.execute(
+        "UPDATE players SET drop_sequence=drop_sequence+1 WHERE player_id=? RETURNING drop_sequence",
+        (player_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def next_dynamic_chest_index(player_id):
+    row = db.execute(
+        "UPDATE players SET dynamic_chest_sequence=dynamic_chest_sequence+1 WHERE player_id=? RETURNING dynamic_chest_sequence",
+        (player_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def get_ability_level(player_id, ability_id):
+    return _value(
+        "player_abilities",
+        "level",
+        {"player_id": player_id, "ability_id": ability_id},
+        None,
+    )
+
+
+def set_ability_level(player_id, ability_id, value):
+    _put(
+        "player_abilities",
+        {"player_id": player_id, "ability_id": ability_id},
+        {"level": value},
+    )
+
+
+def get_archaeology_count(player_id, reward_pool_id):
+    return _value(
+        "archaeology_progress",
+        "count",
+        {"player_id": player_id, "reward_pool_id": reward_pool_id},
+        0,
+    )
+
+
+def set_archaeology_count(player_id, reward_pool_id, value):
+    _put(
+        "archaeology_progress",
+        {"player_id": player_id, "reward_pool_id": reward_pool_id},
+        {"count": value},
+    )
+
+
+def add_archaeology_count(player_id, reward_pool_id, amount=1):
+    return _add(
+        "archaeology_progress",
+        {"player_id": player_id, "reward_pool_id": reward_pool_id},
+        "count",
+        amount,
+    )
+
+
+def get_scope_count(player_id, metric, scope_id):
+    return _value(
+        "achievement_scope_counts",
+        "count",
+        {"player_id": player_id, "metric": metric, "scope_id": scope_id},
+        0,
+    )
+
+
+def set_scope_count(player_id, metric, scope_id, value):
+    _put(
+        "achievement_scope_counts",
+        {"player_id": player_id, "metric": metric, "scope_id": scope_id},
+        {"count": value},
+    )
+
+
+def add_scope_count(player_id, metric, scope_id, amount=1):
+    return _add(
+        "achievement_scope_counts",
+        {"player_id": player_id, "metric": metric, "scope_id": scope_id},
+        "count",
+        amount,
+    )
+
+
+def get_scene_exploration(player_id, scene_id):
+    return _value(
+        "scene_exploration", "count", {"player_id": player_id, "scene_id": scene_id}, 0
+    )
+
+
+def set_scene_exploration(player_id, scene_id, value):
+    _put(
+        "scene_exploration",
+        {"player_id": player_id, "scene_id": scene_id},
+        {"count": value},
+    )
+
+
+def add_scene_exploration(player_id, scene_id, amount=1):
+    return _add(
+        "scene_exploration",
+        {"player_id": player_id, "scene_id": scene_id},
+        "count",
+        amount,
+    )
+
+
+def get_activity_baseline(player_id, condition_id, period):
+    return _value(
+        "activity_counter_baselines",
+        "baseline",
+        {"player_id": player_id, "condition_id": condition_id, "period": period},
+        None,
+    )
+
+
+def set_activity_baseline(player_id, condition_id, period, value):
+    _put(
+        "activity_counter_baselines",
+        {"player_id": player_id, "condition_id": condition_id, "period": period},
+        {"baseline": value},
+    )
+
+
+def get_life_quest_baseline(player_id, day, condition_id):
+    return _value(
+        "life_quest_baselines",
+        "baseline",
+        {"player_id": player_id, "day": day, "condition_id": condition_id},
+        None,
+    )
+
+
+def set_life_quest_baseline(player_id, day, condition_id, value):
+    _put(
+        "life_quest_baselines",
+        {"player_id": player_id, "day": day, "condition_id": condition_id},
+        {"baseline": value},
+    )
+
+
+def get_battle_pass_total(player_id, battle_pass_id):
+    return _value(
+        "battle_pass_progress",
+        "total_exp",
+        {"player_id": player_id, "battle_pass_id": battle_pass_id},
+        0,
+    )
+
+
+def set_battle_pass_total(player_id, battle_pass_id, value):
+    _put(
+        "battle_pass_progress",
+        {"player_id": player_id, "battle_pass_id": battle_pass_id},
+        {"total_exp": value},
+    )
+
+
+def add_battle_pass_total(player_id, battle_pass_id, amount=1):
+    return _add(
+        "battle_pass_progress",
+        {"player_id": player_id, "battle_pass_id": battle_pass_id},
+        "total_exp",
+        amount,
+    )
+
+
+def get_battle_pass_week_exp(player_id, week):
+    return _value(
+        "battle_pass_weekly", "exp", {"player_id": player_id, "week": week}, 0
+    )
+
+
+def set_battle_pass_week_exp(player_id, week, value):
+    _put("battle_pass_weekly", {"player_id": player_id, "week": week}, {"exp": value})
+
+
+def add_battle_pass_week_exp(player_id, week, amount=1):
+    return _add(
+        "battle_pass_weekly", {"player_id": player_id, "week": week}, "exp", amount
+    )
+
+
+def get_purchase_count(player_id, resource, day):
+    return _value(
+        "purchase_counts",
+        "count",
+        {"player_id": player_id, "resource": resource, "day": day},
+        0,
+    )
+
+
+def set_purchase_count(player_id, resource, day, value):
+    _put(
+        "purchase_counts",
+        {"player_id": player_id, "resource": resource, "day": day},
+        {"count": value},
+    )
+
+
+def add_purchase_count(player_id, resource, day, amount=1):
+    return _add(
+        "purchase_counts",
+        {"player_id": player_id, "resource": resource, "day": day},
+        "count",
+        amount,
+    )
+
+
+def get_daily_exchange_count(player_id, day):
+    return _value(
+        "daily_exchange_counts", "count", {"player_id": player_id, "day": day}, 0
+    )
+
+
+def set_daily_exchange_count(player_id, day, value):
+    _put(
+        "daily_exchange_counts", {"player_id": player_id, "day": day}, {"count": value}
+    )
+
+
+def add_daily_exchange_count(player_id, day, amount=1):
+    return _add(
+        "daily_exchange_counts", {"player_id": player_id, "day": day}, "count", amount
+    )
+
+
+def get_gather_count(player_id, collection_type, day):
+    return _value(
+        "gather_counts",
+        "count",
+        {"player_id": player_id, "collection_type": collection_type, "day": day},
+        0,
+    )
+
+
+def set_gather_count(player_id, collection_type, day, value):
+    _put(
+        "gather_counts",
+        {"player_id": player_id, "collection_type": collection_type, "day": day},
+        {"count": value},
+    )
+
+
+def add_gather_count(player_id, collection_type, day, amount=1):
+    return _add(
+        "gather_counts",
+        {"player_id": player_id, "collection_type": collection_type, "day": day},
+        "count",
+        amount,
+    )
+
+
+def get_shop_purchase_count(player_id, pool_id, period):
+    return _value(
+        "shop_purchase_counts",
+        "count",
+        {"player_id": player_id, "pool_id": pool_id, "period": period},
+        0,
+    )
+
+
+def set_shop_purchase_count(player_id, pool_id, period, value):
+    _put(
+        "shop_purchase_counts",
+        {"player_id": player_id, "pool_id": pool_id, "period": period},
+        {"count": value},
+    )
+
+
+def add_shop_purchase_count(player_id, pool_id, period, amount=1):
+    return _add(
+        "shop_purchase_counts",
+        {"player_id": player_id, "pool_id": pool_id, "period": period},
+        "count",
+        amount,
+    )
+
+
+def get_intimacy_daily_count(player_id, friend_id, day):
+    return _value(
+        "intimacy_daily",
+        "count",
+        {"player_id": player_id, "friend_id": friend_id, "day": day},
+        0,
+    )
+
+
+def set_intimacy_daily_count(player_id, friend_id, day, value):
+    _put(
+        "intimacy_daily",
+        {"player_id": player_id, "friend_id": friend_id, "day": day},
+        {"count": value},
+    )
+
+
+def add_intimacy_daily_count(player_id, friend_id, day, amount=1):
+    return _add(
+        "intimacy_daily",
+        {"player_id": player_id, "friend_id": friend_id, "day": day},
+        "count",
+        amount,
+    )
+
+
+def get_life_craft_count(player_id, life_type, item_id):
+    return _value(
+        "life_craft_counts",
+        "count",
+        {"player_id": player_id, "life_type": life_type, "item_id": item_id},
+        0,
+    )
+
+
+def set_life_craft_count(player_id, life_type, item_id, value):
+    _put(
+        "life_craft_counts",
+        {"player_id": player_id, "life_type": life_type, "item_id": item_id},
+        {"count": value},
+    )
+
+
+def add_life_craft_count(player_id, life_type, item_id, amount=1):
+    return _add(
+        "life_craft_counts",
+        {"player_id": player_id, "life_type": life_type, "item_id": item_id},
+        "count",
+        amount,
+    )
+
+
+def get_archive_entry(player_id, archive_key):
+    return _value(
+        "archive_entries",
+        "archive_value",
+        {"player_id": player_id, "archive_key": archive_key},
+        None,
+    )
+
+
+def set_archive_entry(player_id, archive_key, value):
+    _put(
+        "archive_entries",
+        {"player_id": player_id, "archive_key": archive_key},
+        {"archive_value": value},
+    )
+
+
+def get_activity_wish(player_id, activity_id):
+    return _value(
+        "activity_wishes",
+        "text",
+        {"player_id": player_id, "activity_id": activity_id},
+        "",
+    )
+
+
+def set_activity_wish(player_id, activity_id, value):
+    _put(
+        "activity_wishes",
+        {"player_id": player_id, "activity_id": activity_id},
+        {"text": value},
+    )
+
+
+def get_dynamic_chest(player_id, chest_index):
+    return _value(
+        "dynamic_chests",
+        "box_id",
+        {"player_id": player_id, "chest_index": chest_index},
+        None,
+    )
+
+
+def set_dynamic_chest(player_id, chest_index, value):
+    _put(
+        "dynamic_chests",
+        {"player_id": player_id, "chest_index": chest_index},
+        {"box_id": value},
+    )
+
+
+def get_dungeon_multiple(player_id, dungeon_id):
+    return _value(
+        "dungeon_preferences",
+        "multiple",
+        {"player_id": player_id, "dungeon_id": dungeon_id},
+        1,
+    )
+
+
+def set_dungeon_multiple(player_id, dungeon_id, value):
+    _put(
+        "dungeon_preferences",
+        {"player_id": player_id, "dungeon_id": dungeon_id},
+        {"multiple": value},
+    )
+
+
+def get_gacha_four_count(player_id, gacha_id):
+    return _value(
+        "gacha_guarantee",
+        "four_count",
+        {"player_id": player_id, "gacha_id": gacha_id},
+        0,
+    )
+
+
+def set_gacha_four_count(player_id, gacha_id, value):
+    _put(
+        "gacha_guarantee",
+        {"player_id": player_id, "gacha_id": gacha_id},
+        {"four_count": value},
+    )
+
+
+def get_gacha_up_guaranteed(player_id, gacha_id):
+    return _value(
+        "gacha_guarantee",
+        "up_guaranteed",
+        {"player_id": player_id, "gacha_id": gacha_id},
+        0,
+    )
+
+
+def set_gacha_up_guaranteed(player_id, gacha_id, value):
+    _put(
+        "gacha_guarantee",
+        {"player_id": player_id, "gacha_id": gacha_id},
+        {"up_guaranteed": value},
+    )
+
+
+def get_gacha_chosen_pool(player_id, gacha_id):
+    return _value(
+        "gacha_selections",
+        "chosen_pool",
+        {"player_id": player_id, "gacha_id": gacha_id},
+        None,
+    )
+
+
+def set_gacha_chosen_pool(player_id, gacha_id, value):
+    _put(
+        "gacha_selections",
+        {"player_id": player_id, "gacha_id": gacha_id},
+        {"chosen_pool": value},
+    )
+
+
+def get_month_card_claim_day(player_id):
+    return _value("month_card", "last_claim_day", {"player_id": player_id}, None)
+
+
+def set_month_card_claim_day(player_id, value):
+    _put("month_card", {"player_id": player_id}, {"last_claim_day": value})
+
+
+def get_boss_rush_start(player_id, season_id):
+    return _value(
+        "boss_rush_info",
+        "battle_start_time",
+        {"player_id": player_id, "season_id": season_id},
+        0,
+    )
+
+
+@operation
+def set_boss_rush_start(player_id, season_id, value):
+    _put(
+        "boss_rush_info",
+        {"player_id": player_id, "season_id": season_id},
+        {"battle_start_time": value},
+    )
+
+
+def get_boss_rush_battle(player_id, season_id):
+    return _value(
+        "boss_rush_info",
+        "battle_blob",
+        {"player_id": player_id, "season_id": season_id},
+        None,
+    )
+
+
+@operation
+def set_boss_rush_battle(player_id, season_id, value):
+    _put(
+        "boss_rush_info",
+        {"player_id": player_id, "season_id": season_id},
+        {"battle_blob": value},
+    )
+
+
+def has_achievement_complete(player_id, achieve_id):
+    return bool(
+        _rows(
+            "achievement_completions",
+            ("achieve_id",),
+            {"player_id": player_id, "achieve_id": achieve_id},
+        )
+    )
+
+
+def mark_achievement_complete(player_id, achieve_id):
+    _put(
+        "achievement_completions",
+        {"player_id": player_id, "achieve_id": achieve_id},
+        {},
+    )
+
+
+def clear_achievement_complete(player_id, achieve_id):
+    _delete(
+        "achievement_completions", {"player_id": player_id, "achieve_id": achieve_id}
+    )
+
+
+def has_explored_flag(player_id, flag_id):
+    return bool(
+        _rows(
+            "explored_flags", ("flag_id",), {"player_id": player_id, "flag_id": flag_id}
+        )
+    )
+
+
+def mark_explored_flag(player_id, flag_id):
+    _put("explored_flags", {"player_id": player_id, "flag_id": flag_id}, {})
+
+
+def clear_explored_flag(player_id, flag_id):
+    _delete("explored_flags", {"player_id": player_id, "flag_id": flag_id})
+
+
+def has_flag_battle(player_id, battle_id):
+    return bool(
+        _rows(
+            "flag_battles",
+            ("battle_id",),
+            {"player_id": player_id, "battle_id": battle_id},
+        )
+    )
+
+
+def mark_flag_battle(player_id, battle_id):
+    _put("flag_battles", {"player_id": player_id, "battle_id": battle_id}, {})
+
+
+def clear_flag_battle(player_id, battle_id):
+    _delete("flag_battles", {"player_id": player_id, "battle_id": battle_id})
+
+
+def has_riddle_complete(player_id, riddle_id):
+    return bool(
+        _rows(
+            "riddle_progress",
+            ("riddle_id",),
+            {"player_id": player_id, "riddle_id": riddle_id},
+        )
+    )
+
+
+def mark_riddle_complete(player_id, riddle_id):
+    _put(
+        "riddle_progress",
+        {"player_id": player_id, "riddle_id": riddle_id},
+        {"completed": 1},
+    )
+
+
+def clear_riddle_complete(player_id, riddle_id):
+    _delete("riddle_progress", {"player_id": player_id, "riddle_id": riddle_id})
+
+
+def get_ability_levels(player_id):
+    return dict(
+        _rows("player_abilities", ("ability_id", "level"), {"player_id": player_id})
+    )
+
+
+def unlock_abilities(player_id, ability_ids):
+    """批量登记新解锁的0级能力，已有等级不覆盖，返回本次新增ID。"""
+    return [row[0] for row in db.execute_values(
+        "INSERT INTO player_abilities(player_id,ability_id,level) VALUES ",
+        ((player_id, aid, 0) for aid in dict.fromkeys(ability_ids)),
+        " ON CONFLICT(player_id,ability_id) DO NOTHING RETURNING ability_id",
+    ).fetchall()]
+
+
+def get_stack_items(player_id, item_ids):
+    """按模板集合一次读取堆叠物品，避免按每项能力逐条查询库存。"""
+    return dict(db.execute_values(
+        "SELECT item_id,item_detail_blob FROM items WHERE player_id=? AND item_id IN (VALUES ",
+        ((iid,) for iid in dict.fromkeys(item_ids)), ")", parameters=(player_id,),
+    ).fetchall())
+
+
+def get_archaeology_counts(player_id):
+    return dict(
+        _rows(
+            "archaeology_progress",
+            ("reward_pool_id", "count"),
+            {"player_id": player_id},
+        )
+    )
+
+
+def get_life_craft_counts(player_id, life_type):
+    return dict(
+        _rows(
+            "life_craft_counts",
+            ("item_id", "count"),
+            {"player_id": player_id, "life_type": life_type},
+        )
+    )
+
+
+def get_dynamic_chests(player_id):
+    return dict(
+        _rows("dynamic_chests", ("chest_index", "box_id"), {"player_id": player_id})
+    )
+
+
+def get_collectibles(player_id, kind):
+    return {
+        row[0]
+        for row in _rows(
+            "player_collectibles",
+            ("collectible_id",),
+            {"player_id": player_id, "kind": kind},
+        )
+    }
+
+
+def add_collectible(player_id, kind, collectible_id):
+    _put(
+        "player_collectibles",
+        {"player_id": player_id, "kind": kind, "collectible_id": collectible_id},
+        {},
+    )
+
+
+def get_flags(player_id, kind):
+    return {
+        row[0]
+        for row in _rows(
+            "player_flags", ("flag_id",), {"player_id": player_id, "kind": kind}
+        )
+    }
+
+
+def add_flags(player_id, kind, flag_ids):
+    _put_many(
+        "player_flags", ("player_id", "kind", "flag_id"), (),
+        ((player_id, kind, flag_id) for flag_id in flag_ids),
+    )
+
+
+def get_actions(player_id, now_ms=0):
+    return dict(db.execute(
+        "SELECT action_id,expire_time FROM player_actions WHERE player_id=? AND expire_time>?",
+        (player_id, now_ms),
+    ).fetchall())
+
+
+def learn_action(player_id, action_id, expire_time):
+    db.execute(
+        "INSERT INTO player_actions VALUES(?,?,?) ON CONFLICT(player_id,action_id) DO UPDATE SET expire_time=MAX(expire_time,excluded.expire_time)",
+        (player_id, action_id, expire_time),
+    )
+
+
+def record_tutorial(player_id, tutorial_id):
+    return _add(
+        "player_tutorials",
+        {"player_id": player_id, "tutorial_id": tutorial_id},
+        "count",
+        1,
+    )
+
+
+def get_tutorial_count(player_id, tutorial_id):
+    return _value(
+        "player_tutorials",
+        "count",
+        {"player_id": player_id, "tutorial_id": tutorial_id},
+        0,
+    )
+
+
+def get_unlocked_world_levels(player_id):
+    return [row[0] for row in db.execute(
+        "SELECT world_level FROM player_world_levels WHERE player_id=? ORDER BY world_level",
+        (player_id,),
+    ).fetchall()]
+
+
+@operation
+def unlock_world_level(player_id, world_level):
+    _put("player_world_levels", {"player_id": player_id, "world_level": world_level}, {})
+    set_players_info(player_id, "world_level", world_level)
+
+
+def add_unlocked_world_levels(player_id, levels):
+    _put_many(
+        "player_world_levels", ("player_id", "world_level"), (),
+        ((player_id, level) for level in sorted(set(levels)) if level > 0),
+    )
+
+
+def get_achievement_records(player_id, achieve_ids):
+    return dict(db.execute_values(
+        "SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=? AND achieve_id IN (VALUES ",
+        ((aid,) for aid in dict.fromkeys(achieve_ids)), ")", (player_id,),
+    ).fetchall())
+
+
+def get_gacha_selection(player_id, gacha_id):
+    rows = _rows(
+        "gacha_selections",
+        ("item_id", "optional_pool", "chosen_pool"),
+        {"player_id": player_id, "gacha_id": gacha_id},
+    )
+    if not rows:
+        return 0, 0
+    item, optional, chosen = rows[0]
+    return item, optional if chosen is None else chosen
+
+
+def set_gacha_optional(player_id, gacha_id, item_id, pool_id):
+    _put(
+        "gacha_selections",
+        {"player_id": player_id, "gacha_id": gacha_id},
+        {"item_id": item_id, "optional_pool": pool_id},
+    )
+
+
+def clear_boss_rush_start(player_id, season_id):
+    db.execute(
+        "UPDATE boss_rush_info SET battle_start_time=0 WHERE player_id=? AND season_id=?",
+        (player_id, season_id),
+    )
+
+
+def clear_boss_rush_battle(player_id, season_id):
+    db.execute(
+        "UPDATE boss_rush_info SET battle_blob=NULL WHERE player_id=? AND season_id=?",
+        (player_id, season_id),
+    )
+
+
+def sign_in_activity(player_id, activity_id, day, init_time):
+    return db.execute(
+        "INSERT INTO activity_sign_ins(player_id,activity_id,last_day,days,init_time) VALUES(?,?,?,1,?) "
+        "ON CONFLICT(player_id,activity_id) DO UPDATE SET "
+        "days=days+(last_day<>excluded.last_day),last_day=excluded.last_day RETURNING days,init_time",
+        (player_id, activity_id, str(day), init_time),
+    ).fetchone()
+
+
+def get_daily_tasks(player_id, day):
+    rows = db.execute(
+        "SELECT e.quest_id FROM daily_task_groups g LEFT JOIN daily_task_entries e "
+        "ON e.player_id=g.player_id AND e.day=g.day "
+        "WHERE g.player_id=? AND g.day=? ORDER BY e.slot", (player_id, day),
+    ).fetchall()
+    if not rows:
+        return None
+    return [row[0] for row in rows if row[0] is not None]
+
+
+@operation
+def set_daily_tasks(player_id, day, quest_ids):
+    keys = {"player_id": player_id, "day": day}
+    _put("daily_task_groups", keys, {})
+    _delete("daily_task_entries", keys)
+    _put_many(
+        "daily_task_entries", ("player_id", "day", "slot"), ("quest_id",),
+        ((player_id, day, slot, quest_id) for slot, quest_id in enumerate(quest_ids, 1)),
+    )
+
+
+def get_koi_codes(player_id, activity_id):
+    return [
+        row[0]
+        for row in db.execute(
+            "SELECT code FROM activity_koi_codes WHERE player_id=? AND activity_id=? ORDER BY position",
+            (player_id, activity_id),
+        ).fetchall()
+    ]
+
+
+@operation
+def set_koi_codes(player_id, activity_id, codes):
+    _delete("activity_koi_codes", {"player_id": player_id, "activity_id": activity_id})
+    _put_many(
+        "activity_koi_codes", ("player_id", "activity_id", "position"), ("code",),
+        ((player_id, activity_id, pos, code) for pos, code in enumerate(codes)),
+    )
+
+
+def get_invite_owner(code):
+    return _value("invite_bindings", "player_id", {"code": code})
+
+
+def has_used_invite(player_id):
+    return bool(_rows("invite_bindings", ("code",), {"player_id": player_id}))
+
+
+def bind_invite(player_id, code):
+    db.execute(
+        "INSERT INTO invite_bindings(player_id,code) VALUES(?,?)", (player_id, code)
+    )
+
+
+def get_dungeon_chest(player_id, dungeon_id, chest_index):
+    rows = _rows(
+        "dungeon_chests",
+        ("multiple", "paid"),
+        {"player_id": player_id, "dungeon_id": dungeon_id, "chest_index": chest_index},
+    )
+    return rows[0] if rows else (1, 0)
+
+
+def set_dungeon_chest_multiple(player_id, dungeon_id, chest_index, multiple):
+    _put(
+        "dungeon_chests",
+        {"player_id": player_id, "dungeon_id": dungeon_id, "chest_index": chest_index},
+        {"multiple": multiple},
+    )
+
+
+def mark_dungeon_chest_paid(player_id, dungeon_id, chest_index):
+    _put(
+        "dungeon_chests",
+        {"player_id": player_id, "dungeon_id": dungeon_id, "chest_index": chest_index},
+        {"paid": 1},
+    )
+
+
+def clear_dungeon_chests(player_id, dungeon_id):
+    _delete("dungeon_chests", {"player_id": player_id, "dungeon_id": dungeon_id})
+
+
+def get_garden_password(player_id):
+    rows = _rows(
+        "garden_info", ("password", "password_expire_time"), {"player_id": player_id}
+    )
+    return rows[0] if rows else ("", 0)
+
+
+def set_garden_password(player_id, password, expire_time):
+    _put(
+        "garden_info",
+        {"player_id": player_id},
+        {"password": password, "password_expire_time": expire_time},
+    )
+
+
+def consume_like(player_id, limit=10):
+    if limit <= 0:
+        return None
+    row = db.execute(
+        "INSERT INTO garden_like_daily(player_id,day,used) VALUES(?,?,1) "
+        "ON CONFLICT(player_id,day) DO UPDATE SET used=used+1 WHERE used<? RETURNING used",
+        (player_id, datetime.date.today().isoformat(), limit),
+    ).fetchone()
+    return limit-row[0] if row else None
+
+
+def get_like_left(player_id, limit=10):
+    return max(
+        0,
+        limit
+        - _value(
+            "garden_like_daily",
+            "used",
+            {"player_id": player_id, "day": datetime.date.today().isoformat()},
+            0,
+        ),
+    )
+
+
+def add_like_record(target_player_id, liker_player_id):
+    _add(
+        "garden_like_records",
+        {"player_id": target_player_id, "liker_id": liker_player_id},
+        "count",
+        1,
+    )
+
+
+def get_like_records(player_id):
+    return _rows("garden_like_records", ("liker_id", "count"), {"player_id": player_id})
+
+
+def get_placements(player_id):
+    return {
+        f"{fid}:{seat}": cid
+        for fid, seat, cid in _rows(
+            "garden_placements",
+            ("furniture_id", "seat_id", "character_id"),
+            {"player_id": player_id},
+        )
+    }
+
+
+@operation
+def set_placements(player_id, placements):
+    rows = []
+    for seat, cid in placements.items():
+        furniture_id, seat_id = map(int, seat.split(":"))
+        rows.append((player_id, furniture_id, seat_id, cid))
+    _delete("garden_placements", {"player_id": player_id})
+    _put_many(
+        "garden_placements", ("player_id", "furniture_id", "seat_id"), ("character_id",), rows,
+    )
+
+
+def _explore_state(table, player_id, idcolumn, identity, collect):
+    columns = ("times", "start_time", "is_quick_finish", collect)
+    rows = _rows(table, columns, {"player_id": player_id, idcolumn: identity})
+    return dict(zip(columns, rows[0] if rows else (0, 0, False, False)))
+
+
+def get_explore(player_id, explore_id):
+    return _explore_state(
+        "explores", player_id, "explore_id", explore_id, "collect_reward"
+    )
+
+
+def set_explore(player_id, explore_id, state):
+    _put(
+        "explores",
+        {"player_id": player_id, "explore_id": explore_id},
+        {
+            k: state.get(k, 0)
+            for k in ("times", "start_time", "is_quick_finish", "collect_reward")
+        },
+    )
+
+
+def get_all_explores(player_id):
+    return {
+        str(row[0]): dict(
+            zip(("times", "start_time", "is_quick_finish", "collect_reward"), row[1:])
+        )
+        for row in _rows(
+            "explores",
+            ("explore_id", "times", "start_time", "is_quick_finish", "collect_reward"),
+            {"player_id": player_id},
+        )
+    }
+
+
+def get_activity_explore(player_id, activity_id):
+    return _explore_state(
+        "activity_explores", player_id, "activity_id", activity_id, "collectable"
+    )
+
+
+def set_activity_explore(player_id, activity_id, state):
+    _put(
+        "activity_explores",
+        {"player_id": player_id, "activity_id": activity_id},
+        {
+            k: state.get(k, 0)
+            for k in ("times", "start_time", "is_quick_finish", "collectable")
+        },
+    )
+
+
+@operation
+def get_interval(player_id):
+    rows = _rows(
+        "interval_runs",
+        ("interval_id", "finish_time", "create_time"),
+        {"player_id": player_id},
+    )
+    if not rows:
+        return None
+    state = dict(zip(("interval_id", "finish_time", "create_time"), rows[0]))
+    state["member"] = [
+        dict(zip(("player_id", "nick_name", "head", "join_time", "is_reward"), row))
+        for row in db.execute(
+            "SELECT member_id,nick_name,head,join_time,is_reward FROM interval_members WHERE player_id=? ORDER BY position",
+            (player_id,),
+        ).fetchall()
+    ]
+    return state
+
+
+@operation
+def set_interval(player_id, state):
+    _put(
+        "interval_runs", {"player_id": player_id},
+        {k: state[k] for k in ("interval_id", "finish_time", "create_time")},
+    )
+    _delete("interval_members", {"player_id": player_id})
+    _put_many(
+        "interval_members", ("player_id", "member_id"),
+        ("position", "nick_name", "head", "join_time", "is_reward"),
+        ((player_id, member["player_id"], pos, member["nick_name"], member["head"],
+          member["join_time"], member["is_reward"]) for pos, member in enumerate(state["member"])),
+    )
+
+
+def del_interval(player_id):
+    _delete("interval_runs", {"player_id": player_id})
+
+
+@operation
+def get_schemes(player_id):
+    result = {}
+    rows = db.execute(
+        "SELECT s.scheme_id,s.name,f.furniture_id,f.furniture_blob FROM garden_schemes s "
+        "LEFT JOIN garden_scheme_furniture f ON f.player_id=s.player_id AND f.scheme_id=s.scheme_id "
+        "WHERE s.player_id=? ORDER BY s.scheme_id,f.position", (player_id,),
+    ).fetchall()
+    for sid, name, fid, blob in rows:
+        scheme = result.setdefault(sid, {"name": name, "furnitures": []})
+        if fid is not None:
+            scheme["furnitures"].append((fid, blob))
+    return result
+
+
+@operation
+def set_schemes(player_id, schemes):
+    _put_many(
+        "garden_schemes", ("player_id", "scheme_id"), ("name",),
+        ((player_id, sid, scheme["name"]) for sid, scheme in schemes.items()),
+    )
+    _delete_many("garden_scheme_furniture", {"player_id": player_id}, ("scheme_id",),
+                 ((sid,) for sid in schemes))
+    _put_many(
+        "garden_scheme_furniture", ("player_id", "scheme_id", "position"),
+        ("furniture_id", "furniture_blob"),
+        ((player_id, sid, pos, fid, blob) for sid, scheme in schemes.items()
+         for pos, (fid, blob) in enumerate(scheme["furnitures"])),
+    )
+
+
+def set_scheme_name(player_id, scheme_id, name):
+    _put(
+        "garden_schemes",
+        {"player_id": player_id, "scheme_id": scheme_id},
+        {"name": name},
+    )
+
+
+@operation
+def save_scheme_furniture(player_id, scheme_id, furnitures):
+    db.execute(
+        "INSERT OR IGNORE INTO garden_schemes(player_id,scheme_id,name) VALUES(?,?,?)",
+        (player_id, scheme_id, ""),
+    )
+    _delete("garden_scheme_furniture", {"player_id": player_id, "scheme_id": scheme_id})
+    _put_many(
+        "garden_scheme_furniture", ("player_id", "scheme_id", "position"),
+        ("furniture_id", "furniture_blob"),
+        ((player_id, scheme_id, pos, fid, blob) for pos, (fid, blob) in enumerate(furnitures)),
+    )
+
+
+def get_life_skills(player_id, life_type):
+    return {
+        sid: (level, start)
+        for sid, level, start in _rows(
+            "life_skills",
+            ("skill_id", "level", "start_time"),
+            {"player_id": player_id, "life_type": life_type},
+        )
+    }
+
+
+def set_life_skills(player_id, life_type, skills):
+    _put_many(
+        "life_skills", ("player_id", "life_type", "skill_id"), ("level", "start_time"),
+        ((player_id, life_type, sid, level, start) for sid, (level, start) in skills.items()),
+    )
+
+
+def get_encounter_states(player_id):
+    return {
+        eid: (state, box)
+        for eid, state, box in _rows(
+            "encounters", ("encounter_id", "state", "box_id"), {"player_id": player_id}
+        )
+    }
+
+
+def set_encounter_state(player_id, encounter_id, state, box_id=0):
+    _put(
+        "encounters",
+        {"player_id": player_id, "encounter_id": encounter_id},
+        {"state": state, "box_id": box_id},
+    )
+
+
+@operation
+def get_restaurant_state(player_id, activity_id):
+    keys = {"player_id": player_id, "activity_id": activity_id}
+    rows = _rows("restaurant_progress", ("dungeon_id", "special_weight"), keys)
+    if not rows:
+        return None
+    return {
+        "dungeon_id": rows[0][0],
+        "special_weight": rows[0][1],
+        "completed": {
+            r[0] for r in _rows("restaurant_completed", ("dungeon_id",), keys)
+        },
+        "rewarded_quests": {
+            r[0] for r in _rows("restaurant_rewards", ("quest_id",), keys)
+        },
+        "grids": dict(_rows("restaurant_grids", ("grid_id", "food_id"), keys)),
+        "customers": {
+            r[0]: dict(zip(("food", "remain", "status"), r[1:]))
+            for r in _rows(
+                "restaurant_customers",
+                ("customer_index", "food_id", "remain", "status"),
+                keys,
+            )
+        },
+    }
+
+
+@operation
+def set_restaurant_state(player_id, activity_id, state):
+    keys = {"player_id": player_id, "activity_id": activity_id}
+    # 替换一局完整状态，由外键一次清理所有旧明细。
+    _delete("restaurant_progress", keys)
+    _put("restaurant_progress", keys, {k: state[k] for k in ("dungeon_id", "special_weight")})
+    _put_many(
+        "restaurant_completed", ("player_id", "activity_id", "dungeon_id"), (),
+        ((player_id, activity_id, did) for did in state["completed"]),
+    )
+    _put_many(
+        "restaurant_rewards", ("player_id", "activity_id", "quest_id"), (),
+        ((player_id, activity_id, qid) for qid in state["rewarded_quests"]),
+    )
+    _put_many(
+        "restaurant_grids", ("player_id", "activity_id", "grid_id"), ("food_id",),
+        ((player_id, activity_id, grid, food) for grid, food in state["grids"].items()),
+    )
+    _put_many(
+        "restaurant_customers", ("player_id", "activity_id", "customer_index"),
+        ("food_id", "remain", "status"),
+        ((player_id, activity_id, index, customer["food"], customer["remain"], customer["status"])
+         for index, customer in state["customers"].items()),
+    )
+
+
+def get_buffs(player_id, kind, now=0):
+    return dict(db.execute(
+        "SELECT buff_id,end_time FROM player_buffs WHERE player_id=? AND kind=? AND end_time>?",
+        (player_id, kind, now),
+    ).fetchall())
+
+
+def extend_buff(player_id, kind, buff_id, end_time):
+    db.execute(
+        "INSERT INTO player_buffs VALUES(?,?,?,?) ON CONFLICT(player_id,kind,buff_id) DO UPDATE SET end_time=MAX(end_time,excluded.end_time)",
+        (player_id, kind, buff_id, end_time),
+    )
+
+
+def expire_buffs(player_id, kind, now):
+    db.execute(
+        "DELETE FROM player_buffs WHERE player_id=? AND kind=? AND end_time<=?",
+        (player_id, kind, now),
+    )
+
+
+def get_scene_campfires(scene_id, channel_id):
+    return _rows(
+        "scene_campfires",
+        ("fire_id", "data_blob"),
+        {"scene_id": scene_id, "channel_id": channel_id},
+    )
+
+
+def set_scene_campfire(scene_id, channel_id, fire_id, blob):
+    _put(
+        "scene_campfires",
+        {"scene_id": scene_id, "channel_id": channel_id, "fire_id": fire_id},
+        {"data_blob": blob},
+    )
+
+
+def del_scene_campfire(scene_id, channel_id, fire_id):
+    _delete(
+        "scene_campfires",
+        {"scene_id": scene_id, "channel_id": channel_id, "fire_id": fire_id},
+    )
+
+
+def get_scene_moon_spots(scene_id, channel_id):
+    return _rows(
+        "scene_moon_spots",
+        ("instance_id", "data_blob"),
+        {"scene_id": scene_id, "channel_id": channel_id},
+    )
+
+
+def set_scene_moon_spot(scene_id, channel_id, instance_id, blob):
+    _put(
+        "scene_moon_spots",
+        {"scene_id": scene_id, "channel_id": channel_id, "instance_id": instance_id},
+        {"data_blob": blob},
+    )
+
+
+def del_scene_moon_spot(scene_id, channel_id, instance_id):
+    _delete(
+        "scene_moon_spots",
+        {"scene_id": scene_id, "channel_id": channel_id, "instance_id": instance_id},
+    )
+
+
+def get_private_chat(player_a, player_b):
+    low, high = sorted((player_a, player_b))
+    columns = ("player_id", "head", "badge", "name", "text", "expression", "send_time")
+    return [
+        dict(zip(columns, row))
+        for row in db.execute(
+            "SELECT "
+            + ",".join(columns)
+            + " FROM chat_messages WHERE pair_low=? AND pair_high=? ORDER BY id DESC",
+            (low, high),
+        ).fetchall()
+    ]
+
+
+def get_chat_history(scene_id, channel_id, chat_channel_id):
+    columns = ("player_id", "head", "badge", "name", "text", "expression", "send_time")
+    streams = [{"type": kind, "msg": []} for kind in range(4)]
+    for kind, *row in db.execute(
+        "SELECT chat_type," + ",".join(columns) +
+        " FROM chat_messages WHERE pair_low=0 AND pair_high=0 AND "
+        "((chat_type=0 AND scene_id=? AND channel_id=?) "
+        "OR (chat_type=1 AND scene_id=0 AND channel_id=?)) ORDER BY id",
+        (scene_id, channel_id, chat_channel_id),
+    ).fetchall():
+        streams[kind]["msg"].append(dict(zip(columns, row)))
+    return streams
+
+
+@operation
+def append_chat_history(chat_type, message, pair_key="", *, scene_id=0, channel_id=0):
+    low, high = map(int, pair_key.split(":")) if pair_key else (0, 0)
+    data = {
+        k: message.get(k, "" if k in ("name", "text") else 0)
+        for k in (
+            "player_id",
+            "head",
+            "badge",
+            "name",
+            "text",
+            "expression",
+            "send_time",
+        )
+    }
+    if pair_key:
+        scene_id, channel_id = 0, 0
+    elif chat_type == 1:
+        scene_id = 0
+    data = {"chat_type": chat_type, "pair_low": low, "pair_high": high,
+            "scene_id": scene_id, "channel_id": channel_id, **data}
+    db.execute(
+        "INSERT INTO chat_messages ("
+        + ",".join(data)
+        + ") VALUES ("
+        + ",".join("?" for _ in data)
+        + ")",
+        tuple(data.values()),
+    )
+    db.execute(
+        "DELETE FROM chat_messages WHERE chat_type=? AND pair_low=? AND pair_high=? "
+        "AND scene_id=? AND channel_id=? AND id NOT IN "
+        "(SELECT id FROM chat_messages WHERE chat_type=? AND pair_low=? AND pair_high=? "
+        "AND scene_id=? AND channel_id=? ORDER BY id DESC LIMIT ?)",
+        (chat_type, low, high, scene_id, channel_id,
+         chat_type, low, high, scene_id, channel_id, Config.CHAT_HISTORY_MAX),
+    )
+
+
+@operation
+def get_sandbag_state(player_id, include_history=True):
+    rows = _rows("sandbag_progress", ("day", "next_seq"), {"player_id": player_id})
+    if not rows:
+        return None
+    state = {
+        "day": rows[0][0],
+        "next_seq": rows[0][1],
+        "daily_drops": {},
+        "life_drops": {},
+        "boxes": [],
+        "server_claimed": set(),
+    }
+    for period, index, count in _rows(
+        "sandbag_drops", ("period", "pool_index", "count"), {"player_id": player_id}
+    ):
+        if period == "life":
+            state["life_drops"][index] = count
+        elif period == state["day"]:
+            state["daily_drops"][index] = count
+    if not include_history:
+        return state
+    state["boxes"] = [
+        dict(zip(("seq", "pool_id", "create_time", "used"), row))
+        for row in _rows(
+            "sandbag_chests",
+            ("seq", "pool_id", "create_time", "used"),
+            {"player_id": player_id},
+        )
+    ]
+    state["server_claimed"] = {
+        row[0]
+        for row in _rows(
+            "sandbag_server_claims", ("reward_id",), {"player_id": player_id}
+        )
+    }
+    return state
+
+
+@operation
+def set_sandbag_state(player_id, state, *, boxes=None, claims=None):
+    """导入可写完整快照；攻击请求只追加本次产生的箱子。"""
+    _put("sandbag_progress", {"player_id": player_id},
+         {"day": state["day"], "next_seq": state["next_seq"]})
+    _put_many(
+        "sandbag_drops", ("player_id", "period", "pool_index"), ("count",),
+        ((player_id, period, index, count)
+         for period, counts in (("life", state["life_drops"]), (state["day"], state["daily_drops"]))
+         for index, count in counts.items()),
+    )
+    _put_many(
+        "sandbag_chests", ("player_id", "seq"), ("pool_id", "create_time", "used"),
+        ((player_id, box["seq"], box["pool_id"], box["create_time"], box["used"])
+         for box in (state["boxes"] if boxes is None else boxes)),
+    )
+    _put_many(
+        "sandbag_server_claims", ("player_id", "reward_id"), (),
+        ((player_id, rid) for rid in (state["server_claimed"] if claims is None else claims)),
+    )
+
+
+@operation
+def save_social_photo(record):
+    code = str(record["code"])
+    _put(
+        "photo_shares",
+        {"share_code": code},
+        {
+            "player_id": record["player_id"],
+            "title": record["title"],
+            "camera_param": record["camera_param"],
+            "create_time": record["upload_time"],
+            **{
+                k: record[k]
+                for k in (
+                    "player_name",
+                    "head",
+                    "tag1",
+                    "tag2",
+                    "tag3",
+                    "is_activity",
+                    "activity_id",
+                    "dye_download_total",
+                    "character_id",
+                    "weapon_id",
+                )
+            },
+        },
+    )
+    for table, field in (("photo_likes", "likes"), ("photo_favorites", "favorites")):
+        _delete(table, {"share_code": code})
+        _put_many(table, ("share_code", "player_id"), (), ((code, pid) for pid in record[field]))
+
+
+@operation
+def load_social_photos():
+    columns = ("share_code", "player_id", "title", "camera_param", "create_time", "player_name", "head",
+               "tag1", "tag2", "tag3", "is_activity", "activity_id", "dye_download_total", "character_id", "weapon_id")
+    result = {}
+    for row in db.execute("SELECT " + ",".join(columns) + " FROM photo_shares").fetchall():
+        record = dict(zip(columns, row))
+        code = int(record.pop("share_code"))
+        record.update(code=code, camera_param=record["camera_param"] or b"",
+                      upload_time=record.pop("create_time"), likes=set(), favorites=set())
+        result[code] = record
+    for table, field in (("photo_likes", "likes"), ("photo_favorites", "favorites")):
+        for code, player_id in db.execute(f"SELECT share_code,player_id FROM {table}").fetchall():
+            result[int(code)][field].add(player_id)
+    return result
+
+
+def set_photo_upload_grid(player_id, count):
+    _put("photo_settings", {"player_id": player_id}, {"extra_upload_grid": count})
+
+
+@operation
+def set_express_address(player_id, record):
+    _put("express_addresses", {"player_id": player_id},
+         {k: record[k] for k in ("name", "phone", "address", "order_no")})
+    _delete("express_items", {"player_id": player_id})
+    _put_many(
+        "express_items", ("player_id", "position"), ("item_id", "num"),
+        ((player_id, pos, item, num) for pos, (item, num) in enumerate(record["items"])),
+    )
+
+
+@operation
+def set_wish_list(player_id, wish):
+    _delete("wish_lists", {"player_id": player_id})
+    _put_many(
+        "wish_lists", ("player_id", "shop_id", "grid_id"), ("pool_id", "create_time"),
+        ((player_id, r["shop_id"], r["grid_id"], r["pool_id"], r["create_time"]) for r in wish.values()),
+    )
+
+
+def get_wish_weekly_counts(week):
+    return dict(_rows("wish_weekly_counts", ("player_id", "count"), {"week": week}))
+
+
+def set_wish_weekly_count(player_id, week, count):
+    _put("wish_weekly_counts", {"player_id": player_id, "week": week}, {"count": count})
+
+
+def set_secondary_password(player_id, record):
+    _put(
+        "secondary_passwords",
+        {"player_id": player_id},
+        {"password": record["password"], "is_open": record["open"]},
+    )
+
+
+@operation
+def load_social_accounts(week):
+    extra = dict(db.execute("SELECT player_id,extra_upload_grid FROM photo_settings").fetchall())
+    addresses = {}
+    for pid, name, phone, address, order_no in db.execute(
+        "SELECT player_id,name,phone,address,order_no FROM express_addresses"
+    ).fetchall():
+        addresses[pid] = {"name": name, "phone": phone, "address": address, "order_no": order_no, "items": []}
+    for pid, item, num in db.execute(
+        "SELECT player_id,item_id,num FROM express_items ORDER BY player_id,position"
+    ).fetchall():
+        addresses[pid]["items"].append((item, num))
+    wishes = {}
+    for pid, shop, grid, pool, created in db.execute(
+        "SELECT player_id,shop_id,grid_id,pool_id,create_time FROM wish_lists"
+    ).fetchall():
+        wishes.setdefault(pid, {})[shop, grid] = {
+            "shop_id": shop, "grid_id": grid, "pool_id": pool, "create_time": created,
+        }
+    passwords = {
+        pid: {"password": password, "open": bool(opened)}
+        for pid, password, opened in db.execute(
+            "SELECT player_id,password,is_open FROM secondary_passwords"
+        ).fetchall()
+    }
+    return extra, addresses, wishes, get_wish_weekly_counts(week), passwords
+
+
+@operation
+def save_mp_team(team):
+    keys = {"team_id": team["team_id"]}
+    _put("mp_teams", keys, {k: team[k] for k in (
+        "team_name", "leader", "mode_id", "sub_mode_id", "game_mode", "gameplay_id", "max_members")})
+    current = tuple(team["members"])
+    if current:
+        db.execute(
+            "DELETE FROM mp_team_members WHERE team_id=? AND player_id NOT IN (" +
+            ",".join("?" for _ in current) + ")", (team["team_id"], *current),
+        )
+    else:
+        _delete("mp_team_members", keys)
+    _put_many(
+        "mp_team_members", ("team_id", "player_id"), ("position", "character_id", "is_ready"),
+        ((team["team_id"], pid, pos, member["character_id"], member["is_ready"])
+         for pos, (pid, member) in enumerate(team["members"].items())),
+    )
+    beacon = team["beacon"]
+    if beacon is None:
+        _delete("mp_beacons", keys)
+    else:
+        _put("mp_beacons", keys, {
+            "position_blob": beacon["position"].SerializeToString(),
+            "rotation_blob": beacon["rotation"].SerializeToString(),
+            **{k: beacon[k] for k in ("status", "scene_id", "channel_id", "owner_id")},
+        })
+    room = team["room"]
+    if room is None:
+        _delete("mp_rooms", keys)  # 房间成员由外键级联清理。
+    else:
+        _put("mp_rooms", keys, {
+            "game_start_time": room["game_start_time"], "started": bool(room.get("started")),
+            "ended": bool(room.get("ended")),
+        })
+        _put_many(
+            "mp_room_members", ("team_id", "player_id"), ("is_ready", "exited", "fg_bytes"),
+            ((team["team_id"], pid, pid in room["ready"], pid in room["exited"], room["fg_bytes"].get(pid, b""))
+             for pid in team["members"]),
+        )
+
+
+def delete_mp_team(team_id):
+    _delete("mp_teams", {"team_id": team_id})
+
+
+@operation
+def load_mp_teams():
+    columns = ("team_id", "team_name", "leader", "mode_id", "sub_mode_id", "game_mode", "gameplay_id", "max_members")
+    result = {}
+    for row in db.execute("SELECT " + ",".join(columns) + " FROM mp_teams").fetchall():
+        result[row[0]] = {**dict(zip(columns, row)), "members": {}, "beacon": None, "room": None}
+    for tid, pid, cid, ready in db.execute(
+        "SELECT team_id,player_id,character_id,is_ready FROM mp_team_members ORDER BY team_id,position"
+    ).fetchall():
+        result[tid]["members"][pid] = {"player_id": pid, "character_id": cid, "is_ready": bool(ready)}
+    for tid, status, position, rotation, scene, channel, owner in db.execute(
+        "SELECT team_id,status,position_blob,rotation_blob,scene_id,channel_id,owner_id FROM mp_beacons"
+    ).fetchall():
+        result[tid]["beacon"] = {"status": status, "position": Vector3.FromString(position),
+                                 "rotation": Vector3.FromString(rotation), "scene_id": scene,
+                                 "channel_id": channel, "owner_id": owner}
+    for tid, started_at, started, ended in db.execute(
+        "SELECT team_id,game_start_time,started,ended FROM mp_rooms"
+    ).fetchall():
+        result[tid]["room"] = {"game_start_time": started_at, "started": bool(started), "ended": bool(ended),
+                                "ready": set(), "exited": set(), "fg_bytes": {}}
+    for tid, pid, ready, exited, data in db.execute(
+        "SELECT team_id,player_id,is_ready,exited,fg_bytes FROM mp_room_members"
+    ).fetchall():
+        room = result[tid]["room"]
+        if ready:
+            room["ready"].add(pid)
+        if exited:
+            room["exited"].add(pid)
+        if data:
+            room["fg_bytes"][pid] = data
+    return result
+
+
+def remove_flags(player_id, kind, flag_ids):
+    _delete_many(
+        "player_flags", {"player_id": player_id, "kind": kind}, ("flag_id",),
+        ((flag_id,) for flag_id in flag_ids),
+    )
+
+
+def get_pending_dye(player_id):
+    rows = _rows(
+        "outfit_dye_pending",
+        ("is_paid", "outfit_id", "scheme_index", "color_blob"),
+        {"player_id": player_id},
+    )
+    return rows[0] if rows else None
+
+
+def set_pending_dye(player_id, paid, outfit_id, scheme_index, color_blob):
+    _put(
+        "outfit_dye_pending",
+        {"player_id": player_id},
+        {
+            "is_paid": paid,
+            "outfit_id": outfit_id,
+            "scheme_index": scheme_index,
+            "color_blob": color_blob,
+        },
+    )
+
+
+def clear_pending_dye(player_id):
+    _delete("outfit_dye_pending", {"player_id": player_id})
+
+
+# ============ 按实际操作范围读写，不重写整个集合 ============
+
+
+def get_instance_items(player_id, instance_ids):
+    rows = db.execute_values(
+        "SELECT instance_id,item_detail_blob FROM items_s WHERE player_id=? AND instance_id IN (VALUES ",
+        ((identity,) for identity in dict.fromkeys(instance_ids)), ")", (player_id,),
+    ).fetchall()
+    return dict(rows)
+
+
+def delete_instance_items(player_id, instance_ids):
+    return _delete_many("items_s", {"player_id": player_id}, ("instance_id",),
+                        ((identity,) for identity in instance_ids)).rowcount
+
+
+def delete_mails(player_id, mail_ids):
+    _delete_many("mail", {"player_id": player_id}, ("mail_id",), ((mid,) for mid in mail_ids))
+
+
+def delete_quests(player_id, quest_ids):
+    _delete_many("quests", {"player_id": player_id}, ("quest_id",), ((qid,) for qid in quest_ids))
+
+
+def clear_achievement_completions(player_id, achieve_ids):
+    _delete_many("achievement_completions", {"player_id": player_id}, ("achieve_id",),
+                 ((aid,) for aid in achieve_ids))
+
+
+def delete_treasure_boxes(player_id, box_ids):
+    _delete_many("treasure_box", {"player_id": player_id}, ("box_id",),
+                 ((str(box_id),) for box_id in box_ids))
+
+
+def get_scoped_treasure_boxes(player_id, scene_id=0, dungeon_id=0):
+    prefix = f"dungeon:{int(dungeon_id)}:" if dungeon_id else f"scene:{int(scene_id)}:"
+    return db.execute(
+        "SELECT box_id,box_blob FROM treasure_box WHERE player_id=? AND box_id>=? AND box_id<?",
+        (player_id, prefix, prefix[:-1] + ";"),
+    ).fetchall()
+
+
+@operation
+def reset_dungeon_boxes(player_id, dungeon_id):
+    prefix = f"dungeon:{int(dungeon_id)}:"
+    db.execute(
+        "DELETE FROM treasure_box WHERE player_id=? AND box_id>=? AND box_id<?",
+        (player_id, prefix, prefix[:-1] + ";"),
+    )
+    clear_dungeon_chests(player_id, dungeon_id)
+
+
+def set_treasure_boxes(player_id, records):
+    _put_many("treasure_box", ("player_id", "box_id"), ("box_blob",),
+              ((player_id, str(key), blob) for key, blob in records))
+
+
+def delete_furnitures(scene_id, channel_id, player_id, furniture_ids=None):
+    keys = {"scene_id": scene_id, "channel_id": channel_id, "player_id": player_id}
+    if furniture_ids is None:
+        _delete("furnitures", keys)
+    else:
+        _delete_many("furnitures", keys, ("furniture_id",), ((fid,) for fid in furniture_ids))
+
+
+@operation
+def replace_furnitures(scene_id, channel_id, player_id, furnitures):
+    delete_furnitures(scene_id, channel_id, player_id)
+    _put_many(
+        "furnitures", ("scene_id", "channel_id", "player_id", "furniture_id"),
+        ("furniture_detail_blob",),
+        ((scene_id, channel_id, player_id, fid, blob) for fid, blob in furnitures),
+    )
+
+
+def delete_tracked_furnitures(player_id, locations):
+    _delete_many("furnitures", {"player_id": player_id},
+                 ("scene_id", "channel_id", "furniture_id"), locations)
+
+
+def delete_scene_campfires(scene_id, channel_id, fire_ids):
+    _delete_many("scene_campfires", {"scene_id": scene_id, "channel_id": channel_id},
+                 ("fire_id",), ((fid,) for fid in fire_ids))
+
+
+def delete_scene_moon_spots(scene_id, channel_id, instance_ids):
+    _delete_many("scene_moon_spots", {"scene_id": scene_id, "channel_id": channel_id},
+                 ("instance_id",), ((identity,) for identity in instance_ids))
+
+
+def get_scheme_names(player_id):
+    return dict(_rows("garden_schemes", ("scheme_id", "name"), {"player_id": player_id}))
+
+
+def get_scheme(player_id, scheme_id):
+    rows = db.execute(
+        "SELECT s.name,f.furniture_id,f.furniture_blob FROM garden_schemes s "
+        "LEFT JOIN garden_scheme_furniture f ON f.player_id=s.player_id AND f.scheme_id=s.scheme_id "
+        "WHERE s.player_id=? AND s.scheme_id=? ORDER BY f.position", (player_id, scheme_id),
+    ).fetchall()
+    if not rows:
+        return None
+    return {"name": rows[0][0], "furnitures": [(fid, blob) for _, fid, blob in rows if fid is not None]}
+
+
+def set_placement(player_id, furniture_id, seat_id, character_id):
+    _put("garden_placements", {"player_id": player_id, "furniture_id": furniture_id, "seat_id": seat_id},
+         {"character_id": character_id})
+
+
+def remove_placement(player_id, furniture_id, seat_id):
+    _delete("garden_placements", {"player_id": player_id, "furniture_id": furniture_id, "seat_id": seat_id})
+
+
+def get_life_skill(player_id, life_type, skill_id):
+    rows = _rows("life_skills", ("level", "start_time"),
+                 {"player_id": player_id, "life_type": life_type, "skill_id": skill_id})
+    return rows[0] if rows else (0, 0)
+
+
+def set_life_skill(player_id, life_type, skill_id, level, start_time):
+    _put("life_skills", {"player_id": player_id, "life_type": life_type, "skill_id": skill_id},
+         {"level": level, "start_time": start_time})
+
+
+def extend_global_buff(player_id, buff_id, duration, now):
+    return db.execute(
+        "INSERT INTO player_buffs(player_id,kind,buff_id,end_time) VALUES(?,'global',?,?) "
+        "ON CONFLICT(player_id,kind,buff_id) DO UPDATE SET end_time=MAX(end_time,?)+? RETURNING end_time",
+        (player_id, buff_id, now+duration, now, duration),
+    ).fetchone()[0]
+
+
+def update_photo_title(code, title, tag1, tag2):
+    db.execute("UPDATE photo_shares SET title=?,tag1=?,tag2=? WHERE share_code=?",
+               (title, tag1, tag2, str(code)))
+
+
+def set_photo_relation(code, player_id, relation, enabled):
+    tables = {"likes": "photo_likes", "favorites": "photo_favorites"}
+    table = tables[relation]
+    keys = {"share_code": str(code), "player_id": player_id}
+    if enabled:
+        _put(table, keys, {})
+    else:
+        _delete(table, keys)
+
+
+def set_photo_activity(code, is_activity, activity_id):
+    db.execute("UPDATE photo_shares SET is_activity=?,activity_id=? WHERE share_code=?",
+               (is_activity, activity_id, str(code)))
+
+
+def add_photo_dye_download(code):
+    db.execute("UPDATE photo_shares SET dye_download_total=dye_download_total+1 WHERE share_code=?", (str(code),))
+
+
+def set_wish_entry(player_id, record):
+    _put("wish_lists", {"player_id": player_id, "shop_id": record["shop_id"], "grid_id": record["grid_id"]},
+         {"pool_id": record["pool_id"], "create_time": record["create_time"]})
+
+
+def delete_wish_entry(player_id, shop_id, grid_id):
+    _delete("wish_lists", {"player_id": player_id, "shop_id": shop_id, "grid_id": grid_id})
+
+
+def clear_boss_rush_challenge(player_id, season_id):
+    db.execute(
+        "UPDATE boss_rush_info SET battle_start_time=0,battle_blob=NULL WHERE player_id=? AND season_id=?",
+        (player_id, season_id),
+    )
+
+
+def get_quest_records(player_id, quest_ids):
+    return dict(db.execute_values(
+        "SELECT quest_id,quest_blob FROM quests WHERE player_id=? AND quest_id IN (VALUES ",
+        ((qid,) for qid in dict.fromkeys(quest_ids)), ")", (player_id,),
+    ).fetchall())
+
+
+def set_quest_records(player_id, quests):
+    _put_many("quests", ("player_id", "quest_id"), ("quest_blob",),
+              ((player_id, qid, blob) for qid, blob in quests))
+
+
+@operation
+def reset_achievement_records(player_id, achieve_ids):
+    identities = tuple(dict.fromkeys(achieve_ids))
+    clear_achievement_completions(player_id, identities)
+    _put_many("achieve", ("player_id", "achieve_id"), ("achieve_blob",),
+              ((player_id, aid, Achieve(achieve_id=aid).SerializeToString()) for aid in identities))
+
+
+@operation
+def claim_sandbag_server_rewards(player_id, reward_ids, day):
+    identities = tuple(dict.fromkeys(reward_ids))
+    if not identities:
+        return set()
+    db.execute("INSERT OR IGNORE INTO sandbag_progress(player_id,day,next_seq) VALUES(?,?,1)", (player_id, day))
+    rows = db.execute_values(
+        "INSERT INTO sandbag_server_claims(player_id,reward_id) VALUES ",
+        ((player_id, rid) for rid in identities),
+        " ON CONFLICT(player_id,reward_id) DO NOTHING RETURNING reward_id",
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def claim_sandbag_chests(player_id, sequences):
+    identities = tuple(dict.fromkeys(sequences))
+    claimed = dict(db.execute_values(
+        "UPDATE sandbag_chests SET used=1 WHERE player_id=? AND used=0 AND seq IN (VALUES ",
+        ((seq,) for seq in identities), ") RETURNING seq,pool_id", (player_id,),
+    ).fetchall())
+    return [claimed[seq] for seq in identities if seq in claimed]
+
+
+def get_gacha_pity(player_id, gacha_id):
+    rows = _rows("gacha_guarantee", ("guarantee", "four_count", "up_guaranteed"),
+                 {"player_id": player_id, "gacha_id": gacha_id})
+    return rows[0] if rows else (0, 0, 0)
+
+
+def set_gacha_pity(player_id, gacha_id, five, four, up_guaranteed):
+    _put("gacha_guarantee", {"player_id": player_id, "gacha_id": gacha_id},
+         {"guarantee": five, "four_count": four, "up_guaranteed": up_guaranteed})
+
+
+def record_item_acquisitions(player_id, item_ids):
+    now = int(time.time())
+    db.execute_values(
+        "INSERT INTO claimed_rewards(player_id,system,key,claim_time) VALUES ",
+        ((player_id, "got_ids", str(item_id), now) for item_id in dict.fromkeys(item_ids) if item_id),
+        " ON CONFLICT(player_id,system,key) DO NOTHING",
+    )
+
+
+@operation
+def set_item_details(player_id, records, *, instances=False):
+    """批量保存库存，同时保留首获历史和 is_new 仅用于通知的语义。"""
+    rows, acquired = [], []
+    for identity, blob in records:
+        detail = ItemDetail.FromString(blob)
+        which = detail.main_item.WhichOneof("item")
+        if (detail.main_item.item_id and which is not None
+                and (which != "base_item" or detail.main_item.base_item.num > 0)):
+            acquired.append(detail.main_item.item_id)
+        detail.main_item.is_new = False
+        rows.append((player_id, identity, detail.SerializeToString()))
+    record_item_acquisitions(player_id, acquired)
+    _put_many("items_s" if instances else "items", ("player_id", "instance_id" if instances else "item_id"),
+              ("item_detail_blob",), rows)

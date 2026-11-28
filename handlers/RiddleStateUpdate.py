@@ -70,11 +70,11 @@ class Handler(PacketHandler):
             return
 
         # 通关奖励: 首通 reward_pool_i_d, 重复 repeat_reward_pool_i_d
-        first = not db.get_kv(session.player_id, "riddle", str(req.riddle_id))
+        first = not db.has_riddle_complete(session.player_id, req.riddle_id)
         pool_id = (
             cfg.get("reward_pool_i_d") if first else cfg.get("repeat_reward_pool_i_d")
         )
-        db.set_kv(session.player_id, "riddle", str(req.riddle_id), 1)
+        db.mark_riddle_complete(session.player_id, req.riddle_id)
         if not pool_id:
             return
 

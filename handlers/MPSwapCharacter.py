@@ -34,5 +34,6 @@ class Handler(PacketHandler):
                         rsp.new_info.character.ParseFromString(blobs[0])
                         # 通知其他成员角色变化
                         mp_team.notify_members(team, exclude=session.player_id)  # 2458
+            mp_team.persist(team)
 
         session.send(MsgId.MPSwapCharacterRsp, rsp, packet_id)  # 2412,2413 切换出战角色

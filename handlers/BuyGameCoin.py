@@ -78,29 +78,24 @@ class Handler(PacketHandler):
                 make_item(Config.GAME_COIN_ITEM_ID, 0, player_id, coin_item)
             held = coin_item.main_item.base_item.num
 
-            last_ts = db.get_kv(player_id, "game_coin", "last_recover_ts")
+            last_ts = db.get_game_coin_recover_time(player_id)
             recovered = held
             if last_ts is None:
                 # 首次结算: 发放初始游戏币
                 recovered = max(held, coin_ini)
-                db.set_kv(player_id, "game_coin", "last_recover_ts", now)
+                db.set_game_coin_recover_time(player_id, now)
             elif held >= coin_max:
                 # 已满时不累计恢复进度
-                db.set_kv(player_id, "game_coin", "last_recover_ts", now)
+                db.set_game_coin_recover_time(player_id, now)
             else:
                 gain = (now - int(last_ts)) // recover_sec
                 if gain > 0:
                     recovered = min(held + gain, coin_max)
                     # 满了归零计时, 未满保留余数继续计时
                     if recovered >= coin_max:
-                        db.set_kv(player_id, "game_coin", "last_recover_ts", now)
+                        db.set_game_coin_recover_time(player_id, now)
                     else:
-                        db.set_kv(
-                            player_id,
-                            "game_coin",
-                            "last_recover_ts",
-                            int(last_ts) + gain * recover_sec,
-                        )
+                        db.set_game_coin_recover_time(player_id, int(last_ts) + gain * recover_sec)
             if recovered != held:
                 held = recovered
                 coin_item.main_item.base_item.num = held
@@ -151,7 +146,7 @@ class Handler(PacketHandler):
                 player_id, coin_item.SerializeToString(), Config.GAME_COIN_ITEM_ID, None
             )
             if new_num >= coin_max:
-                db.set_kv(player_id, "game_coin", "last_recover_ts", now)
+                db.set_game_coin_recover_time(player_id, now)
         rsp.item_details.add().CopyFrom(coin_item)
         rsp1.items.add().CopyFrom(coin_item)
 

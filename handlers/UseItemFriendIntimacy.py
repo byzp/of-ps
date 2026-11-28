@@ -67,8 +67,7 @@ class Handler(PacketHandler):
         current_intimacy = friend_row[0]
 
         # 每日赠送次数(IntimacyGiftMaxUseNumber)
-        day_key = f"{refresh.day_index()}:{req.friend_id}"
-        used = int(db.get_kv(session.player_id, "intimacy", day_key, 0) or 0)
+        used = int(db.get_intimacy_daily_count(session.player_id, req.friend_id, refresh.day_index()) or 0)
         cap = _gift_daily_cap()
         if used >= cap:
             rsp.status = StatusCode.StatusCode_FRIEND_INTIMACY_DAY_GIFT_LIMIT
@@ -107,7 +106,7 @@ class Handler(PacketHandler):
         db.set_friend_info(
             req.friend_id, session.player_id, "friend_intimacy", new_intimacy
         )
-        db.set_kv(session.player_id, "intimacy", day_key, used + 1)
+        db.set_intimacy_daily_count(session.player_id, req.friend_id, refresh.day_index(), used + 1)
 
         rsp.status = StatusCode.StatusCode_OK
         rsp.intimacy = new_intimacy

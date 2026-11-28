@@ -45,5 +45,6 @@ class Handler(PacketHandler):
                 mp_team.broadcast(
                     team, MsgId.MPTeamRenameNotice, notice, exclude=session.player_id
                 )  # 2460
+            mp_team.persist(team)
 
         session.send(MsgId.MPTeamRenameRsp, rsp, packet_id)  # 2441,2442 队伍改名

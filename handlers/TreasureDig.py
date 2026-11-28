@@ -93,7 +93,7 @@ class Handler(PacketHandler):
                 session=session,
             )
             # 考古进度: 按奖池累计挖掘次数(kv ns=archaeology)
-            db.incr_kv(session.player_id, "archaeology", str(chosen[0]), 1)
+            db.add_archaeology_count(session.player_id, int(str(chosen[0])), 1)
 
         session.send(MsgId.TreasureDigRsp, rsp, packet_id)  # 4521,4522
         session.send(MsgId.PackNotice, pack, 0)

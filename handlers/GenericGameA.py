@@ -97,12 +97,7 @@ class Handler(PacketHandler):
                 session.color_data[0] = None
             case 9:  # 登录时是否进入热门频道(0=进入,1=不进入), 存入玩家偏好
                 if req.params:
-                    db.set_kv(
-                        session.player_id,
-                        "preferences",
-                        "hot_channel_skip",
-                        int(req.params[0].int_value),
-                    )
+                    db.set_hot_channel_skip(session.player_id, int(req.params[0].int_value))
             case _:
                 logger.info("GenericGameA 未处理分支: %s", req.generic_msg_id)
         session.send(MsgId.GenericGameARsp, rsp, packet_id)

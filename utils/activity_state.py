@@ -77,8 +77,8 @@ def prepare_counter_period(player_id, condition_id, current):
     if not token:
         return
     key = f"{condition_id}:{token}"
-    if db.get_kv(player_id, "activity_counter_base", key) is None:
-        db.set_kv(player_id, "activity_counter_base", key, current)
+    if db.get_activity_baseline(player_id, condition_id, token) is None:
+        db.set_activity_baseline(player_id, condition_id, token, current)
 
 
 def condition_progress(player_id, condition_id):
@@ -87,9 +87,7 @@ def condition_progress(player_id, condition_id):
     if not token:
         return count
     prepare_counter_period(player_id, condition_id, count)
-    baseline = db.get_kv(
-        player_id, "activity_counter_base", f"{condition_id}:{token}", 0
-    )
+    baseline = db.get_activity_baseline(player_id, condition_id, token)
     return max(0, count - int(baseline))
 
 
@@ -323,10 +321,10 @@ def quest_trackers(player_id, condition_ids=None):
             pass
         elif limit:
             key = f"{refresh.day_index()}:{condition_id}"
-            baseline = db.get_kv(player_id, "life_proficiency_base", key)
+            baseline = db.get_life_quest_baseline(player_id, refresh.day_index(), condition_id)
             if baseline is None:
                 baseline = count
-                db.set_kv(player_id, "life_proficiency_base", key, baseline)
+                db.set_life_quest_baseline(player_id, refresh.day_index(), condition_id, baseline)
             complete, remainder = divmod(max(0, count - int(baseline)), target)
             quest.complete_count = min(complete, limit)
             condition.progress = remainder if complete < limit else 0
@@ -358,15 +356,8 @@ def send_login_notices(session):
         info = notice.activities.add() if kind == 6 else notice.info.add()
         info.activity_id, info.open_time, info.close_time = aid, start, end
         if kind == 1:
-            if db.get_kv(pid, "sign_in", f"{aid}:last") != day:
-                db.incr_kv(pid, "sign_in", f"{aid}:days")
-                db.set_kv(pid, "sign_in", f"{aid}:last", day)
-            info.login_day = int(db.get_kv(pid, "sign_in", f"{aid}:days", 0))
-            initialized = db.get_kv(pid, "sign_in", f"{aid}:init", 0)
-            if not initialized:
-                initialized = db.get_players_info(pid, "create_time")[0]
-                db.set_kv(pid, "sign_in", f"{aid}:init", initialized)
-            info.init_time = int(initialized)
+            created = db.get_players_info(pid, "create_time")[0]
+            info.login_day, info.init_time = db.sign_in_activity(pid, aid, day, created)
             info.reward_id = sum(
                 1 << int(key.split(":")[1])
                 for key in db.get_claimed(pid, "activity_sign")
@@ -424,7 +415,7 @@ def send_login_notices(session):
         elif kind == 3:
             info.level, info.total_exp, info.current_exp = db.bp_get_exp(pid, aid)
             info.week_exp = int(
-                db.get_kv(pid, "battle_pass_week", "exp:" + time.strftime("%G-W%V"), 0)
+                db.get_battle_pass_week_exp(pid, time.strftime("%G-W%V"))
             )
             row = next(
                 (

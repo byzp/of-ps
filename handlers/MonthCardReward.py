@@ -37,7 +37,7 @@ class Handler(PacketHandler):
             rsp.month_card_reward_days = reward_days
             session.send(MsgId.MonthCardRewardRsp, rsp, packet_id)  # 2309 2310
             return
-        db.set_kv(session.player_id, "month_card", "last_claim_day", day)
+        db.set_month_card_claim_day(session.player_id, day)
 
         reward_days += 1
         db.set_month_card_reward_days(session.player_id, reward_days)

@@ -19,6 +19,6 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         day = str(refresh.day_index())
         rsp.vitality_buy_num = int(
-            db.get_kv(session.player_id, "buy", f"vitality:{day}", 0) or 0
+            db.get_purchase_count(session.player_id, 'vitality', int(day)) or 0
         )
         session.send(MsgId.PlayerVitalityRsp, rsp, packet_id)

@@ -14,7 +14,7 @@ class Handler(PacketHandler):
 
         rsp = GetArchiveInfoRsp()
         rsp.status = StatusCode.StatusCode_OK
-        stored = db.get_kv(session.player_id, "archive", req.key)
+        stored = db.get_archive_entry(session.player_id, req.key)
         if stored is not None:
             rsp.value = str(stored)
         elif req.key == "BlessingTreeTutotal":

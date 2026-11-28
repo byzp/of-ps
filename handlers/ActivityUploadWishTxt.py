@@ -24,12 +24,7 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         rsp.txt = req.txt
         rsp.activity_id = req.activity_id
-        # 许愿文本持久化于 kv(ns=wish_txt)
-        db.set_kv(
-            session.player_id,
-            "wish_txt",
-            str(req.activity_id),
-            req.txt.encode(),
-        )
+        # 许愿文本持久化于 activity_wishes 表
+        db.set_activity_wish(session.player_id, int(str(req.activity_id)), req.txt)
 
         session.send(MsgId.ActivityUploadWishTxtRsp, rsp, packet_id)  # 4515,4516

@@ -42,7 +42,7 @@ def roll(player_id, player_level, world_level):
         (
             r
             for r in res["Level"]["world_level"]["datas"]
-            if r["i_d"] == max(1, world_level)
+            if r.get("level", 0) == world_level
         ),
         {},
     )

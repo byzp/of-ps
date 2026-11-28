@@ -107,12 +107,7 @@ class Handler(PacketHandler):
                 reward_pool = _reward_pool_of(achieve_id)
                 if reward_pool:
                     a.count = (
-                        db.get_kv(
-                            session.player_id,
-                            "archaeology",
-                            str(reward_pool),
-                            0,
-                        )
+                        db.get_archaeology_count(session.player_id, int(str(reward_pool)))
                         or 0
                     )
                 if achieve_id in rewarded_achieves:

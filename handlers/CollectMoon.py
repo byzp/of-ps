@@ -31,20 +31,15 @@ class Handler(PacketHandler):
         rsp = CollectMoonRsp()
         rsp.moon_id = req.moon_id
 
-        raw = db.get_kv(session.player_id, "collected_moons", "ids", b"")
-        ids = {x for x in raw.decode().split(",") if x}
+        raw = db.get_collectibles(session.player_id, 'moon')
+        ids = {str(value) for value in raw}
         if str(req.moon_id) in ids or not _moon_known(req.moon_id):
             rsp.status = StatusCode.StatusCode_BAD_REQ
             session.send(MsgId.CollectMoonRsp, rsp, packet_id)
             return
 
         ids.add(str(req.moon_id))
-        db.set_kv(
-            session.player_id,
-            "collected_moons",
-            "ids",
-            ",".join(sorted(ids, key=lambda x: int(x))).encode(),
-        )
+        db.add_collectible(session.player_id, 'moon', req.moon_id)
         rsp.status = StatusCode.StatusCode_OK
 
         notice = PackNotice()

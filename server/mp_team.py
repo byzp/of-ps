@@ -7,10 +7,9 @@ handler 内对状态的读写请统一 `with mp_team.lock:` 包裹。
 
 import threading
 import itertools
-import time
 
 import utils.db as db
-from utils.pb_create import make_PlayerBriefInfo
+from utils import pb_create
 from server.scene_data import get_session
 from proto.net_pb2 import (
     MPTeamMemberNotice,
@@ -30,38 +29,22 @@ _player_team = {}
 _id_iter = itertools.count(1)
 
 
-def _persist():
-    """队伍状态快照落库(kv player_id=0), 创建/加入/退出等变更后调用"""
-    try:
-        import pickle
-
-        snap = {
-            "teams": _teams,
-            "player_team": _player_team,
-            "id": next(_id_iter),
-        }
-        db.set_kv(0, "mp_teams", "snapshot", pickle.dumps(snap))
-    except Exception:
-        pass
+def persist(team):
+    """调用方已持队伍锁，只更新本次变更的队伍。"""
+    if team is not None:
+        db.save_mp_team(team)
 
 
 def _restore():
     global _id_iter
-    try:
-        import pickle
+    _teams.clear()
+    _teams.update(db.load_mp_teams())
+    _player_team.clear()
+    for tid, team in _teams.items():
+        for pid in team["members"]:
+            _player_team[pid] = tid
+    _id_iter = itertools.count(max(_teams, default=0) + 1)
 
-        raw = db.get_kv(0, "mp_teams", "snapshot", b"")
-        if raw:
-            snap = pickle.loads(raw)
-            _teams.update(snap.get("teams", {}))
-            _player_team.update(snap.get("player_team", {}))
-            for _ in range(max(1, int(snap.get("id", 1)))):
-                next(_id_iter)
-    except Exception:
-        pass
-
-
-_restore()
 
 MAX_MEMBERS = 4  # 默认队伍上限
 
@@ -90,7 +73,7 @@ def create_team(player_id, team_name, mode_id, sub_mode_id, character_id):
         }
         _add_member(team, player_id, character_id)
         _teams[team_id] = team
-        _persist()
+        persist(team)
         return team
 
 
@@ -101,7 +84,6 @@ def _add_member(team, player_id, character_id):
         "is_ready": False,
     }
     _player_team[player_id] = team["team_id"]
-    _persist()
 
 
 def get_team(team_id):
@@ -130,6 +112,7 @@ def join_team(team_id, player_id, character_id):
         if team["room"] is not None:
             return None, StatusCode.StatusCode_MP_TEAM_GAME_STARTED
         _add_member(team, player_id, character_id)
+        db.save_mp_team(team)
         return team, StatusCode.StatusCode_OK
 
 
@@ -152,11 +135,12 @@ def remove_member(player_id):
         if not team["members"]:
             # 队伍空了, 直接销毁
             _teams.pop(team_id, None)
-            _persist()
+            db.delete_mp_team(team_id)
             return None, team_id
         if team["leader"] == player_id:
             # 队长转移(dict 保持插入序, 取最早入队成员)
             team["leader"] = next(iter(team["members"]))
+        db.save_mp_team(team)
         return team, team_id
 
 
@@ -170,7 +154,7 @@ def dismiss_team(team_id):
         for pid in member_ids:
             if _player_team.get(pid) == team_id:
                 _player_team.pop(pid, None)
-        _persist()
+        db.delete_mp_team(team_id)
         return member_ids
 
 
@@ -206,7 +190,7 @@ def fill_team_members(team, members_pb):
         p = members_pb.members[pid]
         p.player_id = pid
         try:
-            make_PlayerBriefInfo(pid, p.player_brief)
+            pb_create.make_PlayerBriefInfo(pid, p.player_brief)
         except Exception:
             pass  # 玩家数据缺失时容错
         char_id = m["character_id"]

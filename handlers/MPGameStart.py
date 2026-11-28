@@ -61,5 +61,6 @@ class Handler(PacketHandler):
                 mp_team.send_to_players(
                     [team["leader"]], MsgId.MPRoomAssignHostNotice, host
                 )  # 2465
+            mp_team.persist(team)
 
         session.send(MsgId.MPGameStartRsp, rsp, packet_id)  # 2431,2432 开始多人游戏

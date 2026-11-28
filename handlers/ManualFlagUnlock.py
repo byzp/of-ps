@@ -15,7 +15,7 @@ from utils import achieve_track, flag_state
 
 """
 # 手册旗帜解锁 1863 1864
-解锁状态持久化于 kv(ns=manual_flags), ManualList 同步读取。
+解锁状态持久化于 player_flags 表, ManualList 同步读取。
 """
 
 

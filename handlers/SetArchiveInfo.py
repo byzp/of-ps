@@ -12,8 +12,8 @@ class Handler(PacketHandler):
         req = SetArchiveInfoReq()
         req.ParseFromString(data)
 
-        # 档案键值持久化于 kv ns=archive(GetArchiveInfo 读同一处)
-        db.set_kv(session.player_id, "archive", req.key, req.value)
+        # 档案键值持久化于 archive_entries 表(GetArchiveInfo 读同一处)
+        db.set_archive_entry(session.player_id, req.key, req.value)
 
         rsp = SetArchiveInfoRsp()
         rsp.status = StatusCode.StatusCode_OK

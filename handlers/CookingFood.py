@@ -113,7 +113,7 @@ class Handler(PacketHandler):
         if random.random() < food.get("successful_probability", 1):
             result.is_success = True
             get_item_id = food["get_item_i_d"]
-            db.incr_kv(session.player_id, "life_book", "1:" + str(get_item_id), 1)
+            db.add_life_craft_count(session.player_id, 1, get_item_id, 1)
             item_mgr.grant_items(
                 session.player_id,
                 [(get_item_id, 1)],

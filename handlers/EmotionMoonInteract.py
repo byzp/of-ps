@@ -13,15 +13,10 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         # 交互状态持久化(kv ns=emotion_moons)
-        raw = db.get_kv(session.player_id, "emotion_moons", "ids", b"")
-        ids = {x for x in raw.decode().split(",") if x}
+        raw = db.get_collectibles(session.player_id, 'emotion_moon')
+        ids = {str(value) for value in raw}
         ids.add(str(req.emotion_moon_id))
-        db.set_kv(
-            session.player_id,
-            "emotion_moons",
-            "ids",
-            ",".join(sorted(ids, key=lambda x: int(x))).encode(),
-        )
+        db.add_collectible(session.player_id, 'emotion_moon', req.emotion_moon_id)
 
         rsp = EmotionMoonInteractRsp()
         rsp.status = StatusCode.StatusCode_OK

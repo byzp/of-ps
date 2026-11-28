@@ -5,7 +5,6 @@ from proto.net_pb2 import ExploreCancelReq, ExploreCancelRsp, StatusCode
 import utils.garden_state as garden_state
 import utils.db as db
 from utils.res_loader import res
-import pickle
 
 """
 # 取消探索派遣 1827 1828
@@ -37,8 +36,8 @@ class Handler(PacketHandler):
                 session.send(MsgId.ExploreCancelRsp, rsp, packet_id)
                 return
             key = str(_act["i_d"])
-            raw = db.get_kv(session.player_id, "activity_explore", key, b"")
-            st = pickle.loads(raw) if raw else {}
+            raw = db.get_activity_explore(session.player_id, int(key))
+            st = raw
             info = rsp.explore
             info.explore_id = req.explore_id
             info.times = int(st.get("times", 0))
@@ -48,12 +47,7 @@ class Handler(PacketHandler):
                 return
             st["start_time"] = 0
             st["is_quick_finish"] = False
-            db.set_kv(
-                session.player_id,
-                "activity_explore",
-                key,
-                pickle.dumps(st),
-            )
+            db.set_activity_explore(session.player_id, int(key), st)
             info.start_time = 0
             session.send(MsgId.ExploreCancelRsp, rsp, packet_id)
             return

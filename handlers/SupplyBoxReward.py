@@ -19,7 +19,7 @@ from utils import supply_box
 """
 # 补给箱领奖 1893 1894
 刷新间隔(已对表验证): GlobalConfig key=SupplyBox_Random_Time values=('10','30'),
-单位分钟, 下次可领时间取 10-30 分钟随机, 持久化于 kv ns=player k=supply_box_next。
+单位分钟, 下次可领时间取 10-30 分钟随机, 持久化于 players.supply_box_next。
 注: 奖励内容无表可查 —— 已查 GlobalConfig 全部 316 个键、Treasure.json、
 TreasureBox.json、QuickObtaining.json、RandomEvent.json 及全资源目录 supply
 关键字均无补给箱奖励配置(应在服务端私有配置, 未随客户端资源下发),
@@ -55,9 +55,7 @@ class Handler(PacketHandler):
                 session=session,
             )
             rsp.next_reward_time = now + supply_box.interval_seconds()
-            db.set_kv(
-                session.player_id, "player", "supply_box_next", rsp.next_reward_time
-            )
+            db.set_supply_box_next(session.player_id, rsp.next_reward_time)
             achieve_track.report(session, "supply_box")
             session.send(MsgId.SupplyBoxRewardRsp, rsp, packet_id)
             if pack.items:

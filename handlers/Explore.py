@@ -1,4 +1,3 @@
-import pickle as _pk
 
 import time as _t
 
@@ -42,8 +41,8 @@ class Handler(PacketHandler):
                 return
 
             key = str(_act["i_d"])
-            raw = db.get_kv(session.player_id, "activity_explore", key, b"")
-            st = _pk.loads(raw) if raw else {}
+            raw = db.get_activity_explore(session.player_id, int(key))
+            st = raw
             times = int(st.get("times", 0))
             if st.get("start_time"):
                 rsp.status = StatusCode.StatusCode_EXPLORE_IN_PROGRESS
@@ -62,12 +61,7 @@ class Handler(PacketHandler):
             st["times"] = times + 1
             # 达到 need_time 后可领奖(collectable 由 ExploreReward 判定)
             st["collectable"] = False
-            db.set_kv(
-                session.player_id,
-                "activity_explore",
-                key,
-                _pk.dumps(st),
-            )
+            db.set_activity_explore(session.player_id, int(key), st)
             rsp.status = StatusCode.StatusCode_OK
             info = rsp.explore
             info.explore_id = _act["i_d"]

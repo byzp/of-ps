@@ -57,7 +57,7 @@ class Config:
 
     # database
     DB_PATH = "./player.db"
-    IN_MEMORY = True  # False=落盘；True=内存库+退出快照
+    IN_MEMORY = True  # False=文件库；True=内存库+save命令/退出快照
 
     # Package scanning
     HANDLERS_PACKAGE = "handlers"
@@ -187,10 +187,8 @@ class Config:
 
     MAX_DYE_SCHEME_NUM = 16
 
-    CAMPFIRE_NAMESPACE = "camp_fires"
     CAMPFIRE_TTL_MS = 3600 * 1000
 
-    MOON_SPOT_NAMESPACE = "moon_spots"
 
     ENERGY_ITEM_ID = 11
     PLAYER_ENERGY_BUY_FALLBACK_TIER = (102, 30, 200)

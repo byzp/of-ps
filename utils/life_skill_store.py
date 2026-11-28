@@ -1,5 +1,5 @@
 # 生活技能等级持久化层
-# 已迁移到 utils/db.py 的 player_kv 表, 服务器重启不丢失
+# 已迁移到 utils/db.py 的 life_skills 表, 服务器重启不丢失
 
 import utils.db as db
 

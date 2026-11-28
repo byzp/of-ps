@@ -63,5 +63,6 @@ class Handler(PacketHandler):
                                 "status"
                             ] = MPBeaconStatus.MPBeaconStatus_PLACED
                         break
+            mp_team.persist(team)
 
         session.send(MsgId.MPPlayRoomEventRsp, rsp, packet_id)  # 2501,2502 房间事件

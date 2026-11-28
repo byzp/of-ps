@@ -85,6 +85,7 @@ class Handler(PacketHandler):
         grant_list = []
         removed = set()
         pending = []
+        materials = db.get_instance_items(session.player_id, (*req.weapon_ids, *req.armor_ids))
         for kind, ids, rsp_ids in (
             ("weapon", req.weapon_ids, rsp.weapon_ids),
             ("armor", req.armor_ids, rsp.armor_ids),
@@ -92,7 +93,7 @@ class Handler(PacketHandler):
             for instance_id in ids:
                 if instance_id in removed:
                     continue
-                blob = db.get_item_detail(session.player_id, None, instance_id)
+                blob = materials.get(instance_id)
                 if not blob:
                     continue
                 item = ItemDetail()
@@ -122,8 +123,7 @@ class Handler(PacketHandler):
                 removed.add(instance_id)
                 pending.append(instance_id)
                 rsp_ids.append(instance_id)
-        for instance_id in pending:
-            db.del_item_detail(session.player_id, instance_id)
+        db.delete_instance_items(session.player_id, pending)
         if grant_list:
             item_mgr.grant_items(
                 session.player_id,

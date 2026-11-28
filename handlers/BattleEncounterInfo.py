@@ -7,7 +7,7 @@ import utils.db as db
 
 """
 # 战斗遭遇信息 1329 1330
-遭遇战状态持久化于 db player_kv ns=encounter k=states,
+遭遇战状态持久化于 encounters 表,
 与 BattleEncounterStateUpdate 共用同一处读写, 服务器重启不丢失。
 """
 

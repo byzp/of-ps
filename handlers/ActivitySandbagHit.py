@@ -1,5 +1,4 @@
 from config import Config
-import pickle
 import random
 import time
 import threading
@@ -26,48 +25,8 @@ output_ceiling 产出上限, reset_type 1=每日重置(缺省不重置), special
 每次打击最多掉 1 个宝箱, 从未达上限的池里随机; 宝箱经 ActivitySandbagReward 领取
 """
 
-# 打沙袋内存态(与 ActivitySandbagReward 共享)
-# 持久化于 kv(player_id=0, ns=sandbag), 懒加载 + 周期快照
-
-sandbag_state = {}
+# 两个沙袋请求共用业务锁；数据库执行和持锁由顶层 db 对象负责。
 lock_sandbag = Lock()
-_sb_loaded = [False]
-
-
-def sb_load():
-    if _sb_loaded[0]:
-        return
-    raw = db.get_kv(0, "sandbag", "snapshot", b"")
-    if raw:
-        data = pickle.loads(raw)
-        for pid, st in data.items():
-            st["server_claimed"] = set(st.get("server_claimed", ()))
-            sandbag_state[pid] = st
-    _sb_loaded[0] = True
-
-    def _loop():
-        while True:
-            time.sleep(5)
-            db.set_kv(
-                0,
-                "sandbag",
-                "snapshot",
-                pickle.dumps(
-                    {
-                        pid: {
-                            **st,
-                            "server_claimed": list(st["server_claimed"]),
-                        }
-                        for pid, st in sandbag_state.items()
-                    }
-                ),
-            )
-
-    threading.Thread(target=_loop, daemon=True, name="sandbag-autosave").start()
-
-
-def sb_save():
-    pass  # 由周期线程统一保存
 
 
 def interaction_cfg(activity_id):
@@ -83,9 +42,8 @@ def interaction_cfg(activity_id):
 
 def player_state(player_id):
     """取(必要时创建)玩家沙袋内存态并处理每日重置; 须在 lock_sandbag 内调用"""
-    sb_load()
     day = str(refresh.day_index())
-    st = sandbag_state.get(player_id)
+    st = db.get_sandbag_state(player_id, include_history=False)
     if st is None:
         st = {
             "day": day,
@@ -95,7 +53,6 @@ def player_state(player_id):
             "next_seq": 1,
             "server_claimed": set(),
         }
-        sandbag_state[player_id] = st
     elif st["day"] != day:
         st["day"] = day
         st["daily_drops"] = {}  # reset_type=1 的池每日重置
@@ -153,6 +110,7 @@ class Handler(PacketHandler):
                     st["next_seq"] += 1
                     st["boxes"].append(box)
                     new_boxes.append(box)
+                db.set_sandbag_state(session.player_id, st, boxes=new_boxes, claims=())
 
         session.send(MsgId.ActivitySandbagHitRsp, rsp, packet_id)  # 4503,4504
 

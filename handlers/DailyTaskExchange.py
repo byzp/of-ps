@@ -37,10 +37,9 @@ class Handler(PacketHandler):
             session.send(MsgId.DailyTaskExchangeRsp, rsp, packet_id)
             return
 
-        # 当日已兑换次数持久化(kv ns=daily, 按天 key 自然过期)
+        # 当日已兑换次数持久化(daily_exchange_counts 按游戏日区分)
         day = str(refresh.day_index())
-        count_key = f"exchange:{day}"
-        used = int(db.get_kv(session.player_id, "daily", count_key, 0) or 0)
+        used = int(db.get_daily_exchange_count(session.player_id, int(day)) or 0)
         if used >= len(steps):
             rsp.status = StatusCode.StatusCode_DAILY_WISH_TIMES_NOT_ENOUGH
             rsp.today_converted = used
@@ -83,7 +82,7 @@ class Handler(PacketHandler):
             session.send(MsgId.DailyTaskExchangeRsp, rsp, packet_id)
             return
 
-        converted = db.incr_kv(session.player_id, "daily", count_key, gained)
+        converted = db.add_daily_exchange_count(session.player_id, int(day), gained)
 
         # 发放祈愿石(每次兑换 1 个)
         item_mgr.grant_items(

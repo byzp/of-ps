@@ -46,6 +46,7 @@ class Handler(PacketHandler):
                 cs.team_id = team["team_id"]
                 cs.can_start = new_can_start
                 mp_team.broadcast(team, MsgId.MPBeaconCanStartNotice, cs)  # 2430
+            mp_team.persist(team)
 
         session.send(
             MsgId.MPBeaconPlayerReadyRsp, rsp, packet_id

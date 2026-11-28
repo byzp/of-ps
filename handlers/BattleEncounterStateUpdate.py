@@ -16,7 +16,7 @@ from utils.res_loader import res
 
 """
 # 战斗遭遇状态更新 1327 1328
-状态持久化于 db player_kv ns=encounter k=states,
+状态持久化于 encounters 表,
 与 BattleEncounterInfo 共用同一处读写。
 """
 

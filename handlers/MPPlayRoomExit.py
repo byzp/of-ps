@@ -47,5 +47,6 @@ class Handler(PacketHandler):
                     team["room"] = None
                     if team["beacon"] is not None:
                         team["beacon"]["status"] = MPBeaconStatus.MPBeaconStatus_PLACED
+            mp_team.persist(team)
 
         session.send(MsgId.MPPlayRoomExitRsp, rsp, packet_id)  # 2517,2518 退出房间

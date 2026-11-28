@@ -29,10 +29,9 @@ class Handler(PacketHandler):
         rsp = PlayerEnergyBuyRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        # 当日购买次数持久化(kv ns=buy, 按天 key 自然过期)
+        # 当日购买次数持久化(purchase_counts 按游戏日区分)
         day = str(refresh.day_index())
-        buy_key = f"energy:{day}"
-        times = int(db.get_kv(session.player_id, "buy", buy_key, 0) or 0)
+        times = int(db.get_purchase_count(session.player_id, 'energy', int(day)) or 0)
 
         # 精力上限按玩家等级查 Level.player_level.player_energy(50级=800)
         energy_max = Config.ENERGY_MAX_FALLBACK
@@ -96,7 +95,7 @@ class Handler(PacketHandler):
         rsp.items.add().CopyFrom(item)
         rsp1.items.add().CopyFrom(item)
 
-        rsp.energy_buy_num = db.incr_kv(session.player_id, "buy", buy_key, 1)
+        rsp.energy_buy_num = db.add_purchase_count(session.player_id, 'energy', int(day), 1)
 
         achieve_track.report(session, "energy_restore")
 

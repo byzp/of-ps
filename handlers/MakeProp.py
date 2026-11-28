@@ -142,7 +142,7 @@ class Handler(PacketHandler):
             result.result_items.add().CopyFrom(get_detail)
             # 生活图鉴计数
             if result.is_success:
-                db.incr_kv(session.player_id, "life_book", "3:" + str(get_item_id), 1)
+                db.add_life_craft_count(session.player_id, 3, get_item_id, 1)
                 # 成就: 成功制作 + 制作[成品](事件层归族)
                 achieve_track.report(session, "craft_handmade", match=get_item_id)
         session.send(MsgId.PackNotice, pack, 0)  # 1400

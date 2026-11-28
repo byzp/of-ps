@@ -144,7 +144,7 @@ class Handler(PacketHandler):
             get_detail.main_item.base_item.num = 1
             result.result_items.add().CopyFrom(get_detail)
             # 生活图鉴计数
-            db.incr_kv(session.player_id, "life_book", "5:" + str(get_item_id), 1)
+            db.add_life_craft_count(session.player_id, 5, get_item_id, 1)
             # 成就: 成功织造/纺织加工/制作[成品](事件层归族)
             achieve_track.report(session, "craft_sewing", match=get_item_id)
 

@@ -19,24 +19,32 @@ from utils import pb_create
 def send_mail(session, rewards, model_id, overdue_day=0):
     if not rewards:
         return
-    with db.lock_db:
-        row = db.db.execute(
-            "SELECT MAX(mail_id) FROM mail WHERE player_id=?", (session.player_id,)
-        ).fetchone()
-        mail_id = (row[0] or 0) + 1
-        mail = MailBriefData(
-            mail_id=mail_id,
-            model_id=model_id,
-            send_time=int(time.time()),
-            overdue_day=overdue_day,
-            content_type=MailContentType.MailContentType_TEXT_ID,
-        )
-        for item in rewards:
-            mail.reward.add().CopyFrom(item)
-        db.set_mail(session.player_id, mail_id, mail.SerializeToString())
+    mail = _create_mail(session.player_id, rewards, model_id, overdue_day)
     notice = ReceiveMailNotice(status=StatusCode.StatusCode_OK)
     notice.mail.CopyFrom(mail)
     session.send(MsgId.ReceiveMailNotice, notice, 0)
+
+
+def _create_mail(player_id, rewards, model_id, overdue_day):
+    return db.db.run(_write_mail, player_id, rewards, model_id, overdue_day)
+
+
+def _write_mail(player_id, rewards, model_id, overdue_day):
+    row = db.db.execute(
+        "SELECT MAX(mail_id) FROM mail WHERE player_id=?", (player_id,)
+    ).fetchone()
+    mail_id = (row[0] or 0) + 1
+    mail = MailBriefData(
+        mail_id=mail_id,
+        model_id=model_id,
+        send_time=int(time.time()),
+        overdue_day=overdue_day,
+        content_type=MailContentType.MailContentType_TEXT_ID,
+    )
+    for item in rewards:
+        mail.reward.add().CopyFrom(item)
+    db.set_mail(player_id, mail_id, mail.SerializeToString())
+    return mail
 
 
 def recover_drops(session):

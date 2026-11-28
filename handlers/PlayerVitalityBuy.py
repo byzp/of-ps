@@ -29,10 +29,9 @@ class Handler(PacketHandler):
         rsp = PlayerVitalityBuyRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        # 当日购买次数持久化(kv ns=buy, 按天 key 自然过期)
+        # 当日购买次数持久化(purchase_counts 按游戏日区分)
         day = str(refresh.day_index())
-        buy_key = f"vitality:{day}"
-        times = int(db.get_kv(session.player_id, "buy", buy_key, 0) or 0)
+        times = int(db.get_purchase_count(session.player_id, 'vitality', int(day)) or 0)
 
         # 体力上限按玩家等级查 Level.player_level.player_vitality(50级=150)
         vitality_max = Config.VITALITY_MAX_FALLBACK
@@ -111,7 +110,7 @@ class Handler(PacketHandler):
         rsp.items.add().CopyFrom(item)
         rsp1.items.add().CopyFrom(item)
 
-        rsp.vitality_buy_num = db.incr_kv(session.player_id, "buy", buy_key, 1)
+        rsp.vitality_buy_num = db.add_purchase_count(session.player_id, 'vitality', int(day), 1)
 
         achieve_track.report(session, "vitality_restore")
 

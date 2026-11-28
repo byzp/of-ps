@@ -46,13 +46,13 @@ class Handler(PacketHandler):
             session.send(MsgId.InviteCodeUseRsp, rsp, packet_id)  # 2254,2255
             return
 
-        # 邀请码登记于 kv(全局 ns=invite): 同一码全局仅一人可用, 每人仅填一次
-        owner = db.get_kv(0, "invite", f"owner:{req.code}")
+        # 邀请码登记于 invite_bindings 表: 同一码全局仅一人可用, 每人仅填一次
+        owner = db.get_invite_owner(req.code)
         if owner and int(owner) != session.player_id:
             rsp.status = StatusCode.StatusCode_INVITE_CODE_ALREADY_FILLED
             session.send(MsgId.InviteCodeUseRsp, rsp, packet_id)  # 2254,2255
             return
-        if db.get_kv(session.player_id, "invite", "used"):
+        if db.has_used_invite(session.player_id):
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
             session.send(MsgId.InviteCodeUseRsp, rsp, packet_id)  # 2254,2255
             return
@@ -61,8 +61,7 @@ class Handler(PacketHandler):
 
         pack = PackNotice()
         pack.status = StatusCode.StatusCode_OK
-        db.set_kv(0, "invite", f"owner:{req.code}", str(session.player_id))
-        db.set_kv(session.player_id, "invite", "used", b"1")
+        db.bind_invite(session.player_id, req.code)
         db.grant_rewards(session.player_id, _invite_code_rewards(), rsp.rewards, pack)
 
         session.send(MsgId.InviteCodeUseRsp, rsp, packet_id)  # 2254,2255

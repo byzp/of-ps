@@ -9,7 +9,8 @@ from proto.net_pb2 import (
     PackNotice,
 )
 import utils.db as db
-from handlers.ActivitySandbagHit import interaction_cfg, player_state, lock_sandbag
+from handlers.ActivitySandbagHit import lock_sandbag
+from utils import refresh
 from utils.reward_resolver import resolve_reward
 from utils.res_loader import res
 
@@ -56,28 +57,21 @@ class Handler(PacketHandler):
                 it.get("index", 0): it for it in _full_server_items(req.activity_id)
             }
             with lock_sandbag:
-                st = player_state(session.player_id)
-                for seq in req.seq_list:
-                    it = items.get(seq)
-                    if it is None or seq in st["server_claimed"]:
+                claimed = db.claim_sandbag_server_rewards(
+                    session.player_id, (seq for seq in req.seq_list if seq in items), str(refresh.day_index())
+                )
+                for seq in dict.fromkeys(req.seq_list):
+                    if seq not in claimed:
                         continue
-                    st["server_claimed"].add(seq)
+                    it = items[seq]
                     claimed_any = True
                     for r in it.get("full_server_activity_reward_item", ()):
                         if r.get("item_i_d") and r.get("item_num", 0) > 0:
                             rewards.append((r["item_i_d"], r["item_num"]))
         else:
             # 宝箱奖励(RewardType_Box)
-            pool_ids = []
             with lock_sandbag:
-                st = player_state(session.player_id)
-                for seq in req.seq_list:
-                    for box in st["boxes"]:
-                        if box["seq"] == seq and not box["used"]:
-                            box["used"] = True
-                            pool_ids.append(box["pool_id"])
-                            break
-                    # 宝箱状态已随 sandbag 快照持久化, 重启后未匹配的 seq 直接忽略
+                pool_ids = db.claim_sandbag_chests(session.player_id, req.seq_list)
             for pool_id in pool_ids:
                 claimed_any = True
                 rewards.extend(resolve_reward(pool_id, player_level))

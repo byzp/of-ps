@@ -13,7 +13,7 @@ from proto.net_pb2 import (
 )
 
 import server.mp_team as mp_team
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene
 
 
 @packet_handler(MsgId.MPBeaconActionReq)
@@ -102,12 +102,11 @@ class Handler(PacketHandler):
                 scene_notice = SceneMPBeaconNotice()
                 scene_notice.status = StatusCode.StatusCode_OK
                 scene_notice.beacons[team["team_id"]].CopyFrom(rsp.beacon)
+            mp_team.persist(team)
 
         session.send(MsgId.MPBeaconActionRsp, rsp, packet_id)  # 2414,2415 信标操作
 
         if scene_notice is not None:
             # 不能用 up_action: 该队列的消费端(notice_sync)硬编码按 SendActionNotice
             # 发送并访问 from_player_id, 塞其他消息会让同步线程崩溃退出进程。
-            for s in get_session():
-                if s.scene_id == target_scene[0] and s.channel_id == target_scene[1]:
-                    s.send(MsgId.SceneMPBeaconNotice, scene_notice, 0)  # 2424
+            broadcast_scene(*target_scene, MsgId.SceneMPBeaconNotice, scene_notice)

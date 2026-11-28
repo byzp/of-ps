@@ -28,7 +28,7 @@ key 格式为 '{archaeology_type}:{entry_id}', db.try_claim 原子去重
 def _has_dig_record(player_id):
     """是否存在 TreasureDig 写入的实际产出物记录。"""
     return any(
-        (value or 0) > 0 for value in db.get_kv_ns(player_id, "archaeology").values()
+        (value or 0) > 0 for value in db.get_archaeology_counts(player_id).values()
     )
 
 

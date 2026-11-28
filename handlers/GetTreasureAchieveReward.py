@@ -70,7 +70,7 @@ class Handler(PacketHandler):
         pack.status = StatusCode.StatusCode_OK
         # 校验完成进度: 对应奖励池需有挖掘记录(kv ns=archaeology, 由 TreasureDig 写入)
         dig_count = int(
-            db.get_kv(session.player_id, "archaeology", str(reward_id), 0) or 0
+            db.get_archaeology_count(session.player_id, int(str(reward_id))) or 0
         )
         if dig_count <= 0:
             rsp.status = StatusCode.StatusCode_FAIL

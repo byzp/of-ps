@@ -1,4 +1,3 @@
-import pickle
 import random
 import time
 
@@ -20,7 +19,6 @@ from utils import achieve_track, global_buff
 from utils import item_mgr
 from utils.res_loader import res
 from server import scene_data
-from network.remote_link import rsend
 
 
 @packet_handler(MsgId.ItemUseReq)
@@ -85,10 +83,7 @@ class Handler(PacketHandler):
                 _buff_id = int(_affect["buff_i_d"])
                 _dur = int(_affect.get("food_effect_type_param", 0) or 0)
                 _end = int(time.time()) + _dur
-                _raw = db.get_kv(session.player_id, "buffs", "life", b"")
-                _store = pickle.loads(_raw) if _raw else {}
-                _store[_buff_id] = max(_end, int(_store.get(_buff_id, 0)))
-                db.set_kv(session.player_id, "buffs", "life", pickle.dumps(_store))
+                db.extend_buff(session.player_id, "life", _buff_id, _end)
 
                 _n = _PBN()
                 _n.status = StatusCode.StatusCode_OK
@@ -125,12 +120,6 @@ class Handler(PacketHandler):
             server_data.action_type = SceneActionType.SceneActionType_ADD_GOLBAL_BUFF
             server_data.player.CopyFrom(session.scene_player)
             scene_data.up_scene_action(session.scene_id, session.channel_id, scene_notice)
-            if session.player_id < 1010000:
-                rsend(
-                    MsgId.ServerSceneSyncDataNotice,
-                    scene_notice,
-                    [session.scene_id, session.channel_id],
-                )
 
         if _tag == 32:
             _relate = next(
@@ -182,21 +171,7 @@ class Handler(PacketHandler):
         if catcher:
 
             expire_ms = int((time.time() + 24 * 3600) * 1000)
-            raw = db.get_kv(session.player_id, "actions", "ids", b"")
-            actions = {}
-            for pair in raw.decode().split(","):
-                if ":" in pair:
-                    aid, exp = pair.split(":")
-                    actions[int(aid)] = int(exp)
-            actions[catcher["action_i_d"]] = max(
-                actions.get(catcher["action_i_d"], 0), expire_ms
-            )
-            db.set_kv(
-                session.player_id,
-                "actions",
-                "ids",
-                ",".join(f"{k}:{v}" for k, v in actions.items()).encode(),
-            )
+            db.learn_action(session.player_id, catcher["action_i_d"], expire_ms)
             achieve_track.report(session, "use_interact_item")
 
         for data in res.get("Reward", {}).get("reward_pool", {}).get("datas", []):

@@ -11,7 +11,6 @@ from proto.net_pb2 import (
     PackNotice,
 )
 import utils.db as db
-import pickle
 from utils.res_loader import res
 
 """
@@ -74,9 +73,8 @@ class Handler(PacketHandler):
 
         rsp.status = StatusCode.StatusCode_OK
         rsp.num = use_num
-        # 抽奖码持久化于 kv(ns=koi_codes), "单人上限"按历史累计校验
-        raw = db.get_kv(session.player_id, "koi_codes", str(req.activity_id), b"")
-        codes = pickle.loads(raw) if raw else []
+        # 抽奖码持久化于 activity_koi_codes 表, "单人上限"按历史累计校验
+        codes = db.get_koi_codes(session.player_id, req.activity_id)
         if len(codes) + use_num * codes_per_item > code_limit:
             rsp.status = StatusCode.StatusCode_FAIL
             session.send(MsgId.ActivityKoiUseItemRsp, rsp, packet_id)  # 4519,4520
@@ -85,12 +83,7 @@ class Handler(PacketHandler):
             code = "%08d" % random.randint(0, 99999999)
             codes.append(code)
             rsp.codes.append(code)
-        db.set_kv(
-            session.player_id,
-            "koi_codes",
-            str(req.activity_id),
-            pickle.dumps(codes),
-        )
+        db.set_koi_codes(session.player_id, req.activity_id, codes)
 
         session.send(MsgId.ActivityKoiUseItemRsp, rsp, packet_id)  # 4519,4520
         if pack is not None:

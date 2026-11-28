@@ -1,4 +1,3 @@
-import pickle as _pickle
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -29,9 +28,9 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         a, b = sorted((session.player_id, req.target_player_id))
-        raw = db.get_kv(0, "chat_private", f"{a}:{b}", b"")
-        if raw:
-            for m in reversed(_pickle.loads(raw)):
+        history = db.get_private_chat(a, b)
+        if history:
+            for m in history:
                 if not isinstance(m, dict):
                     continue
                 entry = rsp.msg_record.add()

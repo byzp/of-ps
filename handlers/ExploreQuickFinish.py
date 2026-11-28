@@ -1,4 +1,3 @@
-import pickle as _pk
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -45,8 +44,8 @@ class Handler(PacketHandler):
                 return
 
             key = str(_act["i_d"])
-            raw = db.get_kv(session.player_id, "activity_explore", key, b"")
-            st = _pk.loads(raw) if raw else {}
+            raw = db.get_activity_explore(session.player_id, int(key))
+            st = raw
             if not st.get("start_time"):
                 rsp.status = StatusCode.StatusCode_EXPLORE_NOT_EXISTS
                 session.send(MsgId.ExploreQuickFinishRsp, rsp, packet_id)
@@ -75,7 +74,7 @@ class Handler(PacketHandler):
                     session.send(MsgId.ExploreQuickFinishRsp, rsp, packet_id)
                     return
                 st["is_quick_finish"] = True
-                db.set_kv(session.player_id, "activity_explore", key, _pk.dumps(st))
+                db.set_activity_explore(session.player_id, int(key), st)
                 info.is_quick_finish = True
             rsp.status = StatusCode.StatusCode_OK
             session.send(MsgId.ExploreQuickFinishRsp, rsp, packet_id)

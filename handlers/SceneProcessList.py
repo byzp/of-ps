@@ -15,7 +15,7 @@ class Handler(PacketHandler):
         # 此接口返回完成的探索点数，成就类型113才使用万分比。
         for scene in res["Scene"]["scene_progress"]["datas"]:
             scene_id = scene["i_d"]
-            count = int(db.get_kv(session.player_id, "ach", f"exp:{scene_id}", 0) or 0)
+            count = int(db.get_scene_exploration(session.player_id, scene_id) or 0)
             if not count:
                 continue
             entry = rsp.scene_process_list.add()

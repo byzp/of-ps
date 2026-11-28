@@ -1,6 +1,6 @@
 """玩家持有的限时全局 Buff。"""
 
-import pickle
+import utils.db as db
 import time
 
 ITEM_BUFFS = {
@@ -18,29 +18,15 @@ ITEM_BUFFS = {
 
 
 def active(player_id, now=None):
-    import utils.db as db
-
-    raw = db.get_kv(player_id, "buffs", "global", b"")
-    store = pickle.loads(raw) if raw else {}
-    if not isinstance(store, dict):
-        return {}
     now = int(time.time()) if now is None else int(now)
-    live = {int(buff_id): int(end) for buff_id, end in store.items() if int(end) > now}
-    if live != store:
-        db.set_kv(player_id, "buffs", "global", pickle.dumps(live))
-    return live
+    return db.get_buffs(player_id, "global", now)
 
 
 def apply_item(player_id, item_id, count=1, now=None):
-    import utils.db as db
-
     buff = ITEM_BUFFS.get(item_id)
     if buff is None or count <= 0:
         return None
     buff_id, duration = buff
     now = int(time.time()) if now is None else int(now)
-    store = active(player_id, now)
-    end_time = max(now, store.get(buff_id, 0)) + duration * count
-    store[buff_id] = end_time
-    db.set_kv(player_id, "buffs", "global", pickle.dumps(store))
+    end_time = db.extend_global_buff(player_id, buff_id, duration * count, now)
     return buff_id, end_time
