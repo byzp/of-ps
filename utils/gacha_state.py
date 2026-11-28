@@ -154,6 +154,7 @@ def banner(player_id, gacha_id):
         if isinstance(row, dict) and isinstance(row.get("free_gacha_pool_i_d"), (int, str))
     }
     pools = {}
+    optional_items = set()
     for row in table_rows("Gacha", "reward_pool"):
         if not isinstance(row, dict) or not isinstance(row.get("i_d"), (int, str)):
             continue
@@ -175,6 +176,8 @@ def banner(player_id, gacha_id):
                 if item_id not in random_equipment_ids():
                     continue
             items.append(item_id)
+            if reward.get("is_optional"):
+                optional_items.add(item_id)
         if items:
             pools[reward_pool_id] = items
     fashion = draw_info.get("new_u_i_gacha_type") == 5
@@ -187,7 +190,7 @@ def banner(player_id, gacha_id):
     if fashion:
         if any(pool_id not in pools for pool_id in (40000, 40001, 40002, 40003, 40004)):
             return None
-        if optional not in pools[40004]:
+        if optional not in optional_items:
             optional = 0
     else:
         # 按真实物品类型/品质分支；所有金映像都不能混入普通映像分支。
@@ -219,11 +222,14 @@ def banner(player_id, gacha_id):
         "fashion": fashion,
         "up_pool": draw_info.get("new_u_i_gacha_type") in (3, 4),
         "optional": optional,
+        "optional_items": optional_items,
     }
 
 
 def remaining(player_id, gacha_id, info):
     """列表、抽取和自选响应读取同一分组的持久化保底。"""
+    if info.get("new_u_i_gacha_type") == 5:
+        return 0
     key = counter_id(gacha_id, info)
     return max(
         0,
@@ -236,6 +242,19 @@ def fill_info(player_id, gacha_id, info, target):
     target.gacha_times = db.get_total_gacha_num(player_id, gacha_id)
     target.guarantee = remaining(player_id, gacha_id, info)
     target.optional_up_item, target.choose_pool_id = selection(player_id, gacha_id)
+    if info.get("new_u_i_gacha_type") == 5 and target.optional_up_item:
+        misses = db.get_gacha_guarantee(player_id, counter_id(gacha_id, info))
+        target.optional_value = round(fashion_wish_rate(misses) * 100)
+
+
+def fashion_wish_rate(misses):
+    """下一抽的心愿概率；前10抽5%，第11抽起10%，命中后重新累计。"""
+    return min(1.0, round(
+        Config.GACHA_FASHION_WISH_RATE
+        + (misses // Config.GACHA_FASHION_WISH_STEP_DRAWS)
+        * Config.GACHA_FASHION_WISH_RATE_STEP,
+        8,
+    ))
 
 
 def _featured_up_guaranteed(player_id, counter_key):
@@ -251,18 +270,18 @@ def draw_item(player_id, gacha_id, current, fixed_item=0):
     pools = current["pools"]
     if current["fashion"]:
         optional = current["optional"]
-        if optional and five >= Config.GACHA_FIVE_STAR_PITY:
+        if optional and random.random() < fashion_wish_rate(five - 1):
             item_id = optional
         elif four >= Config.GACHA_FOUR_STAR_PITY:
-            item_id = _fashion_wish_item(pools[40004], optional)
+            item_id = _fashion_other_item(pools[40004], optional)
         else:
             # 桌面版本的扭蛋分池权重：服装、家具、金武器、紫武器、染剂。
             pool_id = random.choices(
                 (40004, 40001, 40003, 40002, 40000), weights=(2, 50, 4, 35, 9)
             )[0]
             item_id = (
-                _fashion_wish_item(pools[pool_id], optional)
-                if pool_id == 40004
+                _fashion_other_item(pools[pool_id], optional)
+                if optional in pools[pool_id]
                 else random.choice(pools[pool_id])
             )
         if item_id in pools[40004]:
@@ -319,10 +338,7 @@ def draw_item(player_id, gacha_id, current, fixed_item=0):
     return item_id
 
 
-def _fashion_wish_item(pool, optional):
-    if not optional:
-        return random.choice(pool)
+def _fashion_other_item(pool, optional):
+    """心愿判定未命中后，从剩余候选中抽取，避免重复计入心愿概率。"""
     other_items = [item_id for item_id in pool if item_id != optional]
-    if not other_items or random.random() < Config.GACHA_FASHION_WISH_RATE:
-        return optional
-    return random.choice(other_items)
+    return random.choice(other_items or pool)

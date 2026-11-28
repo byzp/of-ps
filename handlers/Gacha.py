@@ -127,10 +127,8 @@ class Handler(PacketHandler):
                 pack.items.add().CopyFrom(item)
             db.add_gacha_record(session.player_id, req.gacha_id, reward)
 
-        rsp.info.guarantee = gacha_state.remaining(session.player_id, req.gacha_id, info)
-        rsp.info.optional_up_item, rsp.info.choose_pool_id = gacha_state.selection(
-            session.player_id, req.gacha_id
-        )
+        gacha_state.fill_info(session.player_id, req.gacha_id, info, rsp.info)
+        rsp.info.gacha_times = draw_count
         session.send(MsgId.GachaRsp, rsp, packet_id)
         session.send(MsgId.PackNotice, pack, 0)
         achieve_track.report(session, "gacha", amount=draw_count)
