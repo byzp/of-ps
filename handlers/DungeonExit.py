@@ -2,6 +2,7 @@ from proto.net_pb2 import ChangeSceneChannelRsp
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
+from network.remote_link import sync_player
 
 from proto.net_pb2 import (
     DungeonExitReq,
@@ -46,14 +47,15 @@ class Handler(PacketHandler):
             dg.ParseFromString(dg_b)
             dg.exit_times += 1
             db.set_dungeon(session.player_id, dg.dungeon_id, dg.SerializeToString())
-        session.dungeon = [0, 0, 0, -1]
-        session.send(MsgId.DungeonExitRsp, rsp, packet_id)
-
-        cs = ChangeSceneChannelRsp()
-        cs.status = StatusCode.StatusCode_OK
+        cs = ChangeSceneChannelRsp(status=StatusCode.StatusCode_OK)
         cs.scene_id = session.scene_id
         cs.channel_id = session.channel_id
-        session.send(MsgId.ChangeSceneChannelRsp, cs, 0)
+        cs.channel_label = session.channel_id
+        with scene_data.scene_lock(session):
+            session.dungeon = [0, 0, 0, -1]
+            session.send(MsgId.DungeonExitRsp, rsp, packet_id)
+            session.send(MsgId.ChangeSceneChannelRsp, cs, 0)
+        sync_player(session)
 
         # 更新场景
         rsp = SceneDataNotice()

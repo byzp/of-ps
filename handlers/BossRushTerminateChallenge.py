@@ -8,12 +8,16 @@ from proto.net_pb2 import (
     StatusCode,
 )
 
-from utils import db
+from utils import db, dungeon_state
 
 
 @packet_handler(MsgId.BossRushTerminateChallengeReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with dungeon_state.player_lock(session.player_id):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = BossRushTerminateChallengeReq()
         req.ParseFromString(data)
 
@@ -45,3 +49,4 @@ class Handler(PacketHandler):
             )
 
         session.send(MsgId.BossRushTerminateChallengeRsp, rsp, packet_id)
+        db.clear_boss_rush_challenge(session.player_id, req.season_id)

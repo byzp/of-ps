@@ -5,6 +5,7 @@ import threading
 from proto.net_pb2 import DungeonData
 from utils import achieve_track, db
 from utils.res_loader import res
+from utils.algo import char_pack, char_unpack
 
 _locks = {}
 
@@ -20,6 +21,51 @@ def load(player_id, dungeon_id):
     if blob:
         data.ParseFromString(blob)
     return data
+
+
+def abyss_stage(dungeon_id):
+    """返回深渊关卡配置；普通副本返回 None。"""
+    for stage in res.get("Abyss", {}).get("abyss_stage", {}).get("datas", ()):
+        if not isinstance(stage, dict):
+            continue
+        groups = stage.get("abyss_stage_group_info")
+        if not isinstance(groups, (list, tuple)):
+            continue
+        for group in groups:
+            if isinstance(group, dict) and group.get("dungeon_i_d") == dungeon_id:
+                return group
+    return None
+
+
+def abyss_teams(data):
+    """读取压缩的上下半队伍，兼容旧进入逻辑保存的普通角色 ID。"""
+    character_ids = {
+        row["i_d"] for row in res["Character"]["character"]["datas"]
+        if isinstance(row, dict) and row.get("i_d")
+    }
+    pairs = [
+        (value, 0) if value in character_ids else char_unpack(value)
+        for value in (data.char1, data.char2, data.char3)
+    ]
+    return [[pair[index] for pair in pairs] for index in (0, 1)]
+
+
+def set_enter_team(data, character_ids):
+    """保存进入队伍；深渊保留下半队伍，返回本次上半实际使用的角色。"""
+    if abyss_stage(data.dungeon_id) is not None:
+        upper, lower = abyss_teams(data)
+        if any(character_ids):
+            upper = character_ids
+        for index in range(3):
+            setattr(data, f"char{index + 1}", char_pack(upper[index], lower[index]))
+        return upper
+    data.char1, data.char2, data.char3 = character_ids
+    return character_ids
+
+
+def starting_phase(dungeon_id):
+    stage = abyss_stage(dungeon_id)
+    return 0 if stage and stage.get("is_double_team") else -1
 
 
 def task_ids(dungeon_id):

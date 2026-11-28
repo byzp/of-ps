@@ -9,7 +9,7 @@ import random
 from config import Config
 from proto.net_pb2 import TreasureBoxLocType_DUNGEON, DungeonData
 import utils.db as db
-from utils import item_mgr
+from utils import item_mgr, boss_rush_state
 from utils.pb_create import make_item
 from utils.res_loader import res
 from utils.reward_resolver import resolve_reward, resolve_world_reward
@@ -39,12 +39,16 @@ def prerequisite_finished(player_id, cfg):
     if not previous_id:
         return True
     blob = db.get_dungeon(player_id, previous_id)
-    return bool(blob and DungeonData.FromString(blob).finish_times > 0)
+    if blob and DungeonData.FromString(blob).finish_times > 0:
+        return True
+    if cfg.get("new_mission_type") == 13:
+        return boss_rush_state.has_passed_dungeon(player_id, previous_id)
+    return False
 
 
 def reward_multiplier(player_id, dungeon_id):
     """玩家为指定副本选择的领取倍率，未设置时为单份。"""
-    return int(db.get_kv(player_id, "preferences", f"dungeon_multi:{dungeon_id}", 1))
+    return int(db.get_dungeon_multiple(player_id, dungeon_id))
 
 
 def sync_multiplier(player_id, req, rsp):
@@ -58,7 +62,7 @@ def sync_multiplier(player_id, req, rsp):
         multiple = req.params[1].int_value
         if multiple not in Config.DUNGEON_REWARD_MULTIPLIERS:
             return False
-        db.set_kv(player_id, "preferences", f"dungeon_multi:{dungeon_id}", multiple)
+        db.set_dungeon_multiple(player_id, dungeon_id, multiple)
     else:
         rsp.params.add().int_value = reward_multiplier(player_id, dungeon_id)
     return True

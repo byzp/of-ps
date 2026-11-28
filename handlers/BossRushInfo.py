@@ -9,7 +9,7 @@ from proto.net_pb2 import (
 )
 
 from utils.res_loader import res
-from utils import db
+from utils import boss_rush_state, db, dungeon_state
 import time
 from datetime import datetime
 
@@ -17,6 +17,10 @@ from datetime import datetime
 @packet_handler(MsgId.BossRushInfoReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with dungeon_state.player_lock(session.player_id):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = BossRushInfoReq()
         req.ParseFromString(data)
 
@@ -51,6 +55,11 @@ class Handler(PacketHandler):
             return
 
         player_id = session.player_id
+        config = boss_rush_state.configuration(season_id)
+        if config is None:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.BossRushInfoRsp, rsp, packet_id)
+            return
 
         start_dt = datetime.strptime(season_data["start_time"], "%Y-%m-%d %H:%M:%S")
         end_dt = datetime.strptime(season_data["end_time"], "%Y-%m-%d %H:%M:%S")
@@ -61,8 +70,7 @@ class Handler(PacketHandler):
         # 尝试从数据库加载已有的BossRushInfo
         stored_info_blob = db.get_boss_rush_info(player_id, season_id)
         if stored_info_blob:
-            info = BossRushInfo()
-            info.ParseFromString(stored_info_blob)
+            info = boss_rush_state.load_info(player_id, season_id, config[1])
 
             # 检查挑战时间是否已结束
             if info.challenge_end_time > 0:
@@ -102,7 +110,7 @@ class Handler(PacketHandler):
             # 解析阶段信息（空占位）
             stage_group_data = None
             for stage in res["BossRush"]["boss_rush_stage"]["datas"]:
-                if stage["i_d"] == season_id:
+                if stage["i_d"] == season_data.get("season_stage"):
                     stage_group_data = stage
                     break
 

@@ -33,7 +33,6 @@ class Handler(PacketHandler):
             session.send(MsgId.DungeonRepeatEnterRsp, rsp, packet_id)
             return
         char_ids = [req.char1, req.char2, req.char3]
-        make_SceneTeam(session.player_id, char_ids, rsp.team, dungeon_id=dungeon_id)
 
         dg = rsp.dungeon_data
         if dungeon_id:
@@ -42,9 +41,8 @@ class Handler(PacketHandler):
                 dg.ParseFromString(blob)
         dg.dungeon_id = dungeon_id
         dg.enter_times += 1
-        dg.char1 = req.char1
-        dg.char2 = req.char2
-        dg.char3 = req.char3
+        char_ids = dungeon_state.set_enter_team(dg, char_ids)
+        make_SceneTeam(session.player_id, char_ids, rsp.team, dungeon_id=dungeon_id)
         dg.last_enter_time = int(time.time())
         if dungeon_id:
             db.set_dungeon(session.player_id, dungeon_id, dg.SerializeToString())
@@ -52,6 +50,8 @@ class Handler(PacketHandler):
         # 重置本次副本计时(参考 DungeonOperate 的计时逻辑)
         session.dungeon[1] = time.time()
         session.dungeon[2] = 0
+        session.dungeon[3] = dungeon_state.starting_phase(dungeon_id)
+        session.abyss_bonus_type = None
 
         if cfg and cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
             treasure_box.reset_dungeon_boxes(session.player_id, dungeon_id)

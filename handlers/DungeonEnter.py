@@ -4,6 +4,7 @@ from config import Config
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
+from network.remote_link import sync_player
 
 from proto.net_pb2 import (
     DungeonEnterReq,
@@ -20,7 +21,6 @@ from utils import achieve_track as _at
 from utils import treasure_box, dungeon_state
 from utils.dungeon_reward import dungeon_config, prerequisite_finished
 from utils.pb_create import make_SceneTeam, make_scene_treasure_boxes
-from utils.res_loader import res
 
 
 @packet_handler(MsgId.DungeonEnterReq)
@@ -48,7 +48,6 @@ class Handler(PacketHandler):
         char_ids.append(req.char1)
         char_ids.append(req.char2)
         char_ids.append(req.char3)
-        make_SceneTeam(session.player_id, char_ids, rsp.team, dungeon_id=req.dungeon_id)
         # 读取玩家真实副本数据, 进入次数累加后回写
         # dungeon_id=0 时 get_dungeon 返回 dict 而非 bytes, 需跳过读写
         dg = DungeonData()
@@ -58,9 +57,8 @@ class Handler(PacketHandler):
                 dg.ParseFromString(dg_b)
         dg.dungeon_id = req.dungeon_id
         dg.enter_times += 1
-        dg.char1 = req.char1
-        dg.char2 = req.char2
-        dg.char3 = req.char3
+        char_ids = dungeon_state.set_enter_team(dg, char_ids)
+        make_SceneTeam(session.player_id, char_ids, rsp.team, dungeon_id=req.dungeon_id)
         dg.last_enter_time = int(time.time())
         # 此处是离开大场景时的位置，出生点属于rsp.team，不要混用。
         dg.pos.CopyFrom(req.pos)
@@ -70,25 +68,18 @@ class Handler(PacketHandler):
         rsp.dungeon_data.CopyFrom(dg)
         rsp.dungeon_data.pos.CopyFrom(req.pos)
         rsp.dungeon_data.rot.CopyFrom(req.rot)
-        session.dungeon = [req.dungeon_id, 0, 0, -1]
-        if cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
-            treasure_box.reset_dungeon_boxes(session.player_id, req.dungeon_id)
-        # DungeonEnterRsp 必须携带副本宝箱点位, 与通用场景通知共用状态构造。
-        rsp.treasure_boxes.extend(
-            make_scene_treasure_boxes(session, include_dynamic=False)
-        )
-
-        find = False
-        for i in res.get("Abyss", {}).get("abyss_stage", {}).get("datas", []):
-            for ii in i.get("abyss_stage_group_info", ()) or ():
-                if ii["dungeon_i_d"] == req.dungeon_id:
-                    if ii.get("is_double_team"):
-                        session.dungeon[3] = 0
-                    find = True
-                    break
-            if find:
-                break
-        session.send(MsgId.DungeonEnterRsp, rsp, packet_id)
+        with scene_data.scene_lock(session):
+            session.dungeon = [
+                req.dungeon_id, 0, 0, dungeon_state.starting_phase(req.dungeon_id)
+            ]
+            session.abyss_bonus_type = None
+            if cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
+                treasure_box.reset_dungeon_boxes(session.player_id, req.dungeon_id)
+            rsp.treasure_boxes.extend(
+                make_scene_treasure_boxes(session, include_dynamic=False)
+            )
+            session.send(MsgId.DungeonEnterRsp, rsp, packet_id)
+        sync_player(session)
 
         # 主线任务条件: 进入指定空间
 

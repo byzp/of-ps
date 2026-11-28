@@ -4,19 +4,21 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     BossRushLeaveStageReq,
     BossRushLeaveStageRsp,
-    BossRushInfo,
+    BossRushStageBattleInfo,
     StatusCode,
 )
 
-from utils import db
-from utils.res_loader import res
+from utils import achieve_track, boss_rush_state, db, dungeon_state
 import time
-from datetime import datetime
 
 
 @packet_handler(MsgId.BossRushLeaveStageReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with dungeon_state.player_lock(session.player_id), achieve_track.batch(session):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = BossRushLeaveStageReq()
         req.ParseFromString(data)
 
@@ -31,31 +33,38 @@ class Handler(PacketHandler):
             session.send(MsgId.BossRushLeaveStageRsp, rsp, packet_id)
             return
 
-        info = BossRushInfo()
-        info.ParseFromString(info_blob)
+        config = boss_rush_state.configuration(req.season_id)
+        if config is None:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.BossRushLeaveStageRsp, rsp, packet_id)
+            return
+        season_data, stage_group = config
+        info = boss_rush_state.load_info(session.player_id, req.season_id, stage_group)
 
         total_damage_hp = req.total_damage_hp
         win = req.win
 
         stage_index = info.current_stage_index
-        if stage_index < 0 or stage_index >= len(info.stage_infos):
-            stage_index = 0
+        if not 0 <= stage_index < len(stage_group):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.BossRushLeaveStageRsp, rsp, packet_id)
+            return
 
-        stage_info = info.stage_infos[stage_index]
+        stage_info = boss_rush_state.stage_info(info, stage_index)
 
         # 获取当前关卡的目标血量
-        max_hp = 0
-        for stage in res["BossRush"]["boss_rush_stage"]["datas"]:
-            if stage["i_d"] == info.season_id:
-                stage_group = stage["boss_rush_stage_group_info"]
-                if stage_index < len(stage_group):
-                    max_hp = stage_group[stage_index].get("max_h_p", 0)
-                break
+        max_hp = stage_group[stage_index].get("max_h_p", 0)
 
         # 耗时
         total_consume_time = 0
-        if info.start_time > 0 and info.start_time < 1776000000000:
-            total_consume_time = int(time.time() * 1000) - info.start_time
+        battle_start_time = db.get_boss_rush_start(session.player_id, int(str(req.season_id)))
+        if battle_start_time > 0:
+            total_consume_time = max(0, int(time.time() * 1000) - battle_start_time)
+        db.clear_boss_rush_start(session.player_id, int(str(req.season_id)))
+        saved_battle = BossRushStageBattleInfo()
+        saved_battle.CopyFrom(req.battle_info)
+        saved_battle.stage_index = stage_index
+        db.set_boss_rush_battle(session.player_id, int(str(req.season_id)), saved_battle.SerializeToString())
 
         # 更新最后一个team的数据
         if len(stage_info.teams) > 0:
@@ -74,28 +83,18 @@ class Handler(PacketHandler):
 
         # 检查是否达到目标血量
         is_passed = False
-        if max_hp > 0 and stage_info.total_damage_hp >= max_hp:
+        if win or (max_hp > 0 and stage_info.total_damage_hp >= max_hp):
             stage_info.is_passed = True
             is_passed = True
+            boss_rush_state.finish_dungeon(
+                session, stage_group[stage_index]["dungeon_i_d"], stage_info.total_consume_time
+            )
 
         # 更新累计信息
         info.best_total_score = 0
         for si in info.stage_infos:
             info.best_total_score += si.best_score
         info.total_rank_ratio = 0
-
-        # 重置赛季时间
-
-        season_data = None
-        for s in res["BossRush"]["boss_rush_season"]["datas"]:
-            if s["i_d"] == info.season_id:
-                season_data = s
-                break
-        if season_data:
-            start_dt = datetime.strptime(season_data["start_time"], "%Y-%m-%d %H:%M:%S")
-            end_dt = datetime.strptime(season_data["end_time"], "%Y-%m-%d %H:%M:%S")
-            info.start_time = int(start_dt.timestamp() * 1000)
-            info.end_time = int(end_dt.timestamp() * 1000)
 
         # 如果通过，触发结算
         if is_passed:

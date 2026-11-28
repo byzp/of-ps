@@ -1,4 +1,4 @@
-from utils import achieve_track, dungeon_state
+from utils import achieve_track, dungeon_state, abyss_rank
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -37,6 +37,13 @@ class Handler(PacketHandler):
 
         rsp = DungeonOperateRsp()
         rsp.status = StatusCode.StatusCode_OK
+        abyss = dungeon_state.abyss_stage(session.dungeon[0]) is not None
+        if abyss:
+            mode = getattr(session, "abyss_bonus_type", None)
+            if mode is None and req.operate_type == DungeonOperateReq.START:
+                session.abyss_bonus_type = req.bonus_type
+            elif mode != req.bonus_type:
+                session.abyss_bonus_type = -1
         if req.operate_type == DungeonOperateReq.DungeonOperateType.START:
             session.dungeon[1] = time.time()
         if req.operate_type == DungeonOperateReq.DungeonOperateType.END:
@@ -65,6 +72,8 @@ class Handler(PacketHandler):
                 if rsp.consume_time < dg.last_finish_time or dg.last_finish_time == 0:
                     dg.last_finish_time = rsp.consume_time
                 db.set_dungeon(session.player_id, dg.dungeon_id, dg.SerializeToString())
+                if abyss and session.abyss_bonus_type == req.bonus_type:
+                    abyss_rank.record_time(session, req.bonus_type, rsp.consume_time)
 
         session.send(MsgId.DungeonOperateRsp, rsp, packet_id)
         if req.operate_type == DungeonOperateReq.DungeonOperateType.END and rsp.star:

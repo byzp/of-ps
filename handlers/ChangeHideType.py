@@ -4,6 +4,7 @@ from network.msg_id import MsgId
 from proto.net_pb2 import ChangeHideTypeReq, ChangeHideTypeRsp, StatusCode
 
 import utils.db as db
+from utils import abyss_rank
 
 
 @packet_handler(MsgId.ChangeHideTypeReq)
@@ -25,3 +26,5 @@ class Handler(PacketHandler):
         rsp.hide_value = new_status
 
         session.send(MsgId.ChangeHideTypeRsp, rsp, packet_id)  # 更改隐藏类型 2317 2318
+        if bit == 4:
+            abyss_rank.sync_online()
