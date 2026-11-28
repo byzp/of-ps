@@ -1,0 +1,64 @@
+"""星云树能力配置、已解锁列表及解锁通知。"""
+
+import threading
+
+from network.msg_id import MsgId
+from proto.net_pb2 import ItemDetail, PlayerAbilityUnlockNotice, StatusCode
+from server import scene_data
+from utils import db
+from utils.res_loader import table_rows
+
+_upgrade_locks = {}
+
+
+def upgrade_lock(player_id):
+    return _upgrade_locks.setdefault(player_id, threading.Lock())
+
+
+def configs():
+    result = {}
+    for row in table_rows("Ability", "ability"):
+        if not isinstance(row, dict):
+            continue
+        ability_id, item_id = row.get("i_d"), row.get("need_item_i_d")
+        if not isinstance(ability_id, (int, str)) or not isinstance(item_id, (int, str)):
+            continue
+        result[int(ability_id)] = row
+    return result
+
+
+def unlocked_levels(player_id):
+    """合并持久等级与当前持有的解锁道具；未升级能力显示为0级，查询不写库。"""
+    rows = configs()
+    saved = db.get_ability_levels(player_id)
+    inventory = db.get_stack_items(player_id, (int(row["need_item_i_d"]) for row in rows.values()))
+    owned = set()
+    for item_id, blob in inventory.items():
+        if not isinstance(blob, (bytes, bytearray)) or not blob:
+            continue
+        detail = ItemDetail.FromString(blob)
+        if (detail.main_item.item_id == item_id
+                and detail.main_item.WhichOneof("item") == "base_item"
+                and detail.main_item.base_item.num > 0):
+            owned.add(item_id)
+    return {aid: saved.get(aid, 0) for aid, row in rows.items()
+            if aid in saved or int(row["need_item_i_d"]) in owned}
+
+
+def unlock_items(player_id, item_ids, session=None):
+    """物品发放完成后登记解锁；重复获得不重置等级、不重复通知。"""
+    granted = set(item_ids)
+    ids = [aid for aid, row in configs().items() if int(row["need_item_i_d"]) in granted]
+    if not ids:
+        return
+    new_ids = db.unlock_abilities(player_id, ids)
+    if not new_ids:
+        return
+    targets = [session] if session is not None and session.player_id == player_id else [
+        other for other in scene_data.get_session()
+        if other.player_id == player_id and not getattr(other, "remote", False)
+    ]
+    for ability_id in new_ids:
+        notice = PlayerAbilityUnlockNotice(status=StatusCode.StatusCode_OK, ability_id=ability_id)
+        for target in targets:
+            target.send(MsgId.PlayerAbilityUnlockNotice, notice, 0)

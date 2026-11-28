@@ -10,8 +10,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils import item_mgr
-from utils.res_loader import res
-from utils import achieve_track
+from utils import achieve_track, player_ability
 
 """
 # 玩家能力升级 1613 1614
@@ -19,35 +18,44 @@ from utils import achieve_track
 level_info: [{level, cost_item_i_d, cost_count, reward_item_i_d}, ...]
 升到 level N 扣 cost_item_i_d x cost_count(如 ability 1010 升1级 -> 水晶103 x10),
 超出 level_info 最高级返回 ABILITY_LEVEL_LIMIT。
-等级持久化: kv ns=ability, k=ability_id, v=level(PlayerAbilityList 读同一处)。
+等级持久化: player_abilities；解锁道具也允许尚未建立等级行的能力首次升级。
 """
 
 
 @packet_handler(MsgId.PlayerAbilityLevelUpReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with player_ability.upgrade_lock(session.player_id):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = PlayerAbilityLevelUpReq()
         req.ParseFromString(data)
 
         rsp = PlayerAbilityLevelUpRsp()
 
         # Ability.ability 配置
-        level_info = None
-        for a in res.get("Ability", {}).get("ability", {}).get("datas", ()) or ():
-            if a["i_d"] == req.ability_id:
-                level_info = a.get("level_info", ())
-                break
-        if level_info is None:
+        cfg = player_ability.configs().get(req.ability_id)
+        level_info = cfg.get("level_info") if cfg else None
+        if not isinstance(level_info, (list, tuple)) or not level_info:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.PlayerAbilityLevelUpRsp, rsp, packet_id)
             return
 
-        cur_level = int(db.get_kv(session.player_id, "ability", req.ability_id, 0) or 0)
+        saved_level = db.get_ability_level(session.player_id, req.ability_id)
+        if saved_level is None and item_mgr.get_num(session.player_id, int(cfg["need_item_i_d"])) <= 0:
+            rsp.status = StatusCode.StatusCode_ABILITY_NOT_UNLOCK
+            rsp.ability.ability_id = req.ability_id
+            session.send(MsgId.PlayerAbilityLevelUpRsp, rsp, packet_id)
+            return
+        cur_level = int(saved_level or 0)
         new_level = cur_level + 1
 
         # 目标等级的消耗条目; 超出配置最高级则禁止升级
         cost_cfg = None
         for info in level_info:
+            if not isinstance(info, dict):
+                continue
             if info.get("level") == new_level:
                 cost_cfg = info
                 break
@@ -63,7 +71,7 @@ class Handler(PacketHandler):
         cost_count = cost_cfg.get("cost_count", 0)
         costs = [(cost_item, cost_count)] if cost_item and cost_count else []
         previous = next(
-            (info for info in level_info if info.get("level") == cur_level), None
+            (info for info in level_info if isinstance(info, dict) and info.get("level") == cur_level), None
         )
         if previous and previous.get("reward_item_i_d"):
             # 等级效果互相替换，不能把1级与2级的数值道具同时留在背包。
@@ -86,7 +94,7 @@ class Handler(PacketHandler):
             for detail in notice.items:
                 rsp.items.add().CopyFrom(detail)
 
-        db.set_kv(session.player_id, "ability", req.ability_id, new_level)
+        db.set_ability_level(session.player_id, int(req.ability_id), new_level)
         # 成就138: 使用水晶提升能力。
         achieve_track.report(session, "ability_level_up")
 

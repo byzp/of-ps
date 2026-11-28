@@ -12,14 +12,13 @@ from proto.net_pb2 import (
     PackNotice,
     PlayerUnlockFunctionNotice,
     PlayerLevelExpNotice,
-    PlayerAbilityUnlockNotice,
     StatusCode,
 )
 from network.msg_id import MsgId
 
 import utils.db as db
-from utils import achieve_track, chat_expression
-from utils.pb_create import make_item
+from utils import achieve_track, chat_expression, player_ability
+from utils import pb_create
 from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
@@ -39,7 +38,7 @@ def _load(player_id, item_id):
     if raw:
         detail.ParseFromString(raw)
     else:
-        make_item(item_id, 0, player_id, detail)
+        pb_create.make_item(item_id, 0, player_id, detail)
         if detail.main_item.WhichOneof("item") is None:
             detail.main_item.item_id = item_id
             detail.main_item.base_item.item_id = item_id
@@ -225,7 +224,7 @@ def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=Non
             detail.main_item.is_new = gained_new
             db.set_item_detail(player_id, detail.SerializeToString(), item_id, None)
         else:
-            make_item(item_id, num, player_id, detail)
+            pb_create.make_item(item_id, num, player_id, detail)
             detail.main_item.is_new = gained_new
             which = detail.main_item.WhichOneof("item")
             if which and _is_instance(detail):
@@ -253,6 +252,8 @@ def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=Non
             pack_notice.items.add().CopyFrom(total)
     if _tag_of(item_id) == EBagItemTag.EBagItemTag_Expression:
         chat_expression.notify_granted(player_id, [item_id])
+    if num > 0 and _tag_of(item_id) == EBagItemTag.EBagItemTag_UnlockAbilityItem:
+        player_ability.unlock_items(player_id, [item_id])
     return detail
 
 
@@ -331,10 +332,6 @@ def grant_items(
             continue
         stackables.append((item_id, num))
     level_exp = None
-    ability_ids = {
-        row["need_item_i_d"]: row["i_d"] for row in res["Ability"]["ability"]["datas"]
-    }
-    new_abilities = []
     with player_lock(player_id):
         for item_id, num in stackables:
             # 玩家经验(1): 同步入玩家等级并推送 PlayerLevelExpNotice
@@ -342,11 +339,6 @@ def grant_items(
                 level_exp = db.add_player_exp(player_id, num)
             detail = _load(player_id, item_id)
             gained_new = detail.main_item.is_new
-            ability_id = ability_ids.get(item_id)
-            if ability_id and detail.main_item.base_item.num == 0:
-                if db.get_kv(player_id, "ability", ability_id) is None:
-                    db.set_kv(player_id, "ability", ability_id, 0)
-                    new_abilities.append(ability_id)
             if detail.main_item.WhichOneof("item") == "base_item":
                 detail.main_item.base_item.num += num
             db.set_item_detail(player_id, detail.SerializeToString(), item_id, None)
@@ -390,12 +382,10 @@ def grant_items(
     ]
     if expressions:
         chat_expression.notify_granted(player_id, expressions, session)
-    if session is not None:
-        for ability_id in new_abilities:
-            notice = PlayerAbilityUnlockNotice()
-            notice.status = StatusCode.StatusCode_OK
-            notice.ability_id = ability_id
-            session.send(MsgId.PlayerAbilityUnlockNotice, notice, 0)
+    ability_items = [item_id for item_id, num in reward_list
+                     if num > 0 and _tag_of(item_id) == EBagItemTag.EBagItemTag_UnlockAbilityItem]
+    if ability_items:
+        player_ability.unlock_items(player_id, ability_items, session)
     return totals
 
 

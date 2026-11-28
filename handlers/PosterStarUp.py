@@ -35,36 +35,53 @@ class Handler(PacketHandler):
             return
         poster = ItemDetail()
         poster.ParseFromString(poster_b)
+        if poster.main_item.item_tag != EBagItemTag.EBagItemTag_Poster:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.PosterStarUpRsp, rsp, packet_id)
+            return
 
         # 消耗同名映像升星, 每消耗一张 +1 星
         # 材料校验: 必须是映像、与目标同名、且未被角色佩戴
-        max_star = 0
-        prop_id = None
-        for p in res["Poster"]["poster"]["datas"]:
-            if p.get("i_d") == poster.main_item.poster.poster_id:
-                prop_id = p.get("property_i_d")
-                break
-        for p in res["Poster"]["poster_property"]["datas"]:
-            if p.get("i_d") == prop_id:
-                max_star = max(
-                    g.get("star", 0) for g in p.get("poster_property_group_info", ())
-                )
-                break
+        poster_cfg = next(
+            (
+                row
+                for row in res["Poster"]["poster"]["datas"]
+                if row.get("i_d") == poster.main_item.poster.poster_id
+            ),
+            None,
+        )
+        property_id = poster_cfg.get("property_i_d") if poster_cfg else None
+        property_cfg = next(
+            (
+                row
+                for row in res["Poster"]["poster_property"]["datas"]
+                if row.get("i_d") == property_id
+            ),
+            None,
+        )
+        star_groups = (
+            property_cfg.get("poster_property_group_info") if property_cfg else None
+        )
+        if not isinstance(star_groups, (list, tuple)) or not star_groups:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.PosterStarUpRsp, rsp, packet_id)
+            return
+        max_star = max(group.get("star", 0) for group in star_groups)
         cur_star = poster.main_item.poster.star
-        if max_star and cur_star >= max_star:
+        if cur_star >= max_star:
             rsp.status = StatusCode.StatusCode_FAIL
             session.send(MsgId.PosterStarUpRsp, rsp, packet_id)
             return
-        if max_star:
-            req.cost_poster_instance_id = req.cost_poster_instance_id[
-                : max_star - cur_star
-            ]
-        cost_num = 0
-        consumed_ids = []
+
+        remaining = max_star - cur_star
+        valid_ids = []
+        seen_ids = set()
+        materials = db.get_instance_items(session.player_id, req.cost_poster_instance_id)
         for cost_id in req.cost_poster_instance_id:
-            if cost_id == req.poster_instance_id:
+            if cost_id == req.poster_instance_id or cost_id in seen_ids:
                 continue
-            cost_b = db.get_item_detail(session.player_id, None, cost_id)
+            seen_ids.add(cost_id)
+            cost_b = materials.get(cost_id)
             if not cost_b:
                 continue
             cost_item = ItemDetail()
@@ -78,23 +95,26 @@ class Handler(PacketHandler):
                 continue
             if cost_item.main_item.poster.wearer_id:
                 continue
-            db.del_item_detail(session.player_id, cost_id)
-            consumed_ids.append(cost_id)
-            cost_num += 1
-        if not cost_num:
+            valid_ids.append(cost_id)
+            if len(valid_ids) == remaining:
+                break
+        if not valid_ids:
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             session.send(MsgId.PosterStarUpRsp, rsp, packet_id)
             return
 
+        db.delete_instance_items(session.player_id, valid_ids)
+        cost_num = len(valid_ids)
+
         poster.main_item.poster.star = min(
-            poster.main_item.poster.star + cost_num, max_star or 99
+            poster.main_item.poster.star + cost_num, max_star
         )
         db.set_item_detail(
             session.player_id, poster.SerializeToString(), None, req.poster_instance_id
         )
 
         rsp.poster_instance_id = req.poster_instance_id
-        rsp.cost_poster_instance_id.extend(consumed_ids)  # 只回填真正被消耗的材料
+        rsp.cost_poster_instance_id.extend(valid_ids)  # 只回填真正被消耗的材料
         rsp.star = poster.main_item.poster.star
 
         # 若映像已被角色佩戴, 一并返回该角色

@@ -15,20 +15,30 @@ def _quick_cfg(item_id, player_level):
     """QuickObtaining.json quick_obtaining: 按物品 id 查速刷条目,
     quick_obtaining_item 按 player_level 分档, 取 <= 玩家等级的最高档。
     返回 {"num": 单次获得数量, "need_vitality": 单次体力消耗} 或 None。"""
-    for e in res.get("QuickObtaining", {}).get("quick_obtaining", {}).get("datas", ()):
+    entries = None
+    for e in (
+        res.get("QuickObtaining", {})
+        .get("quick_obtaining", {})
+        .get("datas", ())
+    ):
         if e.get("i_d") != item_id:
             continue
-        picked = None
-        for g in e.get("quick_obtaining_item", ()):
-            lv = g.get("player_level", 1)
-            if lv <= player_level and (
-                picked is None or lv > picked.get("player_level", 1)
-            ):
-                picked = g
-        if picked is None and e.get("quick_obtaining_item"):
-            picked = e["quick_obtaining_item"][0]  # 低于最低档时按最低档
-        return picked
-    return None
+        entries = e.get("quick_obtaining_item")
+        break
+    if entries is None:
+        entries = Config.QUICK_OBTAINING_SKILL_UPGRADE.get(item_id)
+    if not isinstance(entries, (list, tuple)) or not entries:
+        return None
+    picked = None
+    for entry in entries:
+        lv = entry.get("player_level", 1)
+        if lv <= player_level and (
+            picked is None or lv > picked.get("player_level", 1)
+        ):
+            picked = entry
+    if picked is None:
+        picked = entries[0]  # 低于最低档时按最低档
+    return picked
 
 
 @packet_handler(MsgId.ItemSweepReq)
@@ -95,6 +105,7 @@ class Handler(PacketHandler):
                 pack_notice=notice,
                 session=session,
             )
-            session.send(MsgId.ItemSweepRsp, rsp, packet_id)  # 1355,1356
+            # 获取界面在响应回调中读取背包，必须先同步库存总量。
             if len(notice.items):
                 session.send(MsgId.PackNotice, notice, 0)  # 1400
+            session.send(MsgId.ItemSweepRsp, rsp, packet_id)  # 1355,1356

@@ -552,6 +552,49 @@ class Config:
     ITEM_MGR_INSTANCE_TAGS = (2, 3, 5, 56, 34)
     # 角色卡物品标签。
     ITEM_MGR_CARD_TAG = 7
+    # QuickObtaining 缺失的四阶必杀技升级材料，沿同系列三阶配置递增一档。
+    QUICK_OBTAINING_SKILL_UPGRADE = {
+        1104: (
+            {
+                "player_level": 1,
+                "num": 1,
+                "need_vitality": 160,
+                "need_specialcurrency": 200,
+            },
+            {
+                "player_level": 20,
+                "num": 1,
+                "need_vitality": 80,
+                "need_specialcurrency": 200,
+            },
+            {
+                "player_level": 30,
+                "num": 1,
+                "need_vitality": 40,
+                "need_specialcurrency": 200,
+            },
+        ),
+        1204: (
+            {
+                "player_level": 1,
+                "num": 1,
+                "need_vitality": 240,
+                "need_specialcurrency": 300,
+            },
+            {
+                "player_level": 20,
+                "num": 1,
+                "need_vitality": 120,
+                "need_specialcurrency": 300,
+            },
+            {
+                "player_level": 30,
+                "num": 1,
+                "need_vitality": 60,
+                "need_specialcurrency": 300,
+            },
+        ),
+    }
 
     # 生活类型到成就表。
     LIFE_ACHIEVE_LIFE_TABLES = {

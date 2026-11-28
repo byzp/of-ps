@@ -22,6 +22,7 @@ from server.scene_data import get_session, get_verified_sessions
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 import utils.db as db
+from utils import player_ability
 from utils.pb_create import make_item
 from utils.pb_create import make_SceneDataNotice
 from network.remote_link import get_connected_servers
@@ -151,6 +152,11 @@ def give(cmds: list):
                 session.send(
                     MsgId.PackNotice, rsp, 0
                 )  # 按物品类型分组发送items物品数据
+            player_ability.unlock_items(session.player_id, (
+                item.main_item.item_id for item in items
+                if item.main_item.item_tag == EBagItemTag.EBagItemTag_UnlockAbilityItem
+                and item.main_item.base_item.num > 0
+            ), session)
         else:
             for i in res["Item"]["item"]["datas"]:
                 if i["i_d"] == cmds[2]:
@@ -197,6 +203,9 @@ def give(cmds: list):
                                 instance_id,
                             )
                     session.send(MsgId.PackNotice, rsp, 0)
+                    if (tmp.main_item.item_tag == EBagItemTag.EBagItemTag_UnlockAbilityItem
+                            and tmp.main_item.base_item.num > 0):
+                        player_ability.unlock_items(session.player_id, [tmp.main_item.item_id], session)
                     break
 
 
