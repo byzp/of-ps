@@ -18,7 +18,7 @@ from proto.net_pb2 import (
 )
 
 from utils.res_loader import res
-from server.scene_data import get_session
+from server.scene_data import get_session, get_verified_sessions
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 import utils.db as db
@@ -61,7 +61,9 @@ def link(cmds):
 
 
 def players(cmds):
-    for player in get_session():
+    online_players = get_verified_sessions()
+    logger.info("Online players: %s", len(online_players))
+    for player in online_players:
         logger.info(f"{player.player_name}({player.player_id})")
 
 

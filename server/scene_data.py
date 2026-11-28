@@ -40,6 +40,16 @@ def get_session():
         return session_tmp
 
 
+def get_verified_sessions():
+    """获取已通过认证且连接仍存活的玩家会话快照。"""
+    with lock_session:
+        return [
+            session
+            for session in _session_list
+            if session.verified and session.running and session.player_id
+        ]
+
+
 def get_recorder(scene_id: int, channel_id: int) -> Optional[Any]:
     with lock_scene:
         sc = _scene.get(scene_id)
