@@ -70,7 +70,7 @@ class Handler(PacketHandler):
                         and mail.mail_state == MailState.MailState_READED
                     ):
                         rsp.deleted_mail_ids.append(mail.mail_id)
-                        db.del_mail(session.player_id, mail.mail_id)
+                db.delete_mails(session.player_id, rsp.deleted_mail_ids)
             case (
                 MailOperateType.MailOperateType_CLAIM_ALL
                 | MailOperateType.MailOperateType_CLAIM

@@ -178,6 +178,8 @@ def check_file(path):
     for d in deco:
         if d not in MSG_IDS:
             note(path, 0, f"装饰器消息不存在: {d}")
+        if os.path.basename(path)[:-3] != d.removesuffix("Req"):
+            note(path, 0, f"文件名与协议名不一致: {d}")
     if deco:
         req = deco[0]
         rsp_expect = req[:-3] + "Rsp" if req.endswith("Req") else None
