@@ -5,6 +5,7 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     ShopBuyReq,
     ShopBuyRsp,
+    GetCharacterAchievementUnlockPaymentRsp,
     ItemDetail,
     PackNotice,
     StatusCode,
@@ -256,6 +257,7 @@ class Handler(PacketHandler):
     def _unlock_character_payment(self, session, req, packet_id, character_id):
         rsp = ShopBuyRsp(shop_id=req.shop_id)
         notice = PackNotice(status=StatusCode.StatusCode_OK)
+        unlocked = None
         if req.buy_times != 1 or req.item_id not in (0, character_id):
             rsp.status = StatusCode.StatusCode_BAD_REQ
         else:
@@ -263,13 +265,20 @@ class Handler(PacketHandler):
                 session.player_id, character_id, notice, req.grid_id
             )
             if updated is not None:
-                rsp.items.add().CopyFrom(updated)
-                notice.items.add().CopyFrom(updated)
+                # 购买的是整组奖励的领取资格，没有即时获得的商品物品。
+                unlocked = GetCharacterAchievementUnlockPaymentRsp(
+                    status=StatusCode.StatusCode_OK,
+                    character_id=character_id,
+                    is_unlock=updated.is_unlock_payment,
+                )
+                unlocked.update_item.extend(notice.items)
                 rsp.grids.id = req.shop_id
                 rsp.grids.grid_id = grid["grid_i_d"]
                 rsp.grids.pool_id = grid["shop_pool_i_d"]
                 rsp.grids.pool_index = grid["pool_index"]
                 rsp.grids.buy_times = 1
         session.send(MsgId.ShopBuyRsp, rsp, packet_id)
+        if unlocked is not None:
+            session.send(MsgId.GetCharacterAchievementUnlockPaymentRsp, unlocked, 0)
         if notice.items:
             session.send(MsgId.PackNotice, notice, 0)

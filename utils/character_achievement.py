@@ -1,6 +1,6 @@
 """角色纪念日进阶奖励组的配置与购买；调用方统一使用商店购买锁。"""
 
-from proto.net_pb2 import Character, EBagItemTag, ItemDetail, StatusCode
+from proto.net_pb2 import Character, StatusCode
 import utils.db as db
 from utils import item_mgr, shop_state
 from utils.res_loader import find_row, table_rows
@@ -66,8 +66,4 @@ def unlock_payment(player_id, character_id, pack_notice, grid_id=None):
         character = db.unlock_character_payment(
             player_id, character_id, grid["shop_pool_i_d"], shop_state.limit_period(grid)
         )
-    updated = ItemDetail()
-    updated.main_item.item_id = character_id
-    updated.main_item.item_tag = EBagItemTag.EBagItemTag_Card
-    updated.main_item.character.CopyFrom(character)
-    return StatusCode.StatusCode_OK, updated, grid
+    return StatusCode.StatusCode_OK, character, grid

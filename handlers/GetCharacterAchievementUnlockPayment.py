@@ -34,8 +34,7 @@ class Handler(PacketHandler):
                 session.player_id, req.character_id, notice
             )
         if updated is not None:
-            rsp.is_unlock = True
-            notice.items.add().CopyFrom(updated)
+            rsp.is_unlock = updated.is_unlock_payment
             rsp.update_item.extend(notice.items)
         session.send(
             MsgId.GetCharacterAchievementUnlockPaymentRsp, rsp, packet_id
