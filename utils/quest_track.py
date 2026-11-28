@@ -1,12 +1,12 @@
 """按成就计数镜像并推进任务，领取判定实时读取成就。"""
 
 from config import Config
+from collections import deque
 import random
 import utils.db as db
 
 from network.msg_id import MsgId
 from proto.net_pb2 import (
-    Achieve,
     DailyTaskUpdateNotice,
     PackNotice,
     Quest,
@@ -15,7 +15,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from utils import achieve_track, flag_state, item_mgr, refresh, activity_state
-from utils.pb_create import make_Quest
+from utils import pb_create
 from utils.res_loader import res
 from utils.reward_resolver import resolve_reward
 
@@ -96,41 +96,72 @@ def advance(session, achieve_id):
     advance_many(session, [achieve_id])
 
 
-def advance_many(session, achieve_ids, send=True):
-    """多个成就条件的链推进合并为一份 QuestNotice(一个动作一条消息)。"""
-    notice = QuestNotice()
-    notice.status = StatusCode.StatusCode_OK
+def _start_into(session, quest_id, notice, pending):
+    """新任务先落库，再把其全部条件加入本次核对队列；已有任务不重建。"""
+    blob = db.get_quest(session.player_id, quest_id)
+    if blob:
+        quest = Quest.FromString(blob)
+        if quest.status not in Config.QUEST_TRACK_DONE:
+            pending.extend(condition.condition_id for condition in quest.conditions)
+        return quest
+    quest = pb_create.make_Quest(session.player_id, quest_id)
+    if quest is None:
+        return None
+    db.set_quest(session.player_id, quest_id, quest.SerializeToString())
+    session.quests[quest_id] = quest
+    notice.quests.add().CopyFrom(quest)
+    flag_state.unlock_for_quest(session, quest)
+    pending.extend(condition.condition_id for condition in quest.conditions)
+    return quest
+
+
+def start_quest(session, quest_id, send=True):
+    """开启任务并立即核对历史条件；连续已达标的后续任务在同一轮推进。"""
+    notice = QuestNotice(status=StatusCode.StatusCode_OK)
+    pending = deque()
+    _start_into(session, quest_id, notice, pending)
+    return advance_many(session, pending, send=send, notice=notice)
+
+
+def send_updates(session, notice, pack_notice):
+    if pack_notice.items:
+        session.send(MsgId.PackNotice, pack_notice, 0)
+    if notice.quests:
+        session.send(MsgId.QuestNotice, notice, 0)
+
+
+def advance_many(session, achieve_ids, send=True, notice=None, pack_notice=None):
+    """合并本次条件与新开启任务的全部条件，直到没有待核对的任务。"""
+    achieve_ids = tuple(dict.fromkeys(achieve_ids))
+    if notice is None:
+        notice = QuestNotice(status=StatusCode.StatusCode_OK)
     if db.has_unlock_function(session.player_id, Config.DAILY_TASK_UNLOCK_FUNCTION_ID):
         notice.random_quest_bonus_info.SetInParent()
-    pack_notice = PackNotice()
-    pack_notice.status = StatusCode.StatusCode_OK
-    touched = False
-    seen = set()
-    for aid in achieve_ids:
-        if aid in seen:
-            continue
-        seen.add(aid)
-        if _advance_into(session, aid, notice, pack_notice):
+    if pack_notice is None:
+        pack_notice = PackNotice(status=StatusCode.StatusCode_OK)
+    touched = bool(notice.quests)
+    pending = deque(achieve_ids)
+    while pending:
+        aid = pending.popleft()
+        if _advance_into(session, aid, notice, pack_notice, pending):
             touched = True
     trackers = activity_state.quest_trackers(session.player_id, achieve_ids)
     notice.quests.extend(trackers)
     if touched or trackers:
         if not send:
             return notice, pack_notice
-        if pack_notice.items:
-            session.send(MsgId.PackNotice, pack_notice, 0)
-        session.send(MsgId.QuestNotice, notice, 0)
+        send_updates(session, notice, pack_notice)
     return None
 
 
-def _advance_into(session, achieve_id, notice, pack_notice):
+def _advance_into(session, achieve_id, notice, pack_notice, pending):
     """推进实现(不发送): 时序语义:
     - 只推进"已接受(blob 存在)且未完成"的任务 —— 接取时第一个子任务
       InProgress, 后续子任务由前置完成置 Finish 后自动创建进入进行中;
-    - 条件达标(计数>=count_param)置 Finish, 任务须全部条件 Finish 才完成
-      (多条件任务); 一个条件被多个任务共享时, 全部引用任务一并推进;
-    - 任务 Finish 时移出 session.quests, 按 Quest.quest 相邻同名链自动
-      创建下一任务(同名断即链尽)。返回是否有变更。"""
+    - 按 count_param 核对进度，组内全部满足、组间任一满足即完成；
+      一个条件被多个任务共享时，全部已开启的任务一并推进；
+    - 任务完成时移出 session.quests，按相邻 quest_group 开启下一环，
+      其条件也加入本轮队列。返回是否有变更。"""
     entries = _cond_quests().get(achieve_id)
     if not entries:
         return False
@@ -195,6 +226,7 @@ def _advance_into(session, achieve_id, notice, pack_notice):
             all_done = all(c.status in Config.QUEST_TRACK_DONE for c in q.conditions)
         if not hit and not (all_done and q.status not in Config.QUEST_TRACK_DONE):
             continue
+        reward_list = []
         if all_done:
             immediate = bool(quest_cfg and quest_cfg.get("is_immed_reward"))
             q.status = (
@@ -204,7 +236,6 @@ def _advance_into(session, achieve_id, notice, pack_notice):
             )
             for condition in q.conditions:
                 condition.status = QuestStatus.QuestStatus_Finish
-            flag_state.finish_quest(session, q)
             if quest_cfg and quest_cfg.get("is_immed_reward"):
                 # 即时任务没有后续 ClaimQuestReward 请求。complete_count
                 # 既是客户端展示状态，也是防止重复计奖的持久化幂等位。
@@ -213,13 +244,8 @@ def _advance_into(session, achieve_id, notice, pack_notice):
                     reward_list += list(
                         Config.QUEST_COMPLETION_EXTRA_ITEMS.get(qid, ())
                     )
-                    item_mgr.grant_items(
-                        pid,
-                        reward_list,
-                        pack_notice=pack_notice,
-                        session=session,
-                    )
                     q.complete_count = 1
+        # 即时奖励会产生新的成就事件；先保存完成状态，防止重入重复发奖。
         db.set_quest(pid, qid, q.SerializeToString())
         echoed = next((e for e in notice.quests if e.quest_id == qid), None)
         if echoed is None:
@@ -228,6 +254,10 @@ def _advance_into(session, achieve_id, notice, pack_notice):
         touched = True
         if all_done:
             quests.pop(qid, None)
+            flag_state.finish_quest(session, q)
+            item_mgr.grant_items(
+                pid, reward_list, pack_notice=pack_notice, session=session,
+            )
             pos = next(
                 (i for i, e in enumerate(quest_rows) if e.get("i_d") == qid),
                 None,
@@ -239,37 +269,28 @@ def _advance_into(session, achieve_id, notice, pack_notice):
                 and quest_rows[pos + 1].get("quest_group")
                 == quest_rows[pos].get("quest_group")
             ):
-                nq = notice.quests.add()
-                make_Quest(pid, quest_rows[pos + 1]["i_d"], nq)
-                db.set_quest(pid, nq.quest_id, nq.SerializeToString())
-                quests[nq.quest_id] = nq
-                flag_state.unlock_for_quest(session, nq)
+                _start_into(session, quest_rows[pos + 1]["i_d"], notice, pending)
             # 类型136按任务真正进入 Finish 计数，而不是按客户端是否随后领取奖励计数。
             achieve_track.report(session, "quest_complete", match=qid)
             if qid == Config.DAILY_TASK_UNLOCK_QUEST_ID:
-                start_daily_tasks(session, notice)
+                start_daily_tasks(session, notice, pending)
             for new_id in Config.QUEST_COMPLETION_START_QUESTS.get(qid, ()):
-                if db.get_quest(pid, new_id):
-                    continue
-                new_quest = make_Quest(pid, new_id, notice.quests.add())
-                db.set_quest(pid, new_id, new_quest.SerializeToString())
-                quests[new_id] = new_quest
-                flag_state.unlock_for_quest(session, new_quest)
+                _start_into(session, new_id, notice, pending)
+        else:
+            quests[qid] = q
     return touched
 
 
-def start_daily_tasks(session, notice=None):
+def start_daily_tasks(session, notice=None, pending=None):
     """恢复当天祈愿任务；初次解锁或跨日时选取任务并保存。"""
     if not db.has_unlock_function(
         session.player_id, Config.DAILY_TASK_UNLOCK_FUNCTION_ID
     ):
         return {}
     day = str(refresh.day_index())
-    raw = db.get_kv(session.player_id, "daily_task", day, b"")
-    created = not raw
-    if raw:
-        picks = [int(value) for value in raw.decode().split(",") if value]
-    else:
+    picks = db.get_daily_tasks(session.player_id, int(day))
+    created = picks is None
+    if created:
         pool = [
             row["i_d"]
             for row in res["Quest"]["quest"]["datas"]
@@ -278,31 +299,36 @@ def start_daily_tasks(session, notice=None):
         rng = random.Random(f"{session.player_id}:{day}")
         picks = sorted(rng.sample(pool, min(4, len(pool))))
         # 日常任务跨日重置，只重置这些任务专用的条件，不清通用历史成就。
+        db.delete_quests(session.player_id, pool)
         for qid in pool:
-            db.delete_quest(session.player_id, qid)
             session.quests.pop(qid, None)
-        db.set_kv(
-            session.player_id, "daily_task", day, ",".join(map(str, picks)).encode()
-        )
+        db.set_daily_tasks(session.player_id, int(day), picks)
     tasks = dict(enumerate(picks, start=1))
+    saved = {} if created else db.get_quest_records(session.player_id, picks)
+    changed, reset_conditions = [], set()
     for qid in picks:
-        blob = db.get_quest(session.player_id, qid)
+        blob = saved.get(qid)
         if created or not blob:
-            quest = make_Quest(session.player_id, qid)
+            quest = pb_create.make_Quest(session.player_id, qid)
             if created:
                 for condition in quest.conditions:
-                    achieve = Achieve(achieve_id=condition.condition_id)
-                    db.set_achieve(
-                        session.player_id,
-                        condition.condition_id,
-                        achieve.SerializeToString(),
-                    )
-                    db.del_kv(session.player_id, "ach", f"f:{condition.condition_id}")
+                    reset_conditions.add(condition.condition_id)
                     condition.progress = 0
-            db.set_quest(session.player_id, qid, quest.SerializeToString())
+            changed.append((qid, quest.SerializeToString()))
             session.quests[qid] = quest
             if notice is not None:
                 notice.quests.add().CopyFrom(quest)
+    db.reset_achievement_records(session.player_id, reset_conditions)
+    db.set_quest_records(session.player_id, changed)
+    # 跨日重置先完成再核对，避免把昨日已完成的条件带入今天。
+    conditions = [
+        condition.condition_id for qid, _ in changed
+        for condition in session.quests[qid].conditions
+    ]
+    if pending is not None:
+        pending.extend(conditions)
+    elif conditions:
+        advance_many(session, conditions, send=notice is None, notice=notice)
     if created and notice is not None:
         update = DailyTaskUpdateNotice()
         update.status = StatusCode.StatusCode_OK

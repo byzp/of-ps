@@ -1,11 +1,9 @@
-import utils.db as _db
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
 from proto.net_pb2 import (
     PackNotice,
-    QuestNotice,
     StatusCode,
     TutorialReq,
     TutorialRsp,
@@ -14,8 +12,7 @@ from proto.net_pb2 import (
 from config import Config
 import utils.db as db
 from utils import item_mgr
-from utils import flag_state, achieve_track
-from utils.pb_create import make_Quest
+from utils import achieve_track, quest_track
 from utils.reward_resolver import resolve_reward
 
 
@@ -39,18 +36,7 @@ class Handler(PacketHandler):
             and db.try_claim(session.player_id, "tutorial_reward", "open_space")
         )
 
-        # 教程完成记录(去重计数, kv ns=tutorial)
-
-        if req.tutorial_id:
-            key = str(req.tutorial_id)
-            done = _db.get_kv(session.player_id, "tutorial", key, 0) or 0
-            _db.set_kv(session.player_id, "tutorial", key, int(done) + 1)
-
-        # 引导完成留档(kv ns=tutorial), 供后续条件判定引用
-        done = db.get_kv(session.player_id, "tutorial", "ids", b"")
-        ids = {x for x in done.decode().split(",") if x}
-        ids.add(str(req.tutorial_id))
-        db.set_kv(session.player_id, "tutorial", "ids", ",".join(sorted(ids)).encode())
+        db.record_tutorial(session.player_id, req.tutorial_id)
 
         if first_open_space_reward:
             level_row = db.get_players_info(session.player_id, "level")
@@ -80,15 +66,4 @@ class Handler(PacketHandler):
         ):
             # 初始空间离开后，正式主线的第一环由服务端主动下发；
             # PlayerMainData 只展示无 quest_id 的追踪条目，不能代替这条
-            quest_notice = QuestNotice()
-            quest_notice.status = StatusCode.StatusCode_OK
-            quest = quest_notice.quests.add()
-            make_Quest(session.player_id, 100011, quest)
-            db.set_quest(
-                session.player_id,
-                quest.quest_id,
-                quest.SerializeToString(),
-            )
-            session.quests[quest.quest_id] = quest
-            flag_state.unlock_for_quest(session, quest)
-            session.send(MsgId.QuestNotice, quest_notice, 0)
+            quest_track.start_quest(session, 100011)

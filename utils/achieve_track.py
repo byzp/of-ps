@@ -20,7 +20,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from utils import quest_track as _quest_track
-from utils import activity_state
+from utils import activity_state, flag_state
 from utils.refresh import day_index
 from utils.res_loader import res
 
@@ -89,7 +89,7 @@ def progress(player_id, achieve_id):
 
 def is_finished(player_id, achieve_id):
 
-    return bool(db.get_kv(player_id, "ach", f"f:{achieve_id}"))
+    return bool(db.has_achievement_complete(player_id, achieve_id))
 
 
 def _world_of(session):
@@ -236,9 +236,9 @@ def _finish_once(session, player_id, achieve_id):
 
     if not _quest_track.event_condition_active(player_id, achieve_id):
         return False
-    if db.get_kv(player_id, "ach", f"f:{achieve_id}"):
+    if db.has_achievement_complete(player_id, achieve_id):
         return False
-    db.set_kv(player_id, "ach", f"f:{achieve_id}", 1)
+    db.mark_achievement_complete(player_id, achieve_id)
     # 元成就(类型137)以指定成就完成为条件；在同一动作帧内级联，
     # 这样主线/行为成就完成时不会留下永远无法触发的后置成就。
     with batch(session):
@@ -398,6 +398,9 @@ def captain_level(session, level):
     """队长等级36(状态型): 队长当前等级 >= count_param 即达成"""
     with batch(session):
         _captain_level_rows(session, level)
+        flag_state.unlock_world_level_challenges(
+            session, notify=bool(getattr(session, "logged_in", False))
+        )
 
 
 def _captain_level_rows(session, level):
@@ -460,10 +463,7 @@ def _set_state_rows(session, ctype, value, match=None):
 
 def _bump_world_counter(session, sub, world, amount=1):
 
-    key = f"w:{sub}:{world}"
-    cur = int(db.get_kv(session.player_id, "ach", key) or 0)
-    db.set_kv(session.player_id, "ach", key, cur + amount)
-    return cur + amount
+    return db.add_scope_count(session.player_id, sub, world, amount)
 
 
 def _scope_of(session):
@@ -512,8 +512,7 @@ Config.ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX.update(
 def sync_scoped_progress(session, achieve_ids=None):
     """将历史作用域计数回填到通用 Achieve 记录。
 
-    旧版本只在作用域成就达标时写 Achieve.count, 当前事件更新已会逐次
-    写入; 此同步让升级前保存在 player_kv 的世界/场景进度在查询时可见。
+    从 achievement_scope_counts 同步世界/场景进度到成就记录。
     """
     wanted = set(achieve_ids) if achieve_ids is not None else None
     with batch(session):
@@ -525,7 +524,7 @@ def sync_scoped_progress(session, achieve_ids=None):
                 if not param:
                     continue
                 scope = param[0]
-                count = int(db.get_kv(pid, "ach", f"w:{prefix}:{scope}") or 0)
+                count = int(db.get_scope_count(pid, prefix, scope) or 0)
                 current = progress(pid, aid)
                 new = min(count, target)
                 if new > current:
@@ -659,14 +658,13 @@ def _explore_flag_impl(session, flag_id):
     block = _POINT_OWNER.get(flag_id)
     if not block:
         return
-    flag = f"efp:{flag_id}"
-    if db.get_kv(session.player_id, "ach", flag):
+    if db.has_explored_flag(session.player_id, flag_id):
         return
-    db.set_kv(session.player_id, "ach", flag, 1)
-    key = f"exp:{block}"
-    cur = int(db.get_kv(session.player_id, "ach", key) or 0)
+    db.mark_explored_flag(session.player_id, flag_id)
+    scene = block
+    cur = int(db.get_scene_exploration(session.player_id, scene) or 0)
     if cur < _SCENE_TOTALS.get(block, 0):
-        db.set_kv(session.player_id, "ach", key, cur + 1)
+        db.set_scene_exploration(session.player_id, scene, cur + 1)
     _refresh_degree(session)
 
 
@@ -687,10 +685,9 @@ def _explore_box_open_impl(session, box_id=None):
         return
     if box_id is not None and not _is_scene_point(scene, box_id):
         return
-    key = f"exp:{scene}"
-    cur = int(db.get_kv(session.player_id, "ach", key) or 0)
+    cur = int(db.get_scene_exploration(session.player_id, scene) or 0)
     if cur < totals[scene]:
-        db.set_kv(session.player_id, "ach", key, cur + 1)
+        db.set_scene_exploration(session.player_id, scene, cur + 1)
     _refresh_degree(session)
 
 
@@ -726,10 +723,9 @@ def _explore_collect_impl(session, coll_type=None):
         return
     if coll_type is not None and coll_type not in Config.EXPLORE_COLL_TYPES:
         return
-    key = f"exp:{scene}"
-    cur = int(db.get_kv(session.player_id, "ach", key) or 0)
+    cur = int(db.get_scene_exploration(session.player_id, scene) or 0)
     if cur < totals[scene]:
-        db.set_kv(session.player_id, "ach", key, cur + 1)
+        db.set_scene_exploration(session.player_id, scene, cur + 1)
     _refresh_degree(session)
 
 
@@ -743,7 +739,7 @@ def _degree(player_id, scene_ids):
         if not t:
             continue
         tot += t
-        got += min(int(db.get_kv(player_id, "ach", f"exp:{sc}") or 0), t)
+        got += min(int(db.get_scene_exploration(player_id, sc) or 0), t)
     if not tot:
         return 0
     return min(10000, got * 10000 // tot)
@@ -781,9 +777,9 @@ def daily_login(session):
 def _daily_login_impl(session):
 
     day = str(day_index())
-    if db.get_kv(session.player_id, "ach", "login_day") == day:
+    if db.get_ach_login_day(session.player_id) == day:
         return
-    db.set_kv(session.player_id, "ach", "login_day", day)
+    db.set_ach_login_day(session.player_id, day)
     add(session, 82)
 
 
@@ -838,6 +834,8 @@ def report(session, event, *, match=None, amount=1, **fields):
     (全部命中成就合并为一份 AchieveNotice, 任务推进合并为一份 QuestNotice)。"""
     with batch(session):
         _report_ops(session, event, match=match, amount=amount, **fields)
+        if event == "player_level":
+            flag_state.unlock_world_level_challenges(session)
 
 
 def _report_ops(session, event, *, match=None, amount=1, **fields):

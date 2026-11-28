@@ -28,7 +28,7 @@ Finish req → 首通时服务器连发: FlagUnLockRemoveNotice(1582, 反查
   Flag.json flag_group_info.relation_i_d 得 flag_id) →
   Rsp battle_data{battle_id, state:Finish} +
   dynamic_treasure_box_base_info{box_id:300000, index:K}(K 与玩法/遭遇
-  战宝箱共用 kv dyn_box 递增序号, 登录实测 1,2,3,4 连续), 奖励装在箱内
+  战宝箱共用 dynamic_chest_sequence 递增序号, 登录实测 1,2,3,4 连续), 奖励装在箱内
   由 TreasureBoxOpen(DYNAMIC) 领取; 重复通关不再发箱/不再推 1582。
 官方回包不带 type/finish_times(仅登录 SceneDataNotice 回放使用, 本仓
 proto 无该回放字段); max_quality 配置来源未定位, 不伪造。
@@ -73,13 +73,11 @@ class Handler(PacketHandler):
             rsp.battle_data.voice_id = Config.SCENIC_VOICE_IDS.get(
                 req.battle_id, scenic.get("guide_voice", 0)
             )
-            first = not db.get_kv(
-                session.player_id, "flag_battle", f"b:{req.battle_id}", 0
-            )
+            first = not db.has_flag_battle(session.player_id, req.battle_id)
             pack = PackNotice(status=StatusCode.StatusCode_OK)
             with achieve_track.batch(session):
                 if first:
-                    db.set_kv(session.player_id, "flag_battle", f"b:{req.battle_id}", 1)
+                    db.mark_flag_battle(session.player_id, req.battle_id)
                     level, world_level = db.get_players_info(
                         session.player_id, "level,world_level"
                     )
@@ -100,12 +98,10 @@ class Handler(PacketHandler):
 
         if req.battle_state == BattleState.Finish:
             rsp.battle_data.state = BattleState.Finish
-            first = not db.get_kv(
-                session.player_id, "flag_battle", f"b:{req.battle_id}", 0
-            )
+            first = not db.has_flag_battle(session.player_id, req.battle_id)
             if first:
                 battle_rewards.grant_character_exp(session, "flag", req.battle_id)
-                db.set_kv(session.player_id, "flag_battle", f"b:{req.battle_id}", 1)
+                db.mark_flag_battle(session.player_id, req.battle_id)
                 flag_ids = _flag_ids_of_battle(req.battle_id)
                 if flag_ids:
                     flag_state.remove_scene_flags(session.player_id, flag_ids)
@@ -122,8 +118,8 @@ class Handler(PacketHandler):
                 )
                 box = next(iter(datas), None) if datas else None
                 if box and box.get("i_d"):
-                    idx = db.incr_kv(session.player_id, "dyn_box", "seq")
-                    db.set_kv(session.player_id, "dyn_box", idx, box["i_d"])
+                    idx = db.next_dynamic_chest_index(session.player_id)
+                    db.set_dynamic_chest(session.player_id, int(idx), box["i_d"])
                     rsp.dynamic_treasure_box_base_info.box_id = box["i_d"]
                     rsp.dynamic_treasure_box_base_info.index = idx
         elif req.battle_state == BattleState.Fail:

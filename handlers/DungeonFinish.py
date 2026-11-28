@@ -1,4 +1,4 @@
-from utils import achieve_track, dungeon_state
+from utils import achieve_track, dungeon_state, flag_state
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -55,4 +55,5 @@ class Handler(PacketHandler):
                     mission_type=mission_type,
                 )
                 dungeon_state.save(session, dg)
+                flag_state.unlock_world_level_challenges(session)
             session.send(MsgId.DungeonFinishRsp, rsp, packet_id)

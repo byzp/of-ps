@@ -10,8 +10,7 @@ from proto.net_pb2 import (
 
 from utils.res_loader import res
 import utils.db as db
-from utils import flag_state, quest_track
-from utils.pb_create import make_Quest
+from utils import quest_track
 
 
 @packet_handler(MsgId.AcceptQuestReq)
@@ -41,10 +40,6 @@ class Handler(PacketHandler):
                 session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
                 return
             self._accept(session, req.quest_id, rsp, packet_id)
-            # 通用成就可能在接取前已经达标，接取后立即同步条件状态。
-            quest_track.advance_many(
-                session, [c.condition_id for c in rsp.quest.conditions]
-            )
             return
 
         story_cfg = next(
@@ -125,13 +120,10 @@ class Handler(PacketHandler):
         self._accept(session, quest_id, rsp, packet_id)
 
     def _accept(self, session, quest_id, rsp, packet_id):
-        make_Quest(session.player_id, quest_id, rsp.quest)
-        db.set_quest(
-            session.player_id,
-            rsp.quest.quest_id,
-            rsp.quest.SerializeToString(),
+        notice, pack = quest_track.start_quest(session, quest_id, send=False)
+        rsp.quest.CopyFrom(
+            next(quest for quest in notice.quests if quest.quest_id == quest_id)
         )
-        session.quests[rsp.quest.quest_id] = rsp.quest
         rsp.status = StatusCode.StatusCode_OK
         session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
-        flag_state.unlock_for_quest(session, rsp.quest)
+        quest_track.send_updates(session, notice, pack)
