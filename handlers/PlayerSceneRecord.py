@@ -13,6 +13,9 @@ class Handler(PacketHandler):
         req = PlayerSceneRecordReq()
         req.ParseFromString(data)
 
+        if session.dungeon[0]:
+            return
+
         up_recorder(
             session.scene_id,
             session.channel_id,

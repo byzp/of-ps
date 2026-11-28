@@ -13,15 +13,8 @@ from utils import achieve_track
 
 
 def _is_learned(player_id, action_id) -> bool:
-    """该动作是否在有效期内被学习过(kv ns=actions)"""
-    raw = db.get_kv(player_id, "actions", "ids", b"")
-    now_ms = int(time.time() * 1000)
-    for entry in raw.decode().split(","):
-        if ":" in entry:
-            aid, exp = entry.split(":")
-            if int(aid) == action_id and int(exp) > now_ms:
-                return True
-    return False
+    """该动作是否在有效期内被学习过(player_actions 表)"""
+    return action_id in db.get_actions(player_id, int(time.time() * 1000))
 
 
 @packet_handler(MsgId.SendActionReq)

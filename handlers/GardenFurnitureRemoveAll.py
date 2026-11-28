@@ -8,7 +8,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 import utils.db as db
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene
 
 """
 # 移除花园内全部家具 2611 2612 -> 2614
@@ -25,11 +25,7 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         # 删除当前场景内自己放置的全部家具
-        for row in db.get_furniture(session.scene_id, session.channel_id):
-            if row[2] == session.player_id:
-                db.del_furniture(
-                    session.scene_id, session.channel_id, session.player_id, row[3]
-                )
+        db.delete_furnitures(session.scene_id, session.channel_id, session.player_id)
 
         session.send(MsgId.GardenFurnitureRemoveAllRsp, rsp, packet_id)  # 2611,2612
 
@@ -38,10 +34,6 @@ class Handler(PacketHandler):
         notice.status = StatusCode.StatusCode_OK
         notice.player_id = session.player_id
         notice.furniture_point_num = 0
-        for s in get_session():
-            if (
-                s.scene_id == session.scene_id
-                and s.channel_id == session.channel_id
-                and s.player_id != session.player_id
-            ):
-                s.send(MsgId.GardenFurnitureBatchUpdateNotice, notice, 0)  # 2614
+        broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.GardenFurnitureBatchUpdateNotice, notice, source=session
+        )

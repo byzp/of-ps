@@ -1,4 +1,4 @@
-from server.scene_data import get_session as _gs
+from server.scene_data import broadcast_scene
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -23,10 +23,5 @@ class Handler(PacketHandler):
 
         session.send(MsgId.SceneSitChairRsp, rsp, packet_id)
 
-        for other in _gs():
-            if (
-                other.player_id != session.player_id
-                and other.scene_id == session.scene_id
-                and other.channel_id == session.channel_id
-            ):
-                other.send(MsgId.SceneSitChairRsp, rsp, 0)
+        broadcast_scene(session.scene_id, session.channel_id, MsgId.SceneSitChairRsp, rsp,
+                        source=session, exclude=session.player_id)

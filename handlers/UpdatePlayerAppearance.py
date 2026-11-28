@@ -60,6 +60,6 @@ class Handler(PacketHandler):
         sd.action_type = SceneActionType.SceneActionType_UPDATE_APPEARANCE
         sd.player.CopyFrom(session.scene_player)
 
-        for s in _sd.get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.ServerSceneSyncDataNotice, notice, 0)
+        _sd.broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.ServerSceneSyncDataNotice, notice, source=session
+        )

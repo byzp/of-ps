@@ -3,7 +3,7 @@ from network.msg_id import MsgId
 
 
 from proto.net_pb2 import SceneTransmitReq, SceneTransmitRsp, StatusCode
-from server.scene_data import get_session
+from server.scene_data import get_session, in_scene
 
 
 @packet_handler(MsgId.SceneTransmitReq)
@@ -16,7 +16,7 @@ class Handler(PacketHandler):
         rsp = SceneTransmitRsp()
         rsp.status = StatusCode.StatusCode_PLAYER_NOT_FOUND
         for s in get_session():
-            if s.player_id == req.player_id:
+            if s.player_id == req.player_id and in_scene(s, s.scene_id, s.channel_id):
                 rsp.status = StatusCode.StatusCode_OK
                 rsp.scene_id = s.scene_id
                 rsp.channel_id = s.channel_id

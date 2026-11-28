@@ -33,10 +33,10 @@ def _broadcast_interaction(session, req):
     notice.action_status.CopyFrom(req.action_status)
     notice.push_type = req.push_type
     notice.player_id = session.player_id
-    for s in _sd.get_session():
-        if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-            s.send(MsgId.SceneInterActionPlayStatusNotice, notice, 0)
-    if session.player_id < 1010000:
+    _sd.broadcast_scene(
+        session.scene_id, session.channel_id, MsgId.SceneInterActionPlayStatusNotice, notice, source=session
+    )
+    if _sd.in_scene(session, session.scene_id, session.channel_id) and not getattr(session, "remote", False):
         rsend(
             MsgId.SceneInterActionPlayStatusNotice,
             notice,
@@ -52,6 +52,11 @@ class Handler(PacketHandler):
 
         rsp = SceneInterActionPlayStatusRsp()
         rsp.status = StatusCode.StatusCode_OK
+        dungeon = getattr(session, "dungeon", None)
+        if req.action_status.id == 7001 and dungeon and dungeon[0]:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.SceneInterActionPlayStatusRsp, rsp, packet_id)
+            return
         if req.action_status.id not in [7001] or req.push_type in [
             0,
             1,

@@ -11,7 +11,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils.res_loader import res
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene
 
 
 @packet_handler(MsgId.SetRoomDecorReq)
@@ -53,6 +53,6 @@ class Handler(PacketHandler):
         notice.status = StatusCode.StatusCode_OK
         for decor in req.decor_list:
             notice.decor_list.add().CopyFrom(decor)
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.RoomDecorNotice, notice, 0)  # 2750
+        broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.RoomDecorNotice, notice, source=session
+        )

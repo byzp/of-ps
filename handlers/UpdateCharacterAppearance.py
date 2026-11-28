@@ -4,8 +4,6 @@ from network.msg_id import MsgId
 
 import logging
 
-import pickle
-
 from proto.net_pb2 import (
     Character,
     CharacterAppearance,
@@ -17,7 +15,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils import achieve_track
 from utils.res_loader import res
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene
 
 logger = logging.getLogger(__name__)
 
@@ -91,19 +89,14 @@ class Handler(PacketHandler):
             achieve_track.report(session, "appearance_change")
 
         # 如果更换的是badge且是队伍1号位, 同步队长徽章列
-        if req.HasField("appearance") and req.appearance.badge:
-            _team = db.get_players_info(session.player_id, "team") or []
-            if _team:
-                team_raw = _team[0]
-                team_ids = {
-                    int(x)
-                    for x in str(team_raw).replace(" ", "").split(",")
-                    if x.strip().isdigit()
-                }
-                if char_id in team_ids:
-                    db.set_players_info(
-                        session.player_id, "badge", req.appearance.badge
-                    )
+        if (
+            req.HasField("appearance") and req.appearance.badge
+            and achieve_track.captain_id(session.player_id) == char_id
+        ):
+            db.set_players_info(
+                session.player_id, "team_leader_badge", req.appearance.badge
+            )
+            session.badge_id = req.appearance.badge
 
         session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
 
@@ -111,6 +104,6 @@ class Handler(PacketHandler):
         notice = CharacterAppearanceUpdateNotice()
         notice.status = StatusCode.StatusCode_OK
         notice.appearance.CopyFrom(character.character_appearance)
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.CharacterAppearanceUpdateNotice, notice, 0)
+        broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.CharacterAppearanceUpdateNotice, notice, source=session
+        )

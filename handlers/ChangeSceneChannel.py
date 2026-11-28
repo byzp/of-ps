@@ -1,6 +1,6 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-from config import Config
+from network.remote_link import sync_player
 from handlers.GardenPlaceCharacter import replay_placements
 
 from proto.net_pb2 import (
@@ -9,7 +9,6 @@ from proto.net_pb2 import (
     SceneDataNotice,
     ServerSceneSyncDataNotice,
     StatusCode,
-    PackNotice,
     SceneActionType,
     ChatMsgRecordInitNotice,
     Vector3,
@@ -19,7 +18,6 @@ import server.scene_data as scene_data
 from server import furniture_state
 import utils.db as db
 from utils.res_loader import table_rows
-from utils import refresh
 from utils import mail_rewards
 from utils.pb_create import make_SceneDataNotice
 from utils import achieve_track
@@ -36,7 +34,8 @@ class Handler(PacketHandler):
         target_sid = None
         if req.target_player_label:
             for other in scene_data.get_session():
-                if other.player_id == req.target_player_label:
+                if (other.player_id == req.target_player_label
+                        and scene_data.in_scene(other, other.scene_id, other.channel_id)):
                     target_sid = other
                     break
             if target_sid is None:
@@ -85,37 +84,30 @@ class Handler(PacketHandler):
             furniture_state.reclaim(session)
         if scene_id != session.scene_id:
             mail_rewards.recover_drops(session)
-        session.scene_id = scene_id
-        session.channel_id = channel_id
-        if target_sid is not None:
-            # 复制目标坐标，避免场景初始化恢复请求玩家的旧位置或出生点。
-            session.pos[scene_id] = target_pos
-            session.scene_player.team.char1.rot.CopyFrom(target_rot)
-
-        # 主线任务条件: 进入指定空间
-
-        achieve_track.report(session, "scene_enter", match=scene_id)
-
-        rsp = ChangeSceneChannelRsp()
-        rsp.status = StatusCode.StatusCode_OK
-
+        rsp = ChangeSceneChannelRsp(status=StatusCode.StatusCode_OK)
         rsp.scene_id = scene_id
-        rsp.channel_id = session.channel_id
-        rsp.channel_label = session.channel_id
+        rsp.channel_id = channel_id
+        rsp.channel_label = channel_id
         if target_sid is not None:
             rsp.target_player_id = target_sid.player_id
-
-        # 成就: 切换频道
+        with scene_data.scene_lock(session):
+            session.scene_id, session.channel_id = scene_id, channel_id
+            session.dungeon = [0, 0, 0, -1]
+            if target_sid is not None:
+                session.pos[scene_id] = target_pos
+                session.scene_player.team.char1.rot.CopyFrom(target_rot)
+            session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
+        sync_player(session)
+        achieve_track.report(session, "scene_enter", match=scene_id)
         achieve_track.report(session, "channel_switch")
-        session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
 
         # 更新场景
         rsp = SceneDataNotice()
         rsp.CopyFrom(make_SceneDataNotice(session))
         session.send(MsgId.SceneDataNotice, rsp, 0)
 
-        for i in db.get_chat_history(session.player_id):
-            if not i["msg"]:
+        for i in db.get_chat_history(session.scene_id, session.channel_id, session.chat_channel_id):
+            if i["type"] != 0:
                 continue
             rsp2 = ChatMsgRecordInitNotice()
             rsp2.status = StatusCode.StatusCode_OK

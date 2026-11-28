@@ -1,5 +1,4 @@
 from config import Config
-import itertools
 import threading
 import time
 
@@ -13,34 +12,26 @@ from proto.net_pb2 import (
     PlaceCampFireNotice,
     StatusCode,
 )
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene
 
 import utils.db as db
 from proto.net_pb2 import CampFire
 
 camp_fire_lock = threading.Lock()
-_id_iter = itertools.count(1)
-
-
-def _key(scene, channel, fid):
-    return f"{scene}:{channel}:{fid}"
 
 
 def _load_scene(scene, channel):
     now_ms = int(time.time() * 1000)
     out = {}
-    for k in db.get_kv_keys(0, Config.CAMPFIRE_NAMESPACE):
-        if not k.startswith(f"{scene}:{channel}:"):
-            continue
-        raw = db.get_kv(0, Config.CAMPFIRE_NAMESPACE, k)
-        if not raw:
-            continue
+    expired = []
+    for object_id, raw in db.get_scene_campfires(scene, channel):
         cf = CampFire()
         cf.ParseFromString(raw)
         if cf.place_time + Config.CAMPFIRE_TTL_MS < now_ms:
-            db.del_kv(0, Config.CAMPFIRE_NAMESPACE, k)
+            expired.append(object_id)
             continue
         out[cf.id] = cf
+    db.delete_scene_campfires(scene, channel, expired)
     return out
 
 
@@ -67,18 +58,13 @@ class Handler(PacketHandler):
             fires = _load_scene(session.scene_id, session.channel_id)
             rsp.camp_fire.id = _next_id(fires)
             fires[rsp.camp_fire.id] = rsp.camp_fire
-            db.set_kv(
-                0,
-                Config.CAMPFIRE_NAMESPACE,
-                _key(session.scene_id, session.channel_id, rsp.camp_fire.id),
-                rsp.camp_fire.SerializeToString(),
-            )
+            db.set_scene_campfire(session.scene_id, session.channel_id, rsp.camp_fire.id, rsp.camp_fire.SerializeToString())
 
         session.send(MsgId.PlaceCampFireRsp, rsp, packet_id)  # 1913,1914
 
         notice = PlaceCampFireNotice()
         notice.status = StatusCode.StatusCode_OK
         notice.camp_fires.add().CopyFrom(rsp.camp_fire)
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.PlaceCampFireNotice, notice, 0)  # 1916
+        broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.PlaceCampFireNotice, notice, source=session
+        )

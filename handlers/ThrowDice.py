@@ -12,7 +12,7 @@ from proto.net_pb2 import (
     ThrowDiceResult,
     StatusCode,
 )
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene, in_scene
 import time
 
 # 同频道掷骰历史(比大小窗口): {(scene_id, channel_id): [{"t","pid","name","pips"}]}
@@ -38,18 +38,13 @@ class Handler(PacketHandler):
         notice.pips = pips
         notice.player_name = session.player_name
         notice.dice_id = req.dice_id
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.ThrowDiceNotice, notice, 0)  # 2006
+        broadcast_scene(session.scene_id, session.channel_id, MsgId.ThrowDiceNotice, notice, source=session)
+        if not in_scene(session, session.scene_id, session.channel_id):
+            return
 
         # 广播骰子结果: 同频道 10 秒窗口内的掷骰聚在一起比大小,
         # 最大者 Win、其余 Lose(并列最大都算 Win)
         now = time.time()
-        zone_players = [
-            (s2.player_id, s2.player_name)
-            for s2 in get_session()
-            if s2.scene_id == session.scene_id and s2.channel_id == session.channel_id
-        ]
         # 收集窗口内同频道其他玩家的点数(模块内存态)
         zone_key = (session.scene_id, session.channel_id)
         _dice_zone_history[zone_key] = [
@@ -85,6 +80,4 @@ class Handler(PacketHandler):
                 ThrowDiceResult.Win if pp == max_pips else ThrowDiceResult.Lose
             )
             r.player_id = pid
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.ThrowDiceResultNotice, result, 0)  # 2008
+        broadcast_scene(session.scene_id, session.channel_id, MsgId.ThrowDiceResultNotice, result, source=session)

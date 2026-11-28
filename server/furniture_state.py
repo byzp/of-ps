@@ -60,11 +60,9 @@ def reclaim(session):
         records = getattr(session, "temp_furnitures", None)
         if not records:
             return
+        db.delete_tracked_furnitures(session.player_id, records)
         for key, item_id in tuple(records.items()):
             scene_id, channel_id, furniture_id = key
-            row = db.get_furniture(scene_id, channel_id, session.player_id, furniture_id)
-            if row:
-                db.del_furniture(scene_id, channel_id, session.player_id, furniture_id)
             detail = item_mgr.grant_single_item(
                 session.player_id,
                 item_id,
@@ -78,9 +76,7 @@ def reclaim(session):
         notice = SceneGardenFurnitureRemoveNotice(status=StatusCode.StatusCode_OK)
         notice.furniture_id = furniture_id
         notice.item_id = item_id
-        for other in scene_data.get_session():
-            if other.scene_id == scene_id and other.channel_id == channel_id:
-                other.send(MsgId.SceneGardenFurnitureRemoveNotice, notice, 0)
+        scene_data.broadcast_scene(scene_id, channel_id, MsgId.SceneGardenFurnitureRemoveNotice, notice)
 
     if pack.items and getattr(session, "running", True):
         session.send(MsgId.PackNotice, pack, 0)

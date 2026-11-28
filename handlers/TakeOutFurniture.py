@@ -78,6 +78,6 @@ class Handler(PacketHandler):
         notice.status = StatusCode.StatusCode_OK
         notice.furniture_id = req.furniture_id
         notice.item_id = details.furniture_item_id
-        for s in scene_data.get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.SceneGardenFurnitureRemoveNotice, notice, 0)
+        scene_data.broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.SceneGardenFurnitureRemoveNotice, notice, source=session
+        )

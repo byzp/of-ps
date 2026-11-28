@@ -28,7 +28,8 @@ from proto.net_pb2 import (
 )
 from server.scene_data import (
     get_session,
-    get_scene_sessions,
+    broadcast_scene,
+    in_scene,
     up_action,
     up_scene_action,
     up_chat_msg,
@@ -97,7 +98,9 @@ class _Link:
 # 加锁纪律: 持有 _lock 期间禁止调用 _kcp 的任何方法、socket 收发、
 _links = {}  # addr -> _Link
 _conv_to_addr = {}  # conv -> addr (含握手中预留的conv)
-_server_ids = {}  # server_name -> 玩家id偏移
+_remote_player_ids = {}  # (server_name, 原始玩家ID) -> 本服远程ID
+_remote_id_keys = {}
+_channel_owners = {}  # 本服可见私人频道编号 -> (所属服务器, 原始编号)
 _seen_msgs = {}  # msg.id -> time (广播去重)
 _lock = threading.Lock()
 _cache_dirty = False
@@ -115,10 +118,23 @@ except Exception:
 
 
 def _trans_id(server, pid):
+    if not pid or server == _name:
+        return pid
     with _lock:
-        if server not in _server_ids:
-            _server_ids[server] = (len(_server_ids) + 1) * 10000
-        return _server_ids[server] + pid
+        key = (server, pid)
+        if key not in _remote_player_ids:
+            # 本地账号从1000001递增；固定加10000会与本地及其他服玩家相撞。
+            value = 0x80000000 + len(_remote_player_ids)
+            if value > 0xFFFFFFFF:
+                raise OverflowError("Remote player ID space exhausted")
+            _remote_player_ids[key] = value
+            _remote_id_keys[value] = key
+        return _remote_player_ids[key]
+
+
+def is_remote_player_id(player_id):
+    with _lock:
+        return player_id in _remote_id_keys
 
 
 def _send_raw(data, addr):
@@ -186,8 +202,6 @@ def _establish_locked(link, conv, server_name, now, is_public):
         link.ever_connected = True
         _cache_dirty = True
     _conv_to_addr[conv] = link.addr
-    if server_name not in _server_ids:
-        _server_ids[server_name] = (len(_server_ids) + 1) * 10000
     queued, link.queued = link.queued, []
     return (link.addr, conv, server_name, queued, old_conv, prev_name)
 
@@ -335,7 +349,7 @@ def _pack(msg):
 
 def _unpack(data):
     msg = LinkMessage()
-    msg.ParseFromString(snappy.decompress_raw(data))
+    msg.ParseFromString(bytes(snappy.decompress_raw(data)))
     return msg
 
 
@@ -383,11 +397,31 @@ def _sub_key(scene_id, channel_id):
     return (int(scene_id) << 32) | (int(channel_id) & 0xFFFFFFFF)
 
 
+def _channel_owner(channel_id):
+    if channel_id < 1000000:
+        return "", 0
+    with _lock:
+        return _channel_owners.get(channel_id, (_name, channel_id))
+
+
+def _import_channel(origin, channel_id, owner_server="", owner_id=0):
+    """公共频道共享；私人频道必须同时携带服务器与原始编号。"""
+    if not owner_server and channel_id < 1000000:
+        return channel_id
+    owner_server, owner_id = owner_server or origin, owner_id or channel_id
+    if owner_server == _name:
+        return owner_id
+    local_id = _trans_id(owner_server, owner_id)
+    with _lock:
+        _channel_owners[local_id] = (owner_server, owner_id)
+    return local_id
+
+
 def _local_subs():
     """本服有本地玩家的场景集合"""
     subs = set()
     for s in get_session():
-        if s.player_id < 1010000:
+        if not getattr(s, "remote", False) and in_scene(s, s.scene_id, s.channel_id):
             subs.add(_sub_key(s.scene_id, s.channel_id))
     return subs
 
@@ -459,7 +493,14 @@ def _relay_data(msg):
             _kcp.send(conv, data)
 
 
-def _handle_data(origin, datas, mid, payload):
+def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
+    expected = 3 if mid == MsgId.ChatMsgNotice else 2
+    if len(datas) != expected:
+        logger.warning("Invalid scene scope from %s for message %s: %r", origin, mid, datas)
+        return
+    datas = list(datas)
+    index = 2 if mid == MsgId.ChatMsgNotice else 1
+    datas[index] = _import_channel(origin, datas[index], owner_server, owner_id)
     if mid == 1970:
         rsp = SendActionNotice()
         rsp.ParseFromString(payload)
@@ -471,13 +512,17 @@ def _handle_data(origin, datas, mid, payload):
         for d in rsp.data:
             d.player_id = _trans_id(origin, d.player_id)
             for sd in d.server_data:
-                if sd.action_type == SceneActionType.SceneActionType_ENTER:
-                    for s in get_session():
-                        if s.player_id == d.player_id:
-                            s.scene_id, s.channel_id = datas[0], datas[1]
-                            break
                 if sd.player.player_id:
                     sd.player.player_id = _trans_id(origin, sd.player.player_id)
+                for s in get_session():
+                    if s.player_id != d.player_id or not getattr(s, "remote", False):
+                        continue
+                    # 位置/副本归属只由 PLAYER 目录更新，排队到达的旧事件不能
+                    # 把已切换的玩家重新放回旧场景。
+                    if (sd.action_type == SceneActionType.SceneActionType_ENTER
+                            and in_scene(s, datas[0], datas[1])):
+                        s.scene_player.CopyFrom(sd.player)
+                    break
         up_scene_action(datas[0], datas[1], rsp)
     elif mid == 1936:
         rsp = ChatMsgNotice()
@@ -488,8 +533,7 @@ def _handle_data(origin, datas, mid, payload):
         rsp = SceneInterActionPlayStatusNotice()
         rsp.ParseFromString(payload)
         rsp.player_id = _trans_id(origin, rsp.player_id)
-        for session in get_scene_sessions(datas[0], datas[1]):
-            session.send(MsgId.SceneInterActionPlayStatusNotice, rsp, 0)
+        broadcast_scene(datas[0], datas[1], MsgId.SceneInterActionPlayStatusNotice, rsp)
     elif mid == 1980:
         rsp = SendMultipleActionCompleteNotice()
         rsp.ParseFromString(payload)
@@ -497,19 +541,18 @@ def _handle_data(origin, datas, mid, payload):
         ids = [_trans_id(origin, player_id) for player_id in rsp.action_player_ids]
         del rsp.action_player_ids[:]
         rsp.action_player_ids.extend(ids)
-        for session in get_scene_sessions(datas[0], datas[1]):
-            session.send(MsgId.SendMultipleActionCompleteNotice, rsp, 0)
+        broadcast_scene(datas[0], datas[1], MsgId.SendMultipleActionCompleteNotice, rsp)
     elif mid == MsgId.PlayMusicNoteRsp:
         rsp = PlayMusicNoteRsp.FromString(payload)
         rsp.player_id = _trans_id(origin, rsp.player_id)
-        for session in get_scene_sessions(datas[0], datas[1]):
-            session.send(MsgId.PlayMusicNoteRsp, rsp, 0)
+        broadcast_scene(datas[0], datas[1], MsgId.PlayMusicNoteRsp, rsp)
     elif mid == 1206:
         rsp = PlayerSceneSyncDataNotice()
         rsp.ParseFromString(payload)
         for d in rsp.data:
             d.player_id = _trans_id(origin, d.player_id)
-            up_recorder(datas[0], datas[1], d.player_id, d.data[0])
+            if d.data:
+                up_recorder(datas[0], datas[1], d.player_id, d.data[0])
 
 
 def _share_servers(addr):
@@ -527,7 +570,7 @@ def _share_servers(addr):
 
 def _sync_players(addr):
     for s in get_session():
-        if s.player_id < 1010000:
+        if not getattr(s, "remote", False):
             msg = _make_msg(LinkMessage.PLAYER)
             msg.player_info.CopyFrom(
                 PlayerInfo(
@@ -539,12 +582,18 @@ def _sync_players(addr):
                     avatar_id=s.avatar_id,
                     badge_id=s.badge_id,
                     scene_player=s.scene_player.SerializeToString(),
+                    channel_owner_server=_channel_owner(s.channel_id)[0],
+                    channel_owner_id=_channel_owner(s.channel_id)[1],
+                    dungeon_id=s.dungeon[0],
                 )
             )
             _send_to(msg, addr)
 
 
 def sync_player(session):
+    if not Config.LINK_OTHER_SERVER or getattr(session, "remote", False):
+        return
+    owner_server, owner_id = _channel_owner(session.channel_id)
     msg = _make_msg(LinkMessage.PLAYER)
     msg.player_info.CopyFrom(
         PlayerInfo(
@@ -556,6 +605,10 @@ def sync_player(session):
             avatar_id=session.avatar_id,
             badge_id=session.badge_id,
             scene_player=session.scene_player.SerializeToString(),
+            channel_owner_server=owner_server,
+            channel_owner_id=owner_id,
+            dungeon_id=session.dungeon[0],
+            offline=not session.running,
         )
     )
     _broadcast(msg)
@@ -572,7 +625,14 @@ def _add_remote_player(origin, info):
     with lock_session:
         for s in session_list:
             if s.player_id == session.player_id and s.running and s.logged_in:
-                return False
+                with s.scene_lock:
+                    for attr in ("player_name", "scene_id", "channel_id", "chat_channel_id",
+                                 "avatar_id", "badge_id", "dungeon", "running"):
+                        setattr(s, attr, getattr(session, attr))
+                    s.scene_player.CopyFrom(session.scene_player)
+                return True
+        if info.offline:
+            return True
         session_list.append(session)
     logger.info(f"Remote player {info.player_name}({info.player_id}) from {origin}")
     return True
@@ -633,7 +693,8 @@ def _process(data, addr):
             _broadcast(msg, exclude=msg.origin)
 
     elif msg.type == LinkMessage.DATA:
-        _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload)
+        _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload,
+                     msg.channel_owner_server, msg.channel_owner_id)
         _relay_data(msg)
 
 
@@ -830,6 +891,9 @@ def rsend(msg_id, proto_msg, datas=None):
     msg = _make_msg(LinkMessage.DATA)
     if datas:
         msg.datas.extend(datas)
+        index = 2 if msg_id == MsgId.ChatMsgNotice else 1
+        if len(datas) > index:
+            msg.channel_owner_server, msg.channel_owner_id = _channel_owner(datas[index])
     msg.msg_id = msg_id
     msg.payload = proto_msg.SerializeToString()
     # 高频的动作(1970)/位置同步(1206)只发给对该场景感兴趣的服务器;
@@ -837,6 +901,9 @@ def rsend(msg_id, proto_msg, datas=None):
     interest = None
     if msg_id in (1970, 1206) and datas and len(datas) >= 2:
         interest = _sub_key(datas[0], datas[1])
+        # 各服务器的私人频道使用本地映射号，不能拿本服编号查对端订阅。
+        if msg.channel_owner_server:
+            interest = None
     _broadcast_data(msg, interest)
 
 
@@ -858,7 +925,8 @@ class RemoteSession(GameSession):
         self.player_id = _trans_id(server_name, info.player_id)
         self.player_name = info.player_name
         self.scene_id = info.scene_id
-        self.channel_id = info.channel_id
+        self.channel_id = _import_channel(server_name, info.channel_id,
+                                          info.channel_owner_server, info.channel_owner_id)
         self.chat_channel_id = info.chat_channel_id
         self.avatar_id = info.avatar_id
         self.badge_id = info.badge_id
@@ -868,9 +936,11 @@ class RemoteSession(GameSession):
             server_name, self.scene_player.player_id
         )
         self.pos = {}
+        self.dungeon = [info.dungeon_id, 0, 0, -1]
+        self.scene_lock = threading.RLock()
         self.temp_furnitures = {}
         self.temp_furniture_lock = threading.RLock()
-        self.running = True
+        self.running = not info.offline
         self.verified = True
         self.logged_in = True
         self.remote = True

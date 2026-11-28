@@ -3,9 +3,8 @@ from network.msg_id import MsgId
 
 
 from proto.net_pb2 import PopEmojiReq, PopEmojiRsp, PopEmojiNotice, StatusCode
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene
 from utils import achieve_track
-import utils.db as db
 
 
 @packet_handler(MsgId.PopEmojiReq)
@@ -21,9 +20,9 @@ class Handler(PacketHandler):
         notice.status = StatusCode.StatusCode_OK
         notice.emoji_id = req.emoji_id
         notice.from_player_id = session.player_id
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.PopEmojiNotice, notice, 0)  # 1910
+        broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.PopEmojiNotice, notice, source=session
+        )
 
         rsp.status = StatusCode.StatusCode_OK
         # 成就: 发送任意表情

@@ -1,11 +1,10 @@
-from proto.net_pb2 import ChangeChatChannelNotice
-
 from server import scene_data as _sd
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
+from network.remote_link import sync_player
 
-from proto.net_pb2 import ChangeChatChannelReq, ChangeChatChannelRsp, StatusCode
+from proto.net_pb2 import ChangeChatChannelReq, ChangeChatChannelRsp, ChatMsgRecordInitNotice, StatusCode
 import utils.db as db
 
 
@@ -17,16 +16,15 @@ class Handler(PacketHandler):
 
         rsp = ChangeChatChannelRsp()
         rsp.status = StatusCode.StatusCode_OK
-        session.chat_channel_id = req.channel_id
         rsp.channel_id = req.channel_id
 
-        session.send(MsgId.ChangeChatChannelRsp, rsp, packet_id)  # 1930,1931
-
-        # 频道切换广播
-
-        _n = ChangeChatChannelNotice()
-        _n.status = StatusCode.StatusCode_OK
-        _n.channel_id = req.channel_id
-        for _s in _sd.get_session():
-            if _s.scene_id == session.scene_id and _s.channel_id == session.channel_id:
-                _s.send(MsgId.ChangeChatChannelNotice, _n, 0)
+        with _sd.scene_lock(session):
+            session.chat_channel_id = req.channel_id
+            session.send(MsgId.ChangeChatChannelRsp, rsp, packet_id)
+        sync_player(session)
+        # 该协议只含频道编号，向周围玩家广播会改变他人的聊天室状态。
+        history = db.get_chat_history(session.scene_id, session.channel_id, req.channel_id)
+        notice = ChatMsgRecordInitNotice(status=StatusCode.StatusCode_OK, type=1)
+        for message in history[1]["msg"]:
+            notice.msg.add(**message)
+        session.send(MsgId.ChatMsgRecordInitNotice, notice, 0)

@@ -112,6 +112,6 @@ class Handler(PacketHandler):
         _notice = SceneGardenFurnitureUpdateNotice()
         _notice.status = StatusCode.StatusCode_OK
         _notice.furniture_info.CopyFrom(rsp.furniture_details_info)
-        for _s in _sd.get_session():
-            if _s.scene_id == session.scene_id and _s.channel_id == session.channel_id:
-                _s.send(MsgId.SceneGardenFurnitureUpdateNotice, _notice, 0)
+        _sd.broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.SceneGardenFurnitureUpdateNotice, _notice, source=session
+        )

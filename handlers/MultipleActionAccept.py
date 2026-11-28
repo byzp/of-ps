@@ -10,7 +10,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils.res_loader import res
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene, in_scene
 from network.remote_link import rsend
 
 
@@ -55,10 +55,10 @@ class Handler(PacketHandler):
         notice.from_player_id = req.from_player_id
         notice.action_player_ids.append(req.from_player_id)
         notice.action_player_ids.append(session.player_id)
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.SendMultipleActionCompleteNotice, notice, 0)  # 1980
-        if session.player_id < 1010000:
+        broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.SendMultipleActionCompleteNotice, notice, source=session
+        )
+        if in_scene(session, session.scene_id, session.channel_id) and not getattr(session, "remote", False):
             rsend(
                 MsgId.SendMultipleActionCompleteNotice,
                 notice,

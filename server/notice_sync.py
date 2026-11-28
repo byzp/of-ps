@@ -17,7 +17,7 @@ from proto.net_pb2 import (
     SceneWeatherChangeNotice,
 )
 from network.msg_id import MsgId
-from network.remote_link import rsend
+from network.remote_link import rsend, sync_player, is_remote_player_id
 from server.scene_data import (
     _chat_msg as chat_msg,
     lock_chat_msg,
@@ -29,13 +29,16 @@ from server.scene_data import (
     lock_rec_list,
     _scene as scene,
     lock_scene,
-    get_scene_sessions,
+    get_session,
+    in_scene,
+    scene_lock,
+    broadcast_scene,
     start_action_workers,
     stop_action_workers,
     up_scene_action,
 )
 import utils.db as db
-from utils import weather, item_mgr as items_util, mail_rewards
+from utils import weather, item_mgr as items_util, mail_rewards, abyss_rank
 from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
@@ -84,18 +87,108 @@ def init():
 
 
 def _dispatch_action(scene_id, channel_id, notice):
-    """发送一个场景频道内的动作，并转发给对端服务器。"""
-    if notice.from_player_id < 1010000:
+    """发送前同时核对动作来源和接收者，丢弃已经离开场景的排队动作。"""
+    source = next((s for s in get_session() if s.player_id == notice.from_player_id), None)
+    if source is None or not in_scene(source, scene_id, channel_id):
+        return
+    if not getattr(source, "remote", False):
         rsend(MsgId.SendActionNotice, notice, [scene_id, channel_id])
-    for session in get_scene_sessions(scene_id, channel_id):
-        session.send(MsgId.SendActionNotice, notice, 0)
+    broadcast_scene(scene_id, channel_id, MsgId.SendActionNotice, notice)
+
+
+def _sync_scene_actions():
+    with lock_scene_action:
+        pending = {(sid, cid): list(notices)
+                   for sid, channels in scene_action.items()
+                   for cid, notices in channels.items() if notices}
+        scene_action.clear()
+    if not pending:
+        return
+    sources = {s.player_id: s for s in get_session()}
+    for (sid, cid), notices in pending.items():
+        for notice in notices:
+            filtered = ServerSceneSyncDataNotice(status=notice.status)
+            local = ServerSceneSyncDataNotice(status=notice.status)
+            for data in notice.data:
+                source = sources.get(data.player_id)
+                entry = filtered.data.add(player_id=data.player_id)
+                for event in data.server_data:
+                    if event.action_type == SceneActionType.SceneActionType_LEAVE or (
+                        source is not None and in_scene(source, sid, cid)
+                    ):
+                        entry.server_data.add().CopyFrom(event)
+                if not entry.server_data:
+                    del filtered.data[-1]
+                elif not is_remote_player_id(data.player_id):
+                    local.data.add().CopyFrom(entry)
+            if filtered.data:
+                broadcast_scene(sid, cid, MsgId.ServerSceneSyncDataNotice, filtered)
+            if local.data:
+                rsend(MsgId.ServerSceneSyncDataNotice, local, [sid, cid])
+
+
+def _sync_chat():
+    with lock_chat_msg:
+        pending = list(chat_msg)
+        chat_msg.clear()
+    if not pending:
+        return
+    sessions = get_session()
+    for room, sid, cid, notice in pending:
+        source = next((s for s in sessions if s.player_id == notice.msg.player_id), None)
+        if notice.type == ChatChannelType.ChatChannel_Default:
+            if source is None or not in_scene(source, sid, cid):
+                continue
+            broadcast_scene(sid, cid, MsgId.ChatMsgNotice, notice, exclude=notice.msg.player_id)
+        elif notice.type == ChatChannelType.ChatChannel_ChatRoom:
+            for session in sessions:
+                # 聊天室独立于场景，切换聊天室与消息入队共用场景锁。
+                with scene_lock(session):
+                    if (session.running and session.logged_in
+                            and not getattr(session, "remote", False)
+                            and session.player_id != notice.msg.player_id
+                            and session.chat_channel_id == room):
+                        session.send(MsgId.ChatMsgNotice, notice, 0)
+        else:
+            continue
+        if source is not None and not getattr(source, "remote", False):
+            rsend(MsgId.ChatMsgNotice, notice, [room, sid, cid])
+
+
+def _sync_records():
+    with lock_scene:
+        with lock_rec_list:
+            pending = []
+            for sid, cid in rec_list:
+                records = dict(scene[sid][cid])
+                scene[sid][cid].clear()
+                pending.append((sid, cid, records))
+            rec_list.clear()
+    if not pending:
+        return
+    sources = {s.player_id: s for s in get_session()}
+    for sid, cid, records in pending:
+        notice = PlayerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
+        local = PlayerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
+        for player_id, record in records.items():
+            source = sources.get(player_id)
+            if source is None or not in_scene(source, sid, cid):
+                continue
+            data = notice.data.add(player_id=player_id)
+            data.data.add().CopyFrom(record)
+            if not getattr(source, "remote", False):
+                local.data.add().CopyFrom(data)
+        if local.data:
+            rsend(MsgId.PlayerSceneSyncDataNotice, local, [sid, cid])
+        if notice.data:
+            broadcast_scene(sid, cid, MsgId.PlayerSceneSyncDataNotice, notice)
 
 
 def start_loop():
     status_code = 0
     try:
         notice_sync_loop()
-    except Exception as e:
+    except Exception:
         traceback.print_exc()
         logger.error("A fatal error occurred in notice_sync_loop! Clear and exit.")
         status_code = 1
@@ -109,6 +202,7 @@ def notice_sync_loop():
     global tod_time, game_time_seconds, _rel_time, _last_send_time, _last_stamina_sync_time
     # 允许测试或嵌入式调用直接进入同步循环，和 init() 保持相同的启动语义。
     start_action_workers(_dispatch_action, Config.ACTION_SYNC_WORKERS)
+    last_abyss_sync = 0
     while True:
         start_t = time.time()
 
@@ -152,7 +246,10 @@ def notice_sync_loop():
 
         # 清理掉线玩家和产生离开事件，这些操作不再阻塞其他场景的广播。
         for session in departed_sessions:
+            if getattr(session, "remote", False):
+                continue
             mail_rewards.recover_drops(session)
+            sync_player(session)
             db.set_players_info(
                 session.player_id, "last_login_time", int(start_t * 1000)
             )
@@ -190,80 +287,21 @@ def notice_sync_loop():
             else:
                 time_sync = False
 
-        with lock_scene_action:
-            pending_scene_actions = {
-                (scene_id, channel_id): list(channel)
-                for scene_id, scene_t in scene_action.items()
-                for channel_id, channel in scene_t.items()
-                if channel
-            }
-            scene_action.clear()
-        for session in active_sessions:
-            if time_sync:
-                rsp = ServerSceneSyncDataNotice()
-                rsp.status = StatusCode.StatusCode_OK
-                tmp = rsp.data.add().server_data.add()
-                tmp.action_type = SceneActionType.SceneActionType_TOD_UPDATE
-                tmp.tod_time = current_tod_time
-                session.send(MsgId.ServerSceneSyncDataNotice, rsp, 0)
-            for action_notice in pending_scene_actions.get(
-                (session.scene_id, session.channel_id), ()
-            ):
-                session.send(MsgId.ServerSceneSyncDataNotice, action_notice, 0)
-        for (scene_id, channel_id), notices in pending_scene_actions.items():
-            for action_notice in notices:
-                if any(data.player_id < 1010000 for data in action_notice.data):
-                    rsend(
-                        MsgId.ServerSceneSyncDataNotice,
-                        action_notice,
-                        [scene_id, channel_id],
-                    )
+        if start_t - last_abyss_sync >= 60:
+            abyss_rank.sync_online(active_sessions, now=start_t)
+            last_abyss_sync = start_t
 
-        with lock_chat_msg:
-            pending_chat = list(chat_msg)
-            chat_msg.clear()
-        for session in active_sessions:
-            for msg in pending_chat:
-                if msg[3].msg.player_id == session.player_id:
-                    continue
-                match msg[3].type:
-                    case ChatChannelType.ChatChannel_Default:
-                        if session.scene_id == msg[1] and session.channel_id == msg[2]:
-                            session.send(MsgId.ChatMsgNotice, msg[3], 0)
-                    case ChatChannelType.ChatChannel_ChatRoom:
-                        if session.chat_channel_id == msg[0]:
-                            session.send(MsgId.ChatMsgNotice, msg[3], 0)
-        for msg in pending_chat:
-            if msg[3].msg.player_id < 1010000:
-                rsend(MsgId.ChatMsgNotice, msg[3], [msg[0], msg[1], msg[2]])
-
-        with lock_scene:
-            with lock_rec_list:
-                pending_records = []
-                for scene_id, channel_id in rec_list:
-                    records = dict(scene[scene_id][channel_id])
-                    scene[scene_id][channel_id].clear()
-                    pending_records.append((scene_id, channel_id, records))
-                rec_list.clear()
-        for scene_id, channel_id, records in pending_records:
-            rsp = PlayerSceneSyncDataNotice()
-            rsp.status = StatusCode.StatusCode_OK
-            remote_records = []
-            for player_id, record in records.items():
-                if player_id < 1010000:
-                    tmp = rsp.data.add()
-                    tmp.player_id = player_id
-                    tmp.data.add().CopyFrom(record)
-                else:
-                    remote_records.append((player_id, record))
-            rsend(1206, rsp, [scene_id, channel_id])
-            for player_id, record in remote_records:
-                tmp = rsp.data.add()
-                tmp.player_id = player_id
-                tmp.data.add().CopyFrom(record)
+        if time_sync:
+            rsp = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
+            tmp = rsp.data.add().server_data.add()
+            tmp.action_type = SceneActionType.SceneActionType_TOD_UPDATE
+            tmp.tod_time = current_tod_time
             for session in active_sessions:
-                if session.scene_id == scene_id and session.channel_id == channel_id:
-                    session.send(MsgId.PlayerSceneSyncDataNotice, rsp, 0)
+                if session.logged_in and session.running:
+                    session.send(MsgId.ServerSceneSyncDataNotice, rsp, 0)
+        _sync_scene_actions()
+        _sync_chat()
+        _sync_records()
 
         if start_t - _last_stamina_sync_time > STAMINA_INTERVAL:
             threading.Thread(

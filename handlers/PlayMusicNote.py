@@ -10,7 +10,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from utils.res_loader import res
-from server.scene_data import get_scene_sessions
+from server.scene_data import broadcast_scene, in_scene
 from network.remote_link import rsend
 
 
@@ -39,10 +39,10 @@ class Handler(PacketHandler):
         rsp.music_note_id = req.music_note_id
         rsp.start_time = start_time
         session.send(MsgId.PlayMusicNoteRsp, rsp, packet_id)  # 2673,2674
-        for other in get_scene_sessions(session.scene_id, session.channel_id):
-            if other.player_id != session.player_id:
-                other.send(MsgId.PlayMusicNoteRsp, rsp, 0)
-        rsend(MsgId.PlayMusicNoteRsp, rsp, [session.scene_id, session.channel_id])
+        broadcast_scene(session.scene_id, session.channel_id, MsgId.PlayMusicNoteRsp, rsp,
+                        source=session, exclude=session.player_id)
+        if in_scene(session, session.scene_id, session.channel_id):
+            rsend(MsgId.PlayMusicNoteRsp, rsp, [session.scene_id, session.channel_id])
 
         # 乐谱播放通过2674广播；23号场景动作只用于更换乐器。
         if req.music_note_id:

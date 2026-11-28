@@ -37,10 +37,6 @@ class Config:
     DUNGEON_REWARD_MULTIPLIERS = (1, 2, 3)
     # 秘境 CoinInfos 收集点的固定奖励，官服 CollectCoinRsp 为106×1。
     DUNGEON_COIN_REWARD = (106, 1)
-    # 副本生命周期请求按连接收包顺序执行：避免END/Finish/Exit互相抢跑。
-    DUNGEON_ORDERED_MESSAGE_IDS = (1331, 1333, 1335, 1337, 1339, 1341, 1343, 1347, 1353)
-    # 仅身处副本时串行的点位事件；世界中的击杀和开箱保持原分发方式。
-    DUNGEON_POINT_MESSAGE_IDS = (1745, 1747, 1851)
     # 特训掉落数量按难度递增，封顶 6。
     DUNGEON_DROP_COUNTS_BY_TIER = (1, 2, 3, 4, 5, 6)
 

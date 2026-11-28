@@ -1,4 +1,3 @@
-import json as _json
 
 from proto.net_pb2 import Character as PbChar
 
@@ -24,27 +23,18 @@ from server import scene_data
 """
 # 放置角色到花园家具 2625 2626(广播 2628)
 # 校验: 家具已摆放/角色已拥有/不在当前队伍/座位未被占/角色未被他座占用
-# 持久化: kv ns=garden key=placements  {"furniture_id:seat_id": character_id}
+# 持久化: garden_placements 表  {"furniture_id:seat_id": character_id}
 # 进花园/查花园信息时由 replay_placements 重放通知
 """
 
 
 def load_placements(player_id):
 
-    raw = db.get_kv(player_id, "garden", "placements", b"")
-    if not raw:
-        return {}
-    return _json.loads(raw.decode())
+    return db.get_placements(player_id)
 
 
 def save_placements(player_id, placements):
-
-    db.set_kv(
-        player_id,
-        "garden",
-        "placements",
-        _json.dumps(placements).encode(),
-    )
+    db.set_placements(player_id, placements)
 
 
 def _placed_notice(player_id, character_id, furniture_id, seat_id, remove=False):
@@ -98,11 +88,11 @@ class Handler(PacketHandler):
 
         if req.is_remove:
             removed = placements.pop(seat_key, None)
-            save_placements(session.player_id, placements)
             if removed is None:
                 rsp.status = StatusCode.StatusCode_FURNITURE_NOT_EXIST
                 session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
                 return
+            db.remove_placement(session.player_id, req.furniture_id, req.seat_id)
         elif req.character_id:
             # 家具必须已摆放在花园中
             furniture_row = db.get_furniture(
@@ -150,7 +140,9 @@ class Handler(PacketHandler):
                 session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
                 return
             placements[seat_key] = req.character_id
-            save_placements(session.player_id, placements)
+            db.set_placement(
+                session.player_id, req.furniture_id, req.seat_id, req.character_id
+            )
         else:
             rsp.status = StatusCode.StatusCode_BAD_REQ
             session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
@@ -166,6 +158,6 @@ class Handler(PacketHandler):
             req.seat_id,
             remove=req.is_remove,
         )
-        for s in scene_data.get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.GardenPlaceCharacterNotice, notice, 0)
+        scene_data.broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.GardenPlaceCharacterNotice, notice, source=session
+        )

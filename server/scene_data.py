@@ -2,6 +2,7 @@ import logging
 import queue
 import threading
 from collections import defaultdict
+from contextlib import nullcontext
 from typing import Any, Dict, Optional, List
 
 logger = logging.getLogger(__name__)
@@ -166,17 +167,45 @@ def stop_action_workers(drain: bool = False) -> None:
         _action_worker_count = 0
 
 
+def scene_lock(session):
+    """保护目的地切换与场景消息入发送队列之间的边界。"""
+    lock = getattr(session, "scene_lock", None)
+    return lock if lock is not None else nullcontext()
+
+
+def in_scene(session, scene_id: int, channel_id: int) -> bool:
+    dungeon = getattr(session, "dungeon", None)
+    return (
+        session.running and session.logged_in
+        and not (dungeon and dungeon[0])
+        and session.scene_id == scene_id and session.channel_id == channel_id
+    )
+
+
 def get_scene_sessions(scene_id: int, channel_id: int) -> List[Any]:
     """获取指定场景频道的在线会话快照，避免广播线程持有全局会话锁发送数据。"""
     with lock_session:
         return [
             session
             for session in _session_list
-            if session.running
-            and session.logged_in
-            and session.scene_id == scene_id
-            and session.channel_id == channel_id
+            if in_scene(session, scene_id, channel_id)
         ]
+
+
+def send_scene(session, scene_id, channel_id, msg_id, notice):
+    """发送前再次核对接收者，切场景响应之后不允许旧场景消息入队。"""
+    with scene_lock(session):
+        if in_scene(session, scene_id, channel_id) and not getattr(session, "remote", False):
+            session.send(msg_id, notice, 0)
+
+
+def broadcast_scene(scene_id, channel_id, msg_id, notice, *, source=None, exclude=None):
+    """场景广播统一按二元组隔离；副本内的玩家既不发送也不接收外部场景消息。"""
+    if source is not None and not in_scene(source, scene_id, channel_id):
+        return
+    for session in get_scene_sessions(scene_id, channel_id):
+        if session.player_id != exclude:
+            send_scene(session, scene_id, channel_id, msg_id, notice)
 
 
 def up_scene_action(scene_id: int, channel_id: int, action: Any) -> None:
@@ -211,11 +240,10 @@ def get_channel_id(player_id: int) -> Optional[int]:
 
 def get_scene_player(scene_id, channel_id):
     players = []
-    with lock_session:
-        for session in _session_list:
-            if session.running == False or session.logged_in == False:
-                continue
-            if session.scene_id == scene_id and session.channel_id == channel_id:
-                # 获取所有同场景玩家
-                players.append(session.scene_player)
-        return players
+    for session in get_scene_sessions(scene_id, channel_id):
+        with scene_lock(session):
+            if in_scene(session, scene_id, channel_id):
+                player = type(session.scene_player)()
+                player.CopyFrom(session.scene_player)
+                players.append(player)
+    return players

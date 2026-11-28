@@ -9,7 +9,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 import utils.garden_state as garden_state
-from server.scene_data import get_session
+from server.scene_data import broadcast_scene
 
 """
 # 应用家具布置方案 2617 2618 -> 2614
@@ -27,7 +27,7 @@ class Handler(PacketHandler):
 
         scheme = garden_state.get_scheme(session.player_id, req.scheme_id)
         if scheme is None:
-            # 方案不存在(内存态, 重启后丢失)
+            # 方案不存在。
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(
                 MsgId.GardenFurnitureApplySchemeRsp, rsp, packet_id
@@ -36,31 +36,21 @@ class Handler(PacketHandler):
 
         rsp.status = StatusCode.StatusCode_OK
 
-        # 清空当前场景内自己放置的家具
-        for row in db.get_furniture(session.scene_id, session.channel_id):
-            if row[2] == session.player_id:
-                db.del_furniture(
-                    session.scene_id, session.channel_id, session.player_id, row[3]
-                )
+        db.replace_furnitures(
+            session.scene_id, session.channel_id, session.player_id, scheme["furnitures"]
+        )
 
         # 写回方案快照
         notice = GardenFurnitureBatchUpdateNotice()
         notice.status = StatusCode.StatusCode_OK
         notice.player_id = session.player_id
         for furniture_id, blob in scheme["furnitures"]:
-            db.set_furniture(
-                session.scene_id,
-                session.channel_id,
-                session.player_id,
-                furniture_id,
-                blob,
-            )
             notice.new_furniture_list.add().ParseFromString(blob)
         notice.furniture_point_num = len(scheme["furnitures"])
 
         session.send(MsgId.GardenFurnitureApplySchemeRsp, rsp, packet_id)  # 2617,2618
 
         # 通知同场景频道玩家家具批量更新
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.GardenFurnitureBatchUpdateNotice, notice, 0)  # 2614
+        broadcast_scene(
+            session.scene_id, session.channel_id, MsgId.GardenFurnitureBatchUpdateNotice, notice, source=session
+        )

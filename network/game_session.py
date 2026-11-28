@@ -57,6 +57,7 @@ class GameSession:
         "_ordered_tail",
         "_auth_packet_pending",
         "packet_order_lock",
+        "scene_lock",
         # 玩家状态
         "player_id",
         "player_name",
@@ -75,6 +76,8 @@ class GameSession:
         "color_data",
         "fishing",
         "dungeon",
+        "abyss_bonus_type",
+        "abyss_rank",
         "quests",
         "running",
         "verified",
@@ -106,6 +109,7 @@ class GameSession:
         self._ordered_tail = None
         self._auth_packet_pending = False
         self.packet_order_lock = threading.Lock()
+        self.scene_lock = threading.RLock()
 
         self.player_id = 0
         self.player_name = ""
@@ -124,6 +128,8 @@ class GameSession:
         self.color_data = [None, None, PosColor()]
         self.fishing = False
         self.dungeon = [0, 0, 0, -1]
+        self.abyss_bonus_type = None
+        self.abyss_rank = 0
         self.quests = {}
 
         self.running = True

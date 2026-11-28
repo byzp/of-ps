@@ -13,38 +13,16 @@ from proto.net_pb2 import (
     SendChatMsgRsp,
     StatusCode,
 )
-from server.scene_data import up_chat_msg
-
-import pickle
+from server.scene_data import up_chat_msg, in_scene
 
 import utils.db as db
 from utils.res_loader import res
 
 
-def append_chat_history(msg_type: int, msg: dict, pair_key: str = ""):
-    if pair_key:
-        # 私聊: 按双方 id 排序成对存储, 每对保留 50 条
-        raw = db.get_kv(0, "chat_private", pair_key, b"")
-        history = pickle.loads(raw) if raw else []
-        history.append(msg)
-        db.set_kv(
-            0,
-            "chat_private",
-            pair_key,
-            pickle.dumps(history[-Config.CHAT_HISTORY_MAX :]),
-        )
+def append_chat_history(msg_type: int, msg: dict, pair_key: str = "", *, scene_id=0, channel_id=0):
+    if not pair_key and msg_type not in Config.PUBLIC_CHANNELS:
         return
-    if msg_type not in Config.PUBLIC_CHANNELS:
-        return
-    raw = db.get_kv(0, "chat_history", str(msg_type), b"")
-    history = pickle.loads(raw) if raw else []
-    history.append(msg)
-    db.set_kv(
-        0,
-        "chat_history",
-        str(msg_type),
-        pickle.dumps(history[-Config.CHAT_HISTORY_MAX :]),
-    )
+    db.append_chat_history(msg_type, msg, pair_key, scene_id=scene_id, channel_id=channel_id)
 
 
 @packet_handler(MsgId.SendChatMsgReq)
@@ -54,6 +32,11 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         rsp = SendChatMsgRsp()
+        if (req.type == ChatChannelType.ChatChannel_Default
+                and not in_scene(session, session.scene_id, session.channel_id)):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.SendChatMsgRsp, rsp, packet_id)
+            return
 
         # 聊天表情须在 Chat.chat_emotion 配置内(0=无); 校验须先于广播
         _emo = {
@@ -104,6 +87,9 @@ class Handler(PacketHandler):
                 "send_time": tmp.msg.send_time,
             },
             pair_key,
+            scene_id=session.scene_id,
+            channel_id=(session.chat_channel_id if req.type == ChatChannelType.ChatChannel_ChatRoom
+                        else session.channel_id),
         )
 
         rsp = SendChatMsgRsp()

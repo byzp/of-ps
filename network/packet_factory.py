@@ -24,9 +24,12 @@ id_to_name = {
 class PacketFactory:
     _handlers: Dict[int, PacketHandler] = {}
     _executor: AutoScalingExecutor = None
-
-    # 需要同步处理的
-    _SYNC_CMDS = frozenset((1001, 1003, 1005))
+    _SCENE_OBJECT_CMDS = frozenset((
+        MsgId.PlaceFurnitureReq, MsgId.TakeOutFurnitureReq,
+        MsgId.GardenFurnitureApplySchemeReq, MsgId.GardenFurnitureRemoveAllReq,
+        MsgId.GardenPlaceCharacterReq, MsgId.SetRoomDecorReq,
+        MsgId.PlaceCampFireReq, MsgId.RemoveCampFireReq, MsgId.PlaceMoonSpotReq,
+    ))
 
     @classmethod
     def initialize_handlers(cls, package_name: str):
@@ -50,7 +53,7 @@ class PacketFactory:
 
             logger.info(f"Registered {len(cls._handlers)} handlers in total")
 
-        except Exception as e:
+        except Exception:
             exception_traceback = traceback.format_exc()
             logger.error(f"Failed to register handlers: {exception_traceback}")
 
@@ -87,11 +90,9 @@ class PacketFactory:
 
     @classmethod
     def is_ordered_packet(cls, msg_id: int, session) -> bool:
-        return (
-            msg_id in cls._SYNC_CMDS
-            or msg_id in Config.DUNGEON_ORDERED_MESSAGE_IDS
-            or (session.dungeon[0] and msg_id in Config.DUNGEON_POINT_MESSAGE_IDS)
-        )
+        # 同一连接依次处理：否则切场景可能抢在先收到的位置/交互请求前执行，
+        # 将旧场景的数据写进新频道。不同连接仍由线程池并行执行。
+        return True
 
     @classmethod
     def _submit_ordered(cls, msg_id, data, packet_id, session, compressed):
@@ -144,6 +145,8 @@ class PacketFactory:
         session,
         compressed: bool,
     ):
+        if not getattr(session, "running", True):
+            return
         if compressed:
             try:
                 data = bytes(snappy.decompress_raw(data))
@@ -151,6 +154,14 @@ class PacketFactory:
                 logger.warning("Invalid compressed packet from %s", session.address)
                 session.close()
                 return
+
+        dungeon = getattr(session, "dungeon", None)
+        if dungeon and dungeon[0] and msg_id in cls._SCENE_OBJECT_CMDS:
+            # 副本会话保留返回用的外部场景编号；禁止把副本中的物件请求
+            # 写入返回场景的共享家具/篝火/祈愿石表。
+            response_class = getattr(net_pb2, id_to_name[msg_id + 1])
+            session.send(msg_id + 1, response_class(status=net_pb2.StatusCode_BAD_REQ), packet_id)
+            return
 
         handler = cls._handlers.get(msg_id)
 
