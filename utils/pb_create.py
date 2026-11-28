@@ -1056,7 +1056,15 @@ def make_SceneDataNotice(session):
         data.scene_garden_data.access_player_num = visits
         data.scene_garden_data.left_like_num = garden_state.get_like_left(session.player_id, owner_id)
         owner = db.get_players_info(owner_id, "player_name")
-        data.scene_garden_data.garden_name = owner[0] or "" if owner else ""
+        if owner:
+            data.scene_garden_data.garden_name = owner[0] or ""
+        else:
+            owner_session = next(
+                (other for other in scene_data.get_session() if other.player_id == owner_id),
+                None,
+            )
+            if owner_session is not None:
+                data.scene_garden_data.garden_name = owner_session.player_name
     unlocked_flags = flag_state.visible_ids(session.player_id)
     for m in flag_config.flag_rows():
         if m.get("scene_i_d") != session.scene_id:

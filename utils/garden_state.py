@@ -157,12 +157,8 @@ def get_garden_password(player_id):
 
 
 def channel_owner_id(session):
-    """玩家花园频道使用主人 ID；兼容旧版共享默认频道。"""
-    owner = (
-        db.get_players_info(session.channel_id, "player_id")
-        if session.channel_id else None
-    )
-    return session.channel_id if owner else session.player_id
+    """花园频道ID就是主人ID，不能因主人记录缺失回退为访客自己。"""
+    return session.channel_id
 
 
 def consume_like(player_id, target_player_id):
