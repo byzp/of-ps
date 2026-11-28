@@ -73,6 +73,7 @@ class GameSession:
         "drop_lock",
         "temp_furnitures",
         "temp_furniture_lock",
+        "gomoku_single_result",
         "color_data",
         "fishing",
         "dungeon",
@@ -125,6 +126,7 @@ class GameSession:
         self.drop_lock = threading.RLock()
         self.temp_furnitures = {}
         self.temp_furniture_lock = threading.RLock()
+        self.gomoku_single_result = None
         self.color_data = [None, None, PosColor()]
         self.fishing = False
         self.dungeon = [0, 0, 0, -1]
