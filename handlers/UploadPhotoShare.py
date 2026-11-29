@@ -16,9 +16,8 @@ class Handler(PacketHandler):
 
         rsp = UploadPhotoShareRsp()
 
-        head = 0
-        character_id = 0
         head, character_id = db.get_players_info(session.player_id, "head,character_id")
+        appearance = photo_share.appearance_snapshot(session, character_id)
 
         record = {
             "player_id": session.player_id,
@@ -35,8 +34,9 @@ class Handler(PacketHandler):
             "likes": set(),
             "favorites": set(),
             "dye_download_total": 0,
-            "character_id": character_id or 0,
-            "weapon_id": 0,  # 拍照时的武器/时装快照客户端未上报, 置 0
+            "character_id": appearance.character_id,
+            "weapon_id": appearance.weapon_id,
+            "appearance": appearance.SerializeToString(),
         }
         stored = photo_share.upload(record, req.file)
         if stored is None:

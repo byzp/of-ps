@@ -21,6 +21,6 @@ class Handler(PacketHandler):
             session.send(MsgId.PhotoShareDetailRsp, rsp, packet_id)
             return
         rsp.status = StatusCode.StatusCode_OK
-        photo_share.fill_detail(rsp.info, record)
+        photo_share.fill_detail(rsp.info, record, session.player_id)
 
         session.send(MsgId.PhotoShareDetailRsp, rsp, packet_id)  # 2557,2558

@@ -3,13 +3,34 @@
 from pathlib import Path
 
 from config import Config
-from proto.net_pb2 import PhotoOperateType, StatusCode
-from utils import db
+from proto.net_pb2 import PhotoDetailInfo, PhotoOperateType, StatusCode
+from utils import db, pb_create
 
 
 def photo_path(code):
     """上传与HTTP读取共用路径，bin文件中保存原始WebP字节。"""
     return Path(Config.PHOTO_STORAGE_DIR).resolve() / f"{int(code)}.bin"
+
+
+def appearance_snapshot(session, character_id):
+    """按当前领队及其使用中的衣装、染色方案构造不可随换装变化的快照。"""
+    scene_leader = session.scene_player.team.char1
+    character_id = scene_leader.char_id or character_id
+    character = pb_create.make_SceneTeam(session.player_id, [character_id]).char1
+    info = PhotoDetailInfo(
+        character_id=character.char_id, weapon_id=character.weapon_id,
+        badge=character.character_appearance.badge or Config.DEFAULT_BADGE_ID,
+    )
+    preset = character.outfit_preset
+    for field, outfit_id in preset.ListFields():
+        if field.type != field.TYPE_UINT32 or not outfit_id:
+            continue
+        dye_field = {"clothes": "cloth_dye_scheme", "ornament": "orn_dye_scheme"}.get(
+            field.name, field.name + "_dye_scheme",
+        )
+        outfit = info.outfits.add(outfit_id=outfit_id)
+        outfit.dye_schemes.CopyFrom(getattr(preset, dye_field))
+    return info
 
 
 @db.operation
@@ -35,7 +56,7 @@ def fill_preview(info, record):
     info.status = 1  # AuditStatus_SUCCESS
 
 
-def fill_detail(info, record):
+def fill_detail(info, record, viewer_id=None):
     for field in ("code", "player_id", "player_name", "head", "upload_time", "title",
                   "tag1", "tag2", "tag3", "likes_total", "favorite_total",
                   "dye_download_total", "likes_status", "favorite_status",
@@ -44,6 +65,15 @@ def fill_detail(info, record):
     info.player_label = record["player_id"]
     if record["camera_param"]:
         info.camera_param.ParseFromString(record["camera_param"])
+    appearance = db.get_photo_appearance(record["code"])
+    if appearance is not None:
+        snapshot = PhotoDetailInfo.FromString(appearance)
+        info.badge = snapshot.badge
+        info.outfits.extend(snapshot.outfits)
+    # outfit_ids是查看者已复制过的衣装，不是照片所穿衣装列表。
+    info.outfit_ids.extend(db.get_photo_dye_downloads(
+        record["code"], record["player_id"] if viewer_id is None else viewer_id,
+    ))
     info.status = 1  # AuditStatus_SUCCESS
 
 

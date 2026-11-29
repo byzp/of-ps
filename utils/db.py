@@ -3345,6 +3345,26 @@ def save_social_photo(record):
     for table, field in (("photo_likes", "likes"), ("photo_favorites", "favorites")):
         _delete(table, {"share_code": code})
         _put_many(table, ("share_code", "player_id"), (), ((code, pid) for pid in record[field]))
+    if "appearance" in record:
+        _put("photo_appearances", {"share_code": code}, {"appearance_blob": record["appearance"]})
+
+
+def get_photo_appearance(code):
+    """返回照片发布时的PhotoDetailInfo外观快照；旧照片没有快照时返回None。"""
+    return _value("photo_appearances", "appearance_blob", {"share_code": str(code)}, None)
+
+
+def get_photo_dye_downloads(code, player_id):
+    return [row[0] for row in db.execute(
+        "SELECT outfit_id FROM photo_dye_downloads WHERE share_code=? AND player_id=? ORDER BY outfit_id",
+        (str(code), player_id),
+    ).fetchall()]
+
+
+@operation
+def record_photo_dye_download(code, player_id, outfit_id):
+    _put("photo_dye_downloads", {"share_code": str(code), "player_id": player_id, "outfit_id": outfit_id}, {})
+    add_photo_dye_download(code)
 
 
 def next_photo_code():

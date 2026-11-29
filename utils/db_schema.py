@@ -291,6 +291,21 @@ CREATE TABLE IF NOT EXISTS photo_shares (
     FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS photo_appearances (
+    share_code TEXT PRIMARY KEY NOT NULL,
+    appearance_blob BLOB NOT NULL,
+    FOREIGN KEY(share_code) REFERENCES photo_shares(share_code) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS photo_dye_downloads (
+    share_code TEXT NOT NULL,
+    player_id INTEGER NOT NULL,
+    outfit_id INTEGER NOT NULL,
+    PRIMARY KEY(share_code, player_id, outfit_id),
+    FOREIGN KEY(share_code) REFERENCES photo_shares(share_code) ON DELETE CASCADE,
+    FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS redeem_codes (
     code TEXT PRIMARY KEY NOT NULL,
     code_type TEXT DEFAULT 'redeem',
