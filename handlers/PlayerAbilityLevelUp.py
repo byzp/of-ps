@@ -18,7 +18,7 @@ from utils import achieve_track, player_ability
 level_info: [{level, cost_item_i_d, cost_count, reward_item_i_d}, ...]
 升到 level N 扣 cost_item_i_d x cost_count(如 ability 1010 升1级 -> 水晶103 x10),
 超出 level_info 最高级返回 ABILITY_LEVEL_LIMIT。
-等级持久化: player_abilities；解锁道具也允许尚未建立等级行的能力首次升级。
+等级持久化: player_abilities；星云树能力须激活节点后才能升级。
 """
 
 
@@ -43,7 +43,9 @@ class Handler(PacketHandler):
             return
 
         saved_level = db.get_ability_level(session.player_id, req.ability_id)
-        if saved_level is None and item_mgr.get_num(session.player_id, int(cfg["need_item_i_d"])) <= 0:
+        if (req.ability_id not in player_ability.unlocked_configs(session.player_id)
+                or (saved_level is None and item_mgr.get_num(
+                    session.player_id, int(cfg["need_item_i_d"])) <= 0)):
             rsp.status = StatusCode.StatusCode_ABILITY_NOT_UNLOCK
             rsp.ability.ability_id = req.ability_id
             session.send(MsgId.PlayerAbilityLevelUpRsp, rsp, packet_id)
