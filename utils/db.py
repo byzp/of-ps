@@ -22,6 +22,7 @@ from proto.net_pb2 import (
     Achieve,
     QuestStatus,
     StatusCode,
+    FriendStatus,
     MailBriefData,
     LifeBaseInfo,
     Chapter,
@@ -774,6 +775,38 @@ def init_friend(player_id, friend_id):
         "INSERT OR IGNORE INTO friend (player_id, friend_id) VALUES (?, ?)",
         (friend_id, player_id),
     )
+
+
+@operation
+def accept_friend_request(player_id, friend_id):
+    """原子确认收到的申请，双方关系同时变为好友；无申请时返回False。"""
+    incoming = get_friend_info(player_id, friend_id, "friend_status")[0]
+    outgoing = get_friend_info(friend_id, player_id, "friend_status")[0]
+    if incoming != FriendStatus.FriendStatus_APPLY or outgoing == FriendStatus.FriendStatus_BLACK:
+        return False
+    init_friend(player_id, friend_id)
+    set_friend_info(player_id, friend_id, "friend_status", FriendStatus.FriendStatus_FRIEND)
+    set_friend_info(friend_id, player_id, "friend_status", FriendStatus.FriendStatus_FRIEND)
+    return True
+
+
+@operation
+def request_friend(player_id, friend_id):
+    """返回(响应状态, 是否已成为好友)；互相申请直接确认已有申请。"""
+    incoming = get_friend_info(player_id, friend_id, "friend_status")[0]
+    outgoing = get_friend_info(friend_id, player_id, "friend_status")[0]
+    if FriendStatus.FriendStatus_BLACK in (incoming, outgoing):
+        return StatusCode.StatusCode_FRIEND_BLACK, False
+    if FriendStatus.FriendStatus_FRIEND in (incoming, outgoing):
+        return StatusCode.StatusCode_FRIEND_EXIST, False
+    if incoming == FriendStatus.FriendStatus_APPLY:
+        accepted = accept_friend_request(player_id, friend_id)
+        return StatusCode.StatusCode_OK, accepted
+    if outgoing == FriendStatus.FriendStatus_APPLY:
+        return StatusCode.StatusCode_FRIEND_APPLY_EXIST, False
+    init_friend(player_id, friend_id)
+    set_friend_info(friend_id, player_id, "friend_status", FriendStatus.FriendStatus_APPLY)
+    return StatusCode.StatusCode_OK, False
 
 
 def del_friend_info(

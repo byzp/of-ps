@@ -11,8 +11,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from server.scene_data import get_session
-from utils import achieve_track
+from utils import friend_state
 
 
 @packet_handler(MsgId.FriendHandleReq)
@@ -39,24 +38,10 @@ class Handler(PacketHandler):
                     rsp1 = FriendHandleNotice()
                     rsp1.status = StatusCode.StatusCode_OK
                     if req.is_agree:
-                        # 双方添加好友
-                        db.set_friend_info(
-                            req.player_id, session.player_id, "friend_status", 2
-                        )
-                        db.set_friend_info(
-                            session.player_id, req.player_id, "friend_status", 2
-                        )
-
-                        # 成就: 交1名新朋友
-                        achieve_track.report(session, "new_friend")
-                        rsp1.type = FriendHandleType.FriendHandleType_ADD
-                        rsp1.target_player_id = req.player_id
-                        session.send(MsgId.FriendHandleNotice, rsp1, 0)
-                        for s in get_session():
-                            if s.player_id == req.player_id:
-                                rsp1.target_player_id = session.player_id
-                                s.send(MsgId.FriendHandleNotice, rsp1, 0)
-                                break
+                        if db.accept_friend_request(session.player_id, req.player_id):
+                            friend_state.notify_accepted(session, req.player_id)
+                        else:
+                            rsp.status = StatusCode.StatusCode_FRIEND_NOT_APPLY
                     else:
                         db.set_friend_info(
                             session.player_id, req.player_id, "friend_status", 0
