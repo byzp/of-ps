@@ -4,6 +4,7 @@ from network.msg_id import MsgId
 
 from proto.net_pb2 import EmotionMoonInteractReq, EmotionMoonInteractRsp, StatusCode
 import utils.db as db
+from utils import daily_moon, refresh
 
 
 @packet_handler(MsgId.EmotionMoonInteractReq)
@@ -12,13 +13,14 @@ class Handler(PacketHandler):
         req = EmotionMoonInteractReq()
         req.ParseFromString(data)
 
-        # 交互状态持久化(kv ns=emotion_moons)
-        raw = db.get_collectibles(session.player_id, 'emotion_moon')
-        ids = {str(value) for value in raw}
-        ids.add(str(req.emotion_moon_id))
-        db.add_collectible(session.player_id, 'emotion_moon', req.emotion_moon_id)
-
         rsp = EmotionMoonInteractRsp()
+        day = refresh.day_index()
+        scene = daily_moon.scene_id(req.emotion_moon_id)
+        if req.emotion_moon_id not in daily_moon.active_ids(scene, day):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.EmotionMoonInteractRsp, rsp, packet_id)
+            return
+        db.mark_emotion_moon_interacted(session.player_id, day, req.emotion_moon_id)
         rsp.status = StatusCode.StatusCode_OK
         rsp.info.moon_id = req.emotion_moon_id
         rsp.info.interacted = True

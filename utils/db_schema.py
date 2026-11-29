@@ -449,6 +449,14 @@ CREATE TABLE IF NOT EXISTS player_collectibles (
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS emotion_moon_daily (
+    player_id INTEGER NOT NULL,
+    day INTEGER NOT NULL,
+    moon_id INTEGER NOT NULL,
+    PRIMARY KEY(player_id, day, moon_id),
+    FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS player_flags (
     player_id INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('scene_flags','manual_flags')),

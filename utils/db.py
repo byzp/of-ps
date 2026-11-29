@@ -2612,6 +2612,14 @@ def add_collectible(player_id, kind, collectible_id):
     )
 
 
+def get_emotion_moon_interactions(player_id, day):
+    return {row[0] for row in _rows("emotion_moon_daily", ("moon_id",), {"player_id": player_id, "day": day})}
+
+
+def mark_emotion_moon_interacted(player_id, day, moon_id):
+    _put("emotion_moon_daily", {"player_id": player_id, "day": day, "moon_id": moon_id}, {})
+
+
 def get_flags(player_id, kind):
     return {
         row[0]
