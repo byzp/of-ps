@@ -1,3 +1,6 @@
+import time
+
+from config import Config
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -49,4 +52,8 @@ class Handler(PacketHandler):
         )
         # DungeonOperate uses this phase to distinguish the first team from the lower half.
         session.dungeon[3] = 1
+        session.abyss_start_ready_at = (
+            time.monotonic() + Config.ABYSS_LOWER_START_PROTECTION_SECONDS
+        )
+        session.abyss_pending_start = None
         session.send(MsgId.AbyssTeamSwitchRsp, rsp, packet_id)

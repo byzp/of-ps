@@ -2,6 +2,7 @@ from utils import achieve_track, dungeon_state, abyss_rank
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
+import threading
 import time
 
 from proto.net_pb2 import DungeonOperateReq, DungeonOperateRsp, StatusCode, DungeonData
@@ -38,6 +39,24 @@ class Handler(PacketHandler):
         rsp = DungeonOperateRsp()
         rsp.status = StatusCode.StatusCode_OK
         abyss = dungeon_state.abyss_stage(session.dungeon[0]) is not None
+        if (
+            abyss
+            and session.dungeon[3] == 1
+            and req.operate_type == DungeonOperateReq.START
+        ):
+            remaining = getattr(session, "abyss_start_ready_at", 0) - time.monotonic()
+            if remaining > 0:
+                pending = getattr(session, "abyss_pending_start", None)
+                if pending is None:
+                    pending = {"dungeon": session.dungeon, "requests": []}
+                    session.abyss_pending_start = pending
+                    timer = threading.Timer(
+                        remaining, self._start_after_protection, args=(session, pending)
+                    )
+                    timer.daemon = True
+                    timer.start()
+                pending["requests"].append((data, packet_id))
+                return
         if abyss:
             mode = getattr(session, "abyss_bonus_type", None)
             if mode is None and req.operate_type == DungeonOperateReq.START:
@@ -80,3 +99,17 @@ class Handler(PacketHandler):
 
             # 评价星数是累计型成就，按本次结算实际星数增加。
             achieve_track.report(session, "dungeon_rating", amount=rsp.star)
+
+    def _start_after_protection(self, session, pending):
+        # 等待不占包处理线程；退出、重试、重新切队或断线后丢弃旧回调。
+        with dungeon_state.player_lock(session.player_id):
+            if (
+                session.abyss_pending_start is not pending
+                or not session.running
+                or session.dungeon is not pending["dungeon"]
+                or session.dungeon[3] != 1
+            ):
+                return
+            session.abyss_pending_start = None
+            for data, packet_id in pending["requests"]:
+                self._handle(session, data, packet_id)

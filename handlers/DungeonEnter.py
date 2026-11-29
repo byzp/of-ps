@@ -73,6 +73,8 @@ class Handler(PacketHandler):
                 req.dungeon_id, 0, 0, dungeon_state.starting_phase(req.dungeon_id)
             ]
             session.abyss_bonus_type = None
+            session.abyss_start_ready_at = 0
+            session.abyss_pending_start = None
             gather_state.fill_dungeon(session, cfg, rsp)
             if cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
                 treasure_box.reset_dungeon_boxes(session.player_id, req.dungeon_id)

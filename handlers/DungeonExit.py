@@ -53,6 +53,8 @@ class Handler(PacketHandler):
         cs.channel_label = session.channel_id
         with scene_data.scene_lock(session):
             session.dungeon = [0, 0, 0, -1]
+            session.abyss_start_ready_at = 0
+            session.abyss_pending_start = None
             session.send(MsgId.DungeonExitRsp, rsp, packet_id)
             session.send(MsgId.ChangeSceneChannelRsp, cs, 0)
         sync_player(session)

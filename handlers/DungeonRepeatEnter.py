@@ -52,6 +52,8 @@ class Handler(PacketHandler):
         session.dungeon[2] = 0
         session.dungeon[3] = dungeon_state.starting_phase(dungeon_id)
         session.abyss_bonus_type = None
+        session.abyss_start_ready_at = 0
+        session.abyss_pending_start = None
         gather_state.fill_dungeon(session, cfg, rsp)
 
         if cfg and cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:

@@ -676,6 +676,8 @@ class Config:
 
     # 排行榜最多返回的条目数。
     MAX_RANK_ENTRIES = 50
+    # 深渊切换下半后的开局保护秒数；保护期结束才响应开始战斗并计时。
+    ABYSS_LOWER_START_PROTECTION_SECONDS = 5
     # 联合演算排名以万分比下发；凭证每日凌晨5点重置，赛季奖励使用邮件25。
     RANK_RATIO_SCALE = 10000
     BOSS_RUSH_TICKET_RESET_HOUR = 5
