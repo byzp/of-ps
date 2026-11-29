@@ -1,4 +1,5 @@
 from network.msg_id import MsgId
+import code
 import logging
 import time
 
@@ -30,7 +31,7 @@ from network.remote_link import get_connected_servers
 logger = logging.getLogger(__name__)
 
 
-def cmd_exec(cmd: str):
+def cmd_exec(cmd: str, readfunc=None):
     cmds = cmd.split(" ")
     cmds[:] = [s for s in cmds if s != ""]
     match cmds[0]:
@@ -53,6 +54,12 @@ def cmd_exec(cmd: str):
             players(cmds)
         case "save":
             db.save()
+        case "py":
+            code.interact(
+                banner="Python console. Use exit() or quit() to return to game commands.",
+                readfunc=readfunc, local=globals().copy(),
+                exitmsg="Returned to game commands.", local_exit=True,
+            )
         case _:
             logger.warning("Unknow command.")
 

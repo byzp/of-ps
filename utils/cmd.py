@@ -167,9 +167,10 @@ def _prompt_loop():
                             "players\n",
                             "link",
                             "save",
+                            "py (Python console; exit() to return)",
                         )
                         continue
-                    cmd_exec.cmd_exec(cmd)
+                    cmd_exec.cmd_exec(cmd, readfunc=session.prompt)
 
     finally:
         _session = None
