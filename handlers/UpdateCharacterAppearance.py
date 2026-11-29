@@ -67,24 +67,30 @@ class Handler(PacketHandler):
         character = Character()
         character.ParseFromString(chars[0])
 
-        # 覆盖请求携带的外观字段(非默认值)
+        # 请求和通知均为槽位增量；完整外观只保存在角色及场景状态中。
+        changed = CharacterAppearance()
         if req.HasField("appearance"):
             appearance = req.appearance
             default_appearance = CharacterAppearance()
             for field_name in Config.UPDATE_CHARACTER_APPEARANCE_FIELDS:
-                if getattr(appearance, field_name) != getattr(
-                    default_appearance, field_name
-                ):
+                value = getattr(appearance, field_name)
+                if (value != getattr(default_appearance, field_name)
+                        and value != getattr(character.character_appearance, field_name)):
                     setattr(
                         character.character_appearance,
                         field_name,
-                        getattr(appearance, field_name),
+                        value,
                     )
+                    setattr(changed, field_name, value)
+
+        if not changed.ListFields():
+            session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
+            return
 
         db.set_character(session.player_id, char_id, character.SerializeToString())
 
         # 成就: 前往时装-更换雨伞(param=2 雨伞位)
-        if req.HasField("appearance") and req.appearance.umbrella_id:
+        if changed.umbrella_id:
             achieve_track.report(session, "change_umbrella", match=2)
         # 成就: 修改队长外观1次(壁纸/勋章等, 仅队长)
         if achieve_track.captain_id(session.player_id) == char_id:
@@ -92,7 +98,7 @@ class Handler(PacketHandler):
 
         # 如果更换的是badge且是队伍1号位, 同步队长徽章列
         if (
-            req.HasField("appearance") and req.appearance.badge
+            changed.badge
             and achieve_track.captain_id(session.player_id) == char_id
         ):
             db.set_players_info(
@@ -100,13 +106,13 @@ class Handler(PacketHandler):
             )
             session.badge_id = req.appearance.badge
 
-        rsp.appearance.CopyFrom(character.character_appearance)
+        rsp.appearance.CopyFrom(changed)
         session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
 
         # 此通知没有玩家 ID，只能发给本人，不能用于场景广播。
         notice = CharacterAppearanceUpdateNotice()
         notice.status = StatusCode.StatusCode_OK
-        notice.appearance.CopyFrom(character.character_appearance)
+        notice.appearance.CopyFrom(changed)
         session.send(MsgId.CharacterAppearanceUpdateNotice, notice, 0)
 
         # 只更新当前场景队伍中对应角色的外观，保留位置和副本队伍状态。
@@ -124,5 +130,10 @@ class Handler(PacketHandler):
         change = entry.server_data.add(
             action_type=SceneActionType.SceneActionType_UPDATE_APPEARANCE
         )
-        change.player.CopyFrom(session.scene_player)
+        change.player.player_id = session.player_id
+        for slot in ("char1", "char2", "char3"):
+            if getattr(team, slot).char_id == char_id:
+                member = getattr(change.player.team, slot)
+                member.char_id = char_id
+                member.character_appearance.CopyFrom(changed)
         up_scene_action(session.scene_id, session.channel_id, notice)
