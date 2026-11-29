@@ -41,5 +41,6 @@ class Handler(PacketHandler):
                 entry.text = m.get("text", "")
                 entry.expression = m.get("expression", 0)
                 entry.send_time = m.get("send_time", 0)
+                entry.avatar_frame = m.get("avatar_frame", 0)
 
         session.send(MsgId.PrivateChatMsgRecordRsp, rsp, packet_id)

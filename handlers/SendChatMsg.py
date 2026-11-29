@@ -52,16 +52,17 @@ class Handler(PacketHandler):
         tmp = ChatMsgNotice()
         tmp.status = StatusCode.StatusCode_OK
         tmp.type = req.type
+        head, badge, name, avatar_frame = db.get_players_info(
+            session.player_id, "head,team_leader_badge,player_name,avatar_frame"
+        )
         tmp.msg.player_id = session.player_id
-        tmp.msg.head = session.avatar_id
-        tmp.msg.badge = session.badge_id
-        tmp.msg.name = session.player_name
+        tmp.msg.head = head
+        tmp.msg.badge = badge or Config.DEFAULT_BADGE_ID
+        tmp.msg.name = name
         tmp.msg.text = req.text
         tmp.msg.expression = req.expression
         tmp.msg.send_time = int(time.time() * 1000)
-        tmp.msg.avatar_frame = int(
-            db.get_players_info(session.player_id, "avatar_frame")[0] or 0
-        )
+        tmp.msg.avatar_frame = avatar_frame or 0
         if req.type == ChatChannelType.ChatChannel_Private and req.player_id:
             for other in _gs():
                 if other.player_id == req.player_id:
@@ -85,6 +86,7 @@ class Handler(PacketHandler):
                 "text": tmp.msg.text,
                 "expression": tmp.msg.expression,
                 "send_time": tmp.msg.send_time,
+                "avatar_frame": tmp.msg.avatar_frame,
             },
             pair_key,
             scene_id=session.scene_id,

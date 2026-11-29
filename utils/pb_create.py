@@ -52,7 +52,12 @@ def make_ScenePlayer(session):
         sorted(global_buff.active(session.player_id).keys())
     )
 
-    birthday_str, char_ids, hide_value = db.get_players_info(session.player_id, "birthday,team,hide_value")
+    birthday_str, char_ids, hide_value, head, badge, avatar_frame = db.get_players_info(
+        session.player_id, "birthday,team,hide_value,head,team_leader_badge,avatar_frame"
+    )
+    session.avatar_id = head
+    session.badge_id = badge or Config.DEFAULT_BADGE_ID
+    player.avatar_frame = avatar_frame or 0
     session.abyss_rank = abyss_rank.title_ranks().get(session.player_id, 0)
     player.abyss_rank = abyss_rank.visible_rank(session.abyss_rank, hide_value)
     if birthday_str:

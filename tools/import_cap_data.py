@@ -956,7 +956,7 @@ def _write_db(restore, db_path):
                 )
 
         for (chat_type, scene_id, channel_id), messages in restore.chat.items():
-            columns = ('player_id', 'head', 'badge', 'name', 'text', 'expression', 'send_time')
+            columns = ('player_id', 'head', 'badge', 'name', 'text', 'expression', 'send_time', 'avatar_frame')
             existing = [dict(zip(columns, row)) for row in conn.execute(
                 'SELECT '+','.join(columns)+' FROM chat_messages WHERE chat_type=? AND pair_low=0 AND pair_high=0 AND scene_id=? AND channel_id=? ORDER BY id',
                 (chat_type, scene_id, channel_id)

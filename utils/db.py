@@ -3154,7 +3154,7 @@ def del_scene_moon_spot(scene_id, channel_id, instance_id):
 
 def get_private_chat(player_a, player_b):
     low, high = sorted((player_a, player_b))
-    columns = ("player_id", "head", "badge", "name", "text", "expression", "send_time")
+    columns = ("player_id", "head", "badge", "name", "text", "expression", "send_time", "avatar_frame")
     return [
         dict(zip(columns, row))
         for row in db.execute(
@@ -3167,7 +3167,7 @@ def get_private_chat(player_a, player_b):
 
 
 def get_chat_history(scene_id, channel_id, chat_channel_id):
-    columns = ("player_id", "head", "badge", "name", "text", "expression", "send_time")
+    columns = ("player_id", "head", "badge", "name", "text", "expression", "send_time", "avatar_frame")
     streams = [{"type": kind, "msg": []} for kind in range(4)]
     for kind, *row in db.execute(
         "SELECT chat_type," + ",".join(columns) +
@@ -3193,6 +3193,7 @@ def append_chat_history(chat_type, message, pair_key="", *, scene_id=0, channel_
             "text",
             "expression",
             "send_time",
+            "avatar_frame",
         )
     }
     if pair_key:

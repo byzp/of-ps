@@ -797,7 +797,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     name TEXT NOT NULL,
     text TEXT NOT NULL,
     expression INTEGER NOT NULL,
-    send_time INTEGER NOT NULL
+    send_time INTEGER NOT NULL,
+    avatar_frame INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_stream ON chat_messages(chat_type,pair_low,pair_high,scene_id,channel_id,id);

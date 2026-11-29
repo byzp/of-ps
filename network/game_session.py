@@ -118,7 +118,7 @@ class GameSession:
         self.channel_id = 1
         self.chat_channel_id = 1
         self.avatar_id = 41101
-        self.badge_id = 0
+        self.badge_id = Config.DEFAULT_BADGE_ID
         self.scene_player = ScenePlayer()
         self.temp_pack = []
         self.pos = {}
