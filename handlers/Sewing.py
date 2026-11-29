@@ -1,4 +1,3 @@
-import logging
 import random
 
 from network.packet_handler import PacketHandler, packet_handler
@@ -11,17 +10,12 @@ from proto.net_pb2 import (
     LifeBaseInfo,
     LifeType,
     StatusCode,
-    ItemDetail,
 )
 
 import utils.db as db
 import utils.life_achieve as life_achieve
 from utils import achieve_track, item_mgr
-from utils.pb_create import make_item
 from utils.res_loader import res
-
-logger = logging.getLogger(__name__)
-
 
 def _life_level(player_id):
     """当前纺织生活等级(无记录按 1)"""
@@ -84,65 +78,27 @@ class Handler(PacketHandler):
                 needs[m["item_i_d"]] = needs.get(m["item_i_d"], 0) + m.get(
                     "item_count", 0
                 )
-        details = {}
-        for item_id, count in needs.items():
-            blob = db.get_item_detail(session.player_id, item_id)
-            detail = ItemDetail()
-            if blob and isinstance(blob, (bytes, bytearray)):
-                detail.ParseFromString(blob)
-            else:
-                made = make_item(item_id, 0, session.player_id)
-                detail = made if isinstance(made, ItemDetail) else detail
-            if detail.main_item.base_item.num < count:
-                logger.info(
-                    "sewing short: need %s x%s, have %s",
-                    item_id,
-                    count,
-                    detail.main_item.base_item.num,
-                )
-                if item_id == 11:
-                    rsp.status = StatusCode.StatusCode_EnergyNotEnough
-                else:
-                    rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                session.send(MsgId.SewingRsp, rsp, packet_id)  # 1385,1386
-                return
-            details[item_id] = detail
-
         # 扣除消耗(成功失败均扣; need_time 织造耗时不延迟下发, 即时完成)
         pack = PackNotice()
         pack.status = StatusCode.StatusCode_OK
-        for item_id, count in needs.items():
-            detail = details[item_id]
-            detail.main_item.base_item.num -= count
-            db.set_item_detail(
-                session.player_id, detail.SerializeToString(), item_id, None
+        if not item_mgr.consume_items(session.player_id, list(needs.items()), pack_notice=pack):
+            rsp.status = (
+                StatusCode.StatusCode_EnergyNotEnough
+                if item_mgr.get_num(session.player_id, 11) < needs.get(11, 0)
+                else StatusCode.StatusCode_ITEM_NOT_ENOUGH
             )
-            pack.items.add().CopyFrom(detail)
+            session.send(MsgId.SewingRsp, rsp, packet_id)
+            return
 
         # 按 successful_probability 判定成败, 成功发放成品 get_item_i_d
         if random.random() < float(recipe.get("successful_probability", 1)):
             result.is_success = True
             get_item_id = recipe.get("get_item_i_d", req.sewing_id)
-            get_blob = db.get_item_detail(session.player_id, get_item_id)
-            if get_blob:
-                get_detail = ItemDetail()
-                get_detail.ParseFromString(get_blob)
-                get_detail.main_item.base_item.num += 1
-            else:
-                # 时装子表缺配置时 make_item 可能异常, 须校验
-                get_detail = make_item(get_item_id, 1, session.player_id)
-                if not isinstance(get_detail, ItemDetail):
-                    rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
-                    session.send(MsgId.PackNotice, pack, 0)  # 1400
-                    session.send(MsgId.SewingRsp, rsp, packet_id)
-                    return
-            item_mgr.mark_new_item(session.player_id, get_detail)
-            db.set_item_detail(
-                session.player_id, get_detail.SerializeToString(), get_item_id
+            # 服装使用outfit结构，不能写base_item，否则会清空oneof中的服装数据。
+            item_mgr.grant_items(
+                session.player_id, [(get_item_id, 1)],
+                rsp_items=result.result_items, pack_notice=pack, session=session,
             )
-            pack.items.add().CopyFrom(get_detail)
-            get_detail.main_item.base_item.num = 1
-            result.result_items.add().CopyFrom(get_detail)
             # 生活图鉴计数
             db.add_life_craft_count(session.player_id, 5, get_item_id, 1)
             # 成就: 成功织造/纺织加工/制作[成品](事件层归族)
