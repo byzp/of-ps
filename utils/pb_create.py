@@ -367,7 +367,10 @@ def make_SceneCharacterOutfitPreset(player_id, outfit, sc=None):
 
 def _property_group_index(groups, level):
     if level is None:
-        return random.randint(1, len(groups))
+        return random.choice([
+            index for index, group in enumerate(groups, 1)
+            if group["min_level"] <= Config.EQUIPMENT_MAX_LEVEL
+        ])
     for index, group in enumerate(groups, 1):
         if group.get("min_level", 0) <= level <= group.get("max_level", 0):
             return index
@@ -375,6 +378,7 @@ def _property_group_index(groups, level):
 
 
 def _box_equipment_level(item_id, max_level):
+    max_level = min(max_level, Config.EQUIPMENT_MAX_LEVEL)
     item = next(
         (
             row
@@ -440,6 +444,8 @@ def _box_equipment_level(item_id, max_level):
 def make_item(
     item_id, num=1, player_id=0, item_detail=None, is_all=False, equipment_level=None
 ) -> list:
+    if equipment_level is not None:
+        equipment_level = min(equipment_level, Config.EQUIPMENT_MAX_LEVEL)
     r = []
     if item_detail == None:
         item_detail = ItemDetail()
@@ -493,7 +499,8 @@ def make_item(
                                         equipment_level
                                         if equipment_level is not None
                                         else random.randint(
-                                            group_s["min_level"], group_s["max_level"]
+                                            group_s["min_level"],
+                                            min(group_s["max_level"], Config.EQUIPMENT_MAX_LEVEL),
                                         )
                                     )
                                     weapon.star = 1
@@ -583,7 +590,8 @@ def make_item(
                                         equipment_level
                                         if equipment_level is not None
                                         else random.randint(
-                                            group_s["min_level"], group_s["max_level"]
+                                            group_s["min_level"],
+                                            min(group_s["max_level"], Config.EQUIPMENT_MAX_LEVEL),
                                         )
                                     )
                                     # armor.strength_level = 5

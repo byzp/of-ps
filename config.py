@@ -16,6 +16,8 @@ class Config:
     WISH_LIST_MAX = 10
     # 防具主、副属性按0–100随机参数下发，客户端结合等级配置计算实际数值。
     ARMOR_PROPERTY_ROLL_MAX = 100
+    # 随机掉落与指定等级生成的武器、防具等级上限。
+    EQUIPMENT_MAX_LEVEL = 100
     # 官服使用徽章5000表示未佩戴，0不表示空徽章。
     DEFAULT_BADGE_ID = 5000
     RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"
