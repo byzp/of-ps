@@ -2659,8 +2659,8 @@ def get_unlocked_world_levels(player_id):
 
 @operation
 def unlock_world_level(player_id, world_level):
+    """只记录已解锁等级；当前等级由ChangeWorldLevel请求单独切换。"""
     _put("player_world_levels", {"player_id": player_id, "world_level": world_level}, {})
-    set_players_info(player_id, "world_level", world_level)
 
 
 def add_unlocked_world_levels(player_id, levels):
