@@ -49,7 +49,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = SceneInterActionPlayStatusReq()
         req.ParseFromString(data)
+        with furniture_state.furniture_lock(session):
+            self._handle(session, req, packet_id)
 
+    def _handle(self, session, req, packet_id):
         rsp = SceneInterActionPlayStatusRsp()
         rsp.status = StatusCode.StatusCode_OK
         dungeon = getattr(session, "dungeon", None)
@@ -77,17 +80,19 @@ class Handler(PacketHandler):
                         req.action_status.value1,
                     )
                     if furniture:
+                        details = FurnitureDetailsInfo.FromString(furniture[-1])
                         db.del_furniture(
                             session.scene_id,
                             session.channel_id,
                             session.player_id,
                             req.action_status.value1,
                         )
-                        furniture_state.untrack(
+                        furniture_state.track(
                             session,
                             session.scene_id,
                             session.channel_id,
                             req.action_status.value1,
+                            details.furniture_item_id,
                         )
                 if req.push_type == InterActionPushType.RemovingStatus:
                     if req.action_status.value2:
@@ -112,6 +117,11 @@ class Handler(PacketHandler):
                                 session.channel_id,
                                 tmp.furniture_id,
                                 tmp.furniture_item_id,
+                            )
+                        else:
+                            furniture_state.untrack(
+                                session, session.scene_id, session.channel_id,
+                                tmp.furniture_id,
                             )
 
         session.send(MsgId.SceneInterActionPlayStatusRsp, rsp, packet_id)

@@ -25,7 +25,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = PlaceFurnitureReq()
         req.ParseFromString(data)
+        with furniture_state.furniture_lock(session):
+            self._place(session, req, packet_id)
 
+    def _place(self, session, req, packet_id):
         rsp = PlaceFurnitureRsp()
         rsp.status = StatusCode.StatusCode_OK
 
@@ -49,20 +52,22 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
             return
-        if _fd.main_item.base_item.num < 1:
+        moving = (
+            furniture_state.tracked_item(session, req.furniture_id)
+            == req.furniture_item_id
+        )
+        if not moving and _fd.main_item.base_item.num < 1:
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
             return
-        _fd.main_item.base_item.num -= 1
-        db.set_item_detail(
-            session.player_id,
-            _fd.SerializeToString(),
-            req.furniture_item_id,
-            None,
-        )
         rsp1 = PackNotice()
         rsp1.status = StatusCode.StatusCode_OK
-        rsp1.items.add().CopyFrom(_fd)
+        if not moving:
+            _fd.main_item.base_item.num -= 1
+            db.set_item_detail(
+                session.player_id, _fd.SerializeToString(), req.furniture_item_id, None,
+            )
+            rsp1.items.add().CopyFrom(_fd)
 
         # 成就: 摆放家具
         achieve_track.report(session, "place_furniture")
@@ -103,9 +108,14 @@ class Handler(PacketHandler):
                 req.furniture_id,
                 req.furniture_item_id,
             )
+        else:
+            furniture_state.untrack(
+                session, session.scene_id, session.channel_id, req.furniture_id
+            )
 
         session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
-        session.send(MsgId.PackNotice, rsp1, 0)
+        if rsp1.items:
+            session.send(MsgId.PackNotice, rsp1, 0)
 
         # 场景广播: 家具更新(同场景频道玩家)
 

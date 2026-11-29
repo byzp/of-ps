@@ -89,10 +89,7 @@ class Handler(PacketHandler):
 
         if scene_id == 9999:
             mail_rewards.settle_temp_pack(session)
-        if (
-            furniture_state.is_temporary_location(session)
-            and (scene_id, channel_id) != (session.scene_id, session.channel_id)
-        ):
+        if (scene_id, channel_id) != (session.scene_id, session.channel_id):
             furniture_state.reclaim(session)
         if scene_id != session.scene_id:
             mail_rewards.recover_drops(session)
