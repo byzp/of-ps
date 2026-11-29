@@ -87,12 +87,19 @@ class Handler(PacketHandler):
         seat_key = f"{req.furniture_id}:{req.seat_id}"
 
         if req.is_remove:
-            removed = placements.pop(seat_key, None)
+            # 客户端收回角色只提交character_id，不带家具和座位编号。
+            if req.character_id:
+                seat_key = next((key for key, cid in placements.items() if cid == req.character_id), None)
+            removed = placements.get(seat_key)
             if removed is None:
                 rsp.status = StatusCode.StatusCode_FURNITURE_NOT_EXIST
                 session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
                 return
-            db.remove_placement(session.player_id, req.furniture_id, req.seat_id)
+            furniture_id, seat_id = map(int, seat_key.split(":"))
+            rsp.character_id = removed
+            rsp.furniture_id = furniture_id
+            rsp.seat_id = seat_id
+            db.remove_placement(session.player_id, furniture_id, seat_id)
         elif req.character_id:
             # 自带座位使用非负场景ID，不在furnitures表中；摆放家具使用负实例ID。
             if req.furniture_id < 0:
@@ -150,9 +157,9 @@ class Handler(PacketHandler):
         # 广播放置/移除通知(同花园场景频道所有玩家, 含自己)
         notice = _placed_notice(
             session.player_id,
-            req.character_id,
-            req.furniture_id,
-            req.seat_id,
+            rsp.character_id,
+            rsp.furniture_id,
+            rsp.seat_id,
             remove=req.is_remove,
         )
         scene_data.broadcast_scene(
