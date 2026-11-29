@@ -48,6 +48,14 @@ class Handler(PacketHandler):
         result = rsp.life_common_result
         result.life_type = LifeType.LIFE_TYPE_Sewing
         result.is_success = False
+        level = _life_level(session.player_id)
+        conditions = life_achieve.proficiency_conditions(result.life_type, level)
+        previous = {
+            entry["achieve_condition_i_d"]: achieve_track.progress(
+                session.player_id, entry["achieve_condition_i_d"]
+            )
+            for entry in conditions
+        }
 
         # 查配方
         recipe = None
@@ -103,6 +111,8 @@ class Handler(PacketHandler):
             db.add_life_craft_count(session.player_id, 5, get_item_id, 1)
             # 成就: 成功织造/纺织加工/制作[成品](事件层归族)
             achieve_track.report(session, "craft_sewing", match=get_item_id)
+            if recipe.get("new_spin_type") == 1:
+                achieve_track.report(session, "craft_sewing_process")
 
         session.send(MsgId.PackNotice, pack, 0)
 
@@ -110,7 +120,9 @@ class Handler(PacketHandler):
         if life_blob and isinstance(life_blob, (bytes, bytearray)):
             info = LifeBaseInfo()
             info.ParseFromString(life_blob)
-            info.proficiency_value += 10
+            info.proficiency_value += life_achieve.proficiency_gain(
+                session.player_id, conditions, previous
+            )
             db.set_life(
                 session.player_id,
                 LifeType.LIFE_TYPE_Sewing,
@@ -121,6 +133,6 @@ class Handler(PacketHandler):
             notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Sewing
             notice.life_proficiency.proficiency_value = info.proficiency_value
             session.send(MsgId.LifeProficiencyNotice, notice, 0)  # 1368
-            life_achieve.notify(session, LifeType.LIFE_TYPE_Sewing)
+            life_achieve.notify(session, LifeType.LIFE_TYPE_Sewing, previous)
 
         session.send(MsgId.SewingRsp, rsp, packet_id)  # 1385,1386

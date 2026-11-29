@@ -132,6 +132,23 @@ def build_notice(player_id, life_type, status=StatusCode.StatusCode_OK):
     return n
 
 
-def notify(session, life_type):
-    """推送生活成就进度变动; 失败不影响主流程"""
-    session.send(MsgId.LifeAchieveNotice, build_notice(session.player_id, life_type), 0)
+def notify(session, life_type, previous=None):
+    """推送生活进度；提供当前等级的旧计数时，只推送变化的熟练度条件。
+
+    图鉴条件已通过 AchieveNotice 推送，不能再次整表发送并触发完成提示。
+    """
+    if previous is None:
+        notice = build_notice(session.player_id, life_type)
+    else:
+        notice = LifeAchieveNotice(status=StatusCode.StatusCode_OK)
+        life = notice.life_achieves.add(life_type=life_type)
+        for aid, before in previous.items():
+            count = achieve_track.progress(session.player_id, aid)
+            if count != before and aid in achieve_track.tracker_ids():
+                life.life_achieve_.add(achieve_id=aid, count=count)
+        if not life.life_achieve_:
+            return
+        life.rewarded_life_achieve_id_lst.extend(
+            int(key) for key in db.get_claimed(session.player_id, "life_achieve")
+        )
+    session.send(MsgId.LifeAchieveNotice, notice, 0)

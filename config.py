@@ -408,16 +408,16 @@ class Config:
         ),
         "fish_fail": (("add", 27, None, None),),
         "craft_handmade": (("add", 46, None, None), ("add", 55, None, None)),
+        "craft_handmade_process": (("add", 49, None, None),),
         "craft_furniture": (
             ("add", 47, None, None),
-            ("add", 49, None, None),
             ("add", 56, None, None),
         ),
         "craft_sewing": (
             ("add", 48, None, None),
-            ("add", 51, None, None),
             ("add", 57, None, None),
         ),
+        "craft_sewing_process": (("add", 51, None, None),),
         "life_level": (("add", 24, None, None),),
         "treasure_box": (("add", 119, None, None), ("scoped", 3, None, None)),
         "dungeon_finish": (
