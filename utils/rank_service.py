@@ -1,14 +1,11 @@
 """好友榜与全服榜的聚合查询。"""
 
-from proto.net_pb2 import DungeonData
-
-from proto.net_pb2 import ChallengeData
-
-from proto.net_pb2 import BossRushInfo
+from proto.net_pb2 import BattleState, BossRushInfo, ChallengeData, BONUS_100, BONUS_50, BONUS_0, CHALLENGE
 
 
 import utils.db as db
-from utils.res_loader import res
+from utils import abyss_rank, boss_rush_state
+from utils.res_loader import table_rows
 
 
 def friend_ids(player_id):
@@ -20,78 +17,47 @@ def friend_ids(player_id):
     return out
 
 
-def _abyss_dungeon_ids(season_id):
-    """赛季对应的全部深渊副本 id"""
-    stage_id = 1000 if season_id == 9000001 else 0
-    if not stage_id:
-        for s in res["Abyss"]["abyss_season"]["datas"]:
-            if s["i_d"] == season_id:
-                stage_id = s["season_stage"]
-                break
-    for st in res["Abyss"]["abyss_stage"]["datas"]:
-        if st["i_d"] == stage_id:
-            return [gi["dungeon_i_d"] for gi in st["abyss_stage_group_info"]]
-    return []
-
-
 def abyss_season_summary(player_id, season_id):
-    """(通关数, 总用时) —— 未通关返回 (0, 0)"""
-    total_time = 0
-    finished = 0
-    dungeons = db.get_dungeon(player_id)
-    for d_id in _abyss_dungeon_ids(season_id):
-        blob = dungeons.get(d_id)
-        if not blob:
-            continue
-
-        tmp = DungeonData()
-        tmp.ParseFromString(blob)
-        if tmp.last_finish_time > 0:
-            finished += 1
-            total_time += tmp.last_finish_time
-    return finished, total_time
+    """普通难度(通关数, 总用时)，未参与关卡按最长时间计入。"""
+    ids = abyss_rank.dungeon_ids(season_id, BONUS_100)
+    maximum = abyss_rank.maximum_times(ids)
+    records = db.get_abyss_best_times(player_id, ids, BONUS_100)
+    return len(records), sum(min(records.get(did, limit), limit) for did, limit in maximum.items())
 
 
 def fill_abyss_season_info(player_id, season_id, season_info):
-    """填充单个玩家的 AbyssSeasonInfo(与 AbyssFriendRank 原 _fill_season_info 同口径)"""
-
+    """三种难度分别读取实际最短用时，缺失项目也明确下发最长时间。"""
     season_info.season_id = season_id
-    for st in res["Abyss"]["abyss_stage"]["datas"]:
-        if st["i_d"] == (
-            1000
-            if season_id == 9000001
-            else next(
-                (
-                    s["season_stage"]
-                    for s in res["Abyss"]["abyss_season"]["datas"]
-                    if s["i_d"] == season_id
-                ),
-                0,
-            )
-        ):
-            dungeons = db.get_dungeon(player_id)
-            for gi in st["abyss_stage_group_info"]:
-                d_id = gi["dungeon_i_d"]
-                if dungeons.get(d_id):
-                    tmp = DungeonData()
-                    tmp.ParseFromString(dungeons[d_id])
-                    di = season_info.dungeon_info[d_id]
-                    di.dungeon_id = d_id
-                    di.finish_time = tmp.last_finish_time
-            break
+    groups = abyss_rank.stage_groups(season_id)
+    maximum = abyss_rank.maximum_times(g["dungeon_i_d"] for g in groups)
+    for bonus, target in ((BONUS_100, season_info.dungeon_info),
+                          (BONUS_50, season_info.dungeon_info50),
+                          (BONUS_0, season_info.dungeon_info0)):
+        ids = abyss_rank.dungeon_ids(season_id, bonus)
+        records = db.get_abyss_best_times(player_id, ids, bonus)
+        challenge_ids = abyss_rank.dungeon_ids(season_id, CHALLENGE) if bonus == BONUS_0 else ()
+        challenge_records = db.get_abyss_best_times(player_id, challenge_ids, CHALLENGE)
+        for dungeon_id in (*ids, *challenge_ids):
+            entry = target[dungeon_id]
+            entry.dungeon_id = dungeon_id
+            entry.is_challenge = dungeon_id in challenge_ids
+            times = challenge_records if entry.is_challenge else records
+            entry.finish_time = min(times.get(dungeon_id, maximum[dungeon_id]), maximum[dungeon_id])
 
 
 def challenge_best_times(player_id, scene_id):
-    """{challenge_id: use_time} 该场景已计时的挑战最优记录"""
-
-    out = {}
+    """该场景全部挑战的排名用时；未完成的项目按一星最大通过时间计入。"""
+    out = {
+        row["i_d"]: row["star_timer1"]
+        for row in table_rows("Challenge", "challenge")
+        if isinstance(row, dict) and row.get("scene_i_d") == scene_id
+        and row.get("i_d") and row.get("star_timer1", 0) > 0
+    }
     for blob in db.get_challenge(player_id, scene_id):
         c = ChallengeData()
         c.ParseFromString(blob)
-        if c.use_time > 0:
-            prev = out.get(c.challenge_id)
-            if prev is None or c.use_time < prev:
-                out[c.challenge_id] = c.use_time
+        if c.challenge_id in out and c.state == BattleState.Finish and c.use_time > 0:
+            out[c.challenge_id] = min(out[c.challenge_id], c.use_time)
     return out
 
 
@@ -102,7 +68,7 @@ def boss_rush_best_score(player_id, season_id):
         return 0
     br = BossRushInfo()
     br.ParseFromString(blob)
-    return int(br.best_total_score)
+    return boss_rush_state.best_score(br)
 
 
 def sort_by_time_asc(entries):

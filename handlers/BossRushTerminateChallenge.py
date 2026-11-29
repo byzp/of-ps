@@ -8,7 +8,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 
-from utils import db, dungeon_state
+from utils import boss_rush_state, db, dungeon_state
 
 
 @packet_handler(MsgId.BossRushTerminateChallengeReq)
@@ -29,24 +29,8 @@ class Handler(PacketHandler):
         if info_blob:
             info = BossRushInfo()
             info.ParseFromString(info_blob)
-            info.challenge_end_time = 0
-            info.current_stage_index = -1
-            # 计算三个难度的最佳分数
-            for si in info.stage_infos:
-                if si.total_score > si.best_score:
-                    si.best_score = si.total_score
-                # 清空对局数据
-                si.total_score = 0
-                si.total_damage_hp = 0
-                si.teams.clear()
-            # 计算总最佳分数
-            info.best_total_score = 0
-            for si in info.stage_infos:
-                info.best_total_score += si.best_score
-
-            db.set_boss_rush_info(
-                session.player_id, req.season_id, info.SerializeToString()
-            )
+            boss_rush_state.finish_challenge(info)
+            boss_rush_state.sync_result(session, info)
 
         session.send(MsgId.BossRushTerminateChallengeRsp, rsp, packet_id)
         db.clear_boss_rush_challenge(session.player_id, req.season_id)

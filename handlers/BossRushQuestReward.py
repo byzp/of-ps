@@ -8,7 +8,7 @@ from proto.net_pb2 import (
 )
 
 from utils.res_loader import res
-from utils import item_mgr
+from utils import achieve_track, boss_rush_state, dungeon_state, item_mgr
 from utils.reward_resolver import resolve_reward
 import utils.db as db
 
@@ -30,6 +30,10 @@ def _player_level(player_id):
 @packet_handler(MsgId.BossRushQuestRewardReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with dungeon_state.player_lock(session.player_id):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = BossRushQuestRewardReq()
         req.ParseFromString(data)
 
@@ -69,6 +73,19 @@ class Handler(PacketHandler):
             session.send(MsgId.BossRushQuestRewardRsp, rsp, packet_id)
             return
 
+        config = boss_rush_state.configuration(req.season_id)
+        if config is None:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.BossRushQuestRewardRsp, rsp, packet_id)
+            return
+        info = boss_rush_state.load_info(session.player_id, req.season_id, config[1])
+        boss_rush_state.sync_progress(session, info)
+        target = achieve_track.target_of(req.achieve_id)
+        if target is None or achieve_track.progress(session.player_id, req.achieve_id) < target:
+            rsp.status = StatusCode.StatusCode_FAIL
+            session.send(MsgId.BossRushQuestRewardRsp, rsp, packet_id)
+            return
+
         if not db.try_claim(
             session.player_id, "boss_rush_quest", f"{req.season_id}:{req.achieve_id}"
         ):
@@ -83,3 +100,4 @@ class Handler(PacketHandler):
         )
 
         session.send(MsgId.BossRushQuestRewardRsp, rsp, packet_id)  # 2717,2718
+        boss_rush_state.sync_progress(session, info)

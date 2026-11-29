@@ -3,8 +3,8 @@ from datetime import datetime
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-from proto.net_pb2 import BossRushStartChallengeReq, BossRushStartChallengeRsp, StatusCode
-from utils import boss_rush_state, db, dungeon_state
+from proto.net_pb2 import BossRushStartChallengeReq, BossRushStartChallengeRsp, PackNotice, StatusCode
+from utils import boss_rush_state, db, dungeon_state, item_mgr
 
 
 @packet_handler(MsgId.BossRushStartChallengeReq)
@@ -26,6 +26,14 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_BAD_REQ
             session.send(MsgId.BossRushStartChallengeRsp, rsp, packet_id)
             return
+        boss_rush_state.refresh_tickets(session, season)
+        pack = PackNotice(status=StatusCode.StatusCode_OK)
+        if not item_mgr.consume_items(
+            session.player_id, [(season["battle_cost_item"], 1)], pack_notice=pack, session=session,
+        ):
+            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+            session.send(MsgId.BossRushStartChallengeRsp, rsp, packet_id)
+            return
         info = boss_rush_state.load_info(session.player_id, req.season_id, groups)
         info.current_stage_index = req.stage_index
         info.challenge_end_time = int(time.time()) + int(season.get("battle_time", 3600))
@@ -45,3 +53,4 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         rsp.stage_info.CopyFrom(stage)
         session.send(MsgId.BossRushStartChallengeRsp, rsp, packet_id)
+        session.send(MsgId.PackNotice, pack, 0)

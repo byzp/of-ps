@@ -3,6 +3,7 @@
 from datetime import datetime
 import time
 
+from config import Config
 from proto import net_pb2 as pb
 from network.msg_id import MsgId
 from network.remote_link import sync_player
@@ -24,30 +25,50 @@ def current_season(now=None):
     return None
 
 
-def dungeon_ids(season_id, bonus_type):
+def stage_groups(season_id):
     season = find_row("Abyss", "abyss_season", season_id)
-    stage = find_row("Abyss", "abyss_stage", season.get("season_stage")) if season else None
+    stage_id = 1000 if season_id == 9000001 else season.get("season_stage") if season else None
+    stage = find_row("Abyss", "abyss_stage", stage_id) if stage_id else None
     groups = stage.get("abyss_stage_group_info") if stage else None
     if not isinstance(groups, (list, tuple)):
         return ()
+    return tuple(g for g in groups if isinstance(g, dict) and g.get("dungeon_i_d"))
+
+
+def dungeon_ids(season_id, bonus_type):
     return tuple(
-        group["dungeon_i_d"] for group in groups
-        if isinstance(group, dict) and group.get("dungeon_i_d")
-        and bool(group.get("is_challenge_dungeon")) == (bonus_type == pb.CHALLENGE)
+        group["dungeon_i_d"] for group in stage_groups(season_id)
+        if bool(group.get("is_challenge_dungeon")) == (bonus_type == pb.CHALLENGE)
     )
 
 
-def board(season_id, bonus_type):
+def maximum_times(dungeon_ids):
+    """副本fight_time单位为秒，排名与通关记录统一使用毫秒。"""
+    result = {}
+    for dungeon_id in dungeon_ids:
+        row = find_row("Dungeon", "dungeon", dungeon_id)
+        seconds = row.get("fight_time", 0) if row else 0
+        if seconds <= 0:
+            raise ValueError(f"Abyss dungeon {dungeon_id} has no positive fight_time")
+        result[dungeon_id] = int(seconds * 1000)
+    return result
+
+
+def board(season_id, bonus_type, *, require_complete=False):
     if bonus_type not in pb.AbyssRankType.values():
         return []
-    return db.get_abyss_board(dungeon_ids(season_id, bonus_type), bonus_type)
+    ids = dungeon_ids(season_id, bonus_type)
+    return db.get_abyss_board(ids, bonus_type, limit=Config.MAX_RANK_ENTRIES,
+                             max_times=maximum_times(ids), require_complete=require_complete)
 
 
 def title_ranks(now=None):
     season = current_season(now)
     if season is None:
         return {}
-    return {pid: rank for rank, (pid, _) in enumerate(board(season["i_d"], pb.BONUS_0), 1)}
+    return {pid: rank for rank, (pid, _) in enumerate(
+        board(season["i_d"], pb.BONUS_0, require_complete=True), 1,
+    )}
 
 
 def visible_rank(rank, hide_value):

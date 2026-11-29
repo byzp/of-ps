@@ -76,26 +76,7 @@ class Handler(PacketHandler):
             if info.challenge_end_time > 0:
                 current_time_sec = int(time.time())
                 if current_time_sec >= info.challenge_end_time:
-                    # 时间已到，自动结算
-                    info.challenge_end_time = 0
-                    info.current_stage_index = -1
-
-                    # 结算每个stage
-                    for si in info.stage_infos:
-                        if si.total_score > si.best_score:
-                            si.best_score = si.total_score
-                        si.total_score = 0
-                        si.total_damage_hp = 0
-                        si.teams.clear()
-
-                    # 重新计算总最佳分数
-                    info.best_total_score = 0
-                    for si in info.stage_infos:
-                        info.best_total_score += si.best_score
-
-                    db.set_boss_rush_info(
-                        player_id, season_id, info.SerializeToString()
-                    )
+                    boss_rush_state.finish_challenge(info)
 
             rsp.info.CopyFrom(info)
         else:
@@ -121,4 +102,7 @@ class Handler(PacketHandler):
                     stage_msg = info.stage_infos.add()
                     stage_msg.stage_index = stage_index
             db.set_boss_rush_info(player_id, season_id, info.SerializeToString())
+        boss_rush_state.refresh_tickets(session, season_data)
+        boss_rush_state.sync_result(session, info)
+        rsp.info.CopyFrom(info)
         session.send(MsgId.BossRushInfoRsp, rsp, packet_id)

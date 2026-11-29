@@ -92,6 +92,19 @@ def is_finished(player_id, achieve_id):
     return bool(db.has_achievement_complete(player_id, achieve_id))
 
 
+def update_progress(session, achieve_id, value):
+    """用已结算事实推进指定条件；保留部分进度，且不降低或重复完成计数。"""
+    target = target_of(achieve_id)
+    if target is None:
+        return
+    count = min(max(0, int(value)), target)
+    with batch(session):
+        if count > progress(session.player_id, achieve_id):
+            _write(session, session.player_id, achieve_id, count)
+        if count >= target:
+            _finish_once(session, session.player_id, achieve_id)
+
+
 def _world_of(session):
     """玩家当前世界 id(1~8); 取不到返回 None"""
     wid = getattr(session, "scene_id", 0) or 0

@@ -1,8 +1,15 @@
 """联合演算的赛季配置、关卡状态和副本通关同步。"""
 
-from proto.net_pb2 import BossRushInfo
-from utils import achieve_track, db, dungeon_state
+from datetime import datetime
+from bisect import bisect_right
+import time
+
+from config import Config
+from network.msg_id import MsgId
+from proto.net_pb2 import BossRushInfo, QuestNotice, QuestStatus, StatusCode
+from utils import achieve_track, db, dungeon_state, item_mgr, mail_rewards, pb_create
 from utils.res_loader import find_row, table_rows
+from utils.reward_resolver import resolve_reward
 
 
 def configuration(season_id):
@@ -36,6 +43,161 @@ def stage_info(info, stage_index):
 
 def save(info, player_id):
     db.set_boss_rush_info(player_id, info.season_id, info.SerializeToString())
+
+
+def reward_rows(season_id):
+    season = find_row("BossRush", "boss_rush_season", season_id)
+    row = find_row("BossRush", "boss_rush_achieve", season.get("season_achieve")) if season else None
+    groups = row.get("boss_rush_achieve_group_info") if row else None
+    return groups if isinstance(groups, (list, tuple)) else ()
+
+
+def rank_ratios(season_id):
+    """真实赛季成绩加配置中的基础排名人数；同分共享排名，0表示未参与。"""
+    scores = {
+        pid: best_score(BossRushInfo.FromString(blob))
+        for pid, blob in db.get_boss_rush_season_records(season_id).items()
+    }
+    scores = {pid: score for pid, score in scores.items() if score > 0}
+    season = find_row("BossRush", "boss_rush_season", season_id)
+    row = find_row("BossRush", "boss_rush_rank_stuff", season.get("season_rank_add")) if season else None
+    groups = row.get("boss_rush_rank_stuff_info") if row else None
+    groups = groups if isinstance(groups, (list, tuple)) else ()
+    baseline = [(int(g["num"]), int(g["score_min"]), int(g["score_max"]))
+                for g in groups if isinstance(g, dict) and g.get("num", 0) > 0]
+    total = len(scores) + sum(num for num, _, _ in baseline)
+    ordered_scores = sorted(scores.values())
+    result = {}
+    for pid, score in scores.items():
+        higher = len(ordered_scores) - bisect_right(ordered_scores, score)
+        for num, low, high in baseline:
+            if score < low:
+                higher += num
+            elif score < high:
+                # 配置给出了分段人数及分数范围，按范围均匀分布计算，查询时不随机波动。
+                higher += num * (high - score) // max(1, high - low)
+        result[pid] = max(1, min(Config.RANK_RATIO_SCALE,
+                                ((higher + 1) * Config.RANK_RATIO_SCALE + total - 1) // total))
+    return result
+
+
+def best_score(info, now=None):
+    """超时但尚未重新打开界面的玩家，也按已结算成绩参加全服排名。"""
+    now = time.time() if now is None else now
+    if info.challenge_end_time and now >= info.challenge_end_time:
+        return max(info.best_total_score, sum(max(s.best_score, s.total_score) for s in info.stage_infos))
+    return info.best_total_score
+
+
+def sync_progress(session, info):
+    """目标分数共用通用成就计数，QuestNotice同步客户端条件与领奖状态。"""
+    notice = QuestNotice(status=StatusCode.StatusCode_OK)
+    with achieve_track.batch(session):
+        for row in reward_rows(info.season_id):
+            if not isinstance(row, dict) or not row.get("achieve_i_d"):
+                continue
+            aid = row["achieve_i_d"]
+            achieve_track.update_progress(session, aid, info.best_total_score)
+            count = achieve_track.progress(session.player_id, aid)
+            target = achieve_track.target_of(aid)
+            claimed = db.has_claimed(session.player_id, "boss_rush_quest", f"{info.season_id}:{aid}")
+            status = (QuestStatus.QuestStatus_Finish if claimed else
+                      QuestStatus.QuestStatus_Completed if target is not None and count >= target else
+                      QuestStatus.QuestStatus_InProgress)
+            quest = notice.quests.add(status=status, bonus_times=1)
+            quest.conditions.add(condition_id=aid, progress=count, status=status)
+    if notice.quests:
+        session.send(MsgId.QuestNotice, notice, 0)
+
+
+def finish_challenge(info):
+    """主动结束、通过与超时采用同一结算口径。"""
+    for stage in info.stage_infos:
+        stage.best_score = max(stage.best_score, stage.total_score)
+        stage.total_score = 0
+        stage.total_damage_hp = 0
+        stage.total_consume_time = 0
+        stage.ClearField("teams")
+    info.best_total_score = sum(stage.best_score for stage in info.stage_infos)
+    info.challenge_end_time = 0
+    info.current_stage_index = -1
+    info.ClearField("used_characters")
+
+
+def sync_result(session, info):
+    save(info, session.player_id)
+    info.total_rank_ratio = rank_ratios(info.season_id).get(session.player_id, 0)
+    save(info, session.player_id)
+    sync_progress(session, info)
+    settle_rank_reward(session, info)
+
+
+def settle_pending_rewards(session):
+    """打开邮件时结算已结束赛季，离线跨赛季也能获得排名奖励。"""
+    now = time.time()
+    with dungeon_state.player_lock(session.player_id):
+        for season in table_rows("BossRush", "boss_rush_season"):
+            if not isinstance(season, dict) or not season.get("i_d"):
+                continue
+            if now < datetime.fromisoformat(season["end_time"]).timestamp():
+                continue
+            blob = db.get_boss_rush_info(session.player_id, season["i_d"])
+            if not blob or db.has_claimed(session.player_id, "boss_rush_rank", season["i_d"]):
+                continue
+            info = BossRushInfo.FromString(blob)
+            if info.challenge_end_time and now >= info.challenge_end_time:
+                finish_challenge(info)
+            save(info, session.player_id)
+            info.total_rank_ratio = rank_ratios(info.season_id).get(session.player_id, 0)
+            save(info, session.player_id)
+            settle_rank_reward(session, info, now)
+
+
+def refresh_tickets(session, season, now=None):
+    """每日5点重置凭证为配置数量，日内不追加或恢复已消耗的凭证。"""
+    date = datetime.fromtimestamp(time.time() if now is None else now)
+    day = date.toordinal() - (date.hour < Config.BOSS_RUSH_TICKET_RESET_HOUR)
+    item_id, count = season.get("battle_cost_item"), season.get("cost_item_recover")
+    if not item_id or not isinstance(count, int) or count < 0:
+        return
+    if not db.try_claim(session.player_id, "boss_rush_ticket_day", f"{item_id}:{day}"):
+        return
+    current = item_mgr.get_num(session.player_id, item_id)
+    if current < count:
+        item_mgr.grant_items(session.player_id, [(item_id, count - current)], session=session)
+    elif current > count:
+        item_mgr.consume_items(session.player_id, [(item_id, current - count)], session=session)
+
+
+def settle_rank_reward(session, info, now=None):
+    """赛季结束后按排名档位发奖励邮件，同一赛季只发一次。"""
+    season = find_row("BossRush", "boss_rush_season", info.season_id)
+    if not season or info.best_total_score <= 0:
+        return
+    now = time.time() if now is None else now
+    if now < datetime.fromisoformat(season["end_time"]).timestamp():
+        return
+    row = find_row("BossRush", "boss_rush_rank", season.get("season_rank_reward"))
+    groups = row.get("boss_rush_rank_group_info") if row else None
+    if not isinstance(groups, (list, tuple)):
+        return
+    reward_id = None
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        limits = group.get("rank_range")
+        if isinstance(limits, (list, tuple)) and len(limits) == 2:
+            if limits[0] < info.total_rank_ratio <= limits[1]:
+                reward_id = group.get("reward_i_d")
+                break
+    if not reward_id or not db.try_claim(session.player_id, "boss_rush_rank", info.season_id):
+        return
+    level = db.get_players_info(session.player_id, "level")[0]
+    rewards = [pb_create.make_item(iid, count, session.player_id)
+               for iid, count in resolve_reward(reward_id, level)]
+    mail_cfg = find_row("Mail", "mail", Config.BOSS_RUSH_RANK_MAIL_MODEL)
+    mail_rewards.send_mail(session, rewards, Config.BOSS_RUSH_RANK_MAIL_MODEL,
+                           mail_cfg.get("day", 0) if mail_cfg else 0)
 
 
 def has_passed_dungeon(player_id, dungeon_id):

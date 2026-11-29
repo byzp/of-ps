@@ -94,30 +94,13 @@ class Handler(PacketHandler):
         info.best_total_score = 0
         for si in info.stage_infos:
             info.best_total_score += si.best_score
-        info.total_rank_ratio = 0
 
         # 如果通过，触发结算
         if is_passed:
-            info.challenge_end_time = 0
-            info.current_stage_index = -1
-            info.used_characters.clear()
-            # 结算每个stage
-            for si in info.stage_infos:
-                if si.total_score > si.best_score:
-                    si.best_score = si.total_score
-                si.total_score = 0
-                si.total_damage_hp = 0
-                si.teams.clear()
-
-            # 重新计算总最佳分数
-            info.best_total_score = 0
-            for si in info.stage_infos:
-                info.best_total_score += si.best_score
+            boss_rush_state.finish_challenge(info)
 
         # 保存并序列化
-        db.set_boss_rush_info(
-            session.player_id, info.season_id, info.SerializeToString()
-        )
+        boss_rush_state.sync_result(session, info)
 
         rsp.stage_best_score = stage_info.best_score
         rsp.best_total_score = info.best_total_score

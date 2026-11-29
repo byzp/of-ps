@@ -4,11 +4,10 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     BossRushFriendRankReq,
     BossRushFriendRankRsp,
-    BossRushInfo,
     StatusCode,
 )
 
-from utils import db
+from utils import boss_rush_state
 from utils.rank_service import friend_ids, boss_rush_best_score
 from utils.pb_create import make_PlayerBriefInfo
 from utils.res_loader import res
@@ -37,25 +36,18 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         board = []
-        for pid in [session.player_id] + friend_ids(session.player_id):
+        ratios = boss_rush_state.rank_ratios(req.season_id)
+        for pid in dict.fromkeys([session.player_id] + friend_ids(session.player_id)):
             score = boss_rush_best_score(pid, req.season_id)
             if score > 0:
                 board.append((score, pid))
         board.sort(key=lambda e: (-e[0], e[1]))
-        total = len(board)
-        for pos, (score, pid) in enumerate(board):
+        for score, pid in board:
             info = rsp.rank_info.add()
             make_PlayerBriefInfo(pid, info.player_info)
             ri = info.rank_info
             ri.player_id = pid
             ri.score = score
-            if total > 1:
-                ri.rank_ratio = pos * 10000 // total
-            else:
-                blob = db.get_boss_rush_info(pid, req.season_id)
-                if blob:
-                    br = BossRushInfo()
-                    br.ParseFromString(blob)
-                    ri.rank_ratio = br.total_rank_ratio
+            ri.rank_ratio = ratios.get(pid, 0)
 
         session.send(MsgId.BossRushFriendRankRsp, rsp, packet_id)  # 2711,2712

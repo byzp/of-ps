@@ -8,7 +8,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 
-from utils import db
+from utils import boss_rush_state, db
 from utils.res_loader import res
 
 
@@ -44,8 +44,8 @@ class Handler(PacketHandler):
             br.ParseFromString(blob)
             detail = rsp.details.add()
             detail.season_id = season_id
-            detail.score = br.best_total_score
-            detail.rank_ratio = br.total_rank_ratio
+            detail.score = boss_rush_state.best_score(br)
+            detail.rank_ratio = boss_rush_state.rank_ratios(season_id).get(target_id, 0)
             for si in br.stage_infos:
                 st = detail.stage.add()
                 st.stage_index = si.stage_index

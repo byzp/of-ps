@@ -1326,18 +1326,39 @@ def save_abyss_best_time(player_id, dungeon_id, bonus_type, time_ms):
     ).fetchone() is not None
 
 
-def get_abyss_board(dungeon_ids, bonus_type, limit=50):
-    """一条聚合查询取得完成全部指定关卡的玩家，按总用时、玩家 ID 排序。"""
+def get_abyss_board(dungeon_ids, bonus_type, limit=50, *, max_times=None, require_complete=True):
+    """按总用时排名；提供max_times时，未完成关卡按最长时间计入。"""
     ids = tuple(dict.fromkeys(dungeon_ids))
     if not ids:
         return []
+    if max_times is not None:
+        values = ",".join("(?,?)" for _ in ids)
+        params = tuple(value for did in ids for value in (did, max_times[did]))
+        having = " HAVING COUNT(*)=?" if require_complete else ""
+        return db.execute(
+            "WITH expected(dungeon_id,max_time) AS (VALUES " + values + ") "
+            "SELECT b.player_id,(SELECT SUM(max_time) FROM expected)"
+            "-SUM(e.max_time-MIN(b.best_time_ms,e.max_time)) AS total_time "
+            "FROM abyss_best_times b JOIN expected e ON e.dungeon_id=b.dungeon_id "
+            "WHERE b.bonus_type=? AND b.best_time_ms>0 GROUP BY b.player_id" + having +
+            " ORDER BY total_time,b.player_id LIMIT ?",
+            (*params, bonus_type, *((len(ids),) if require_complete else ()), limit),
+        ).fetchall()
     return db.execute(
         "SELECT player_id,SUM(best_time_ms) FROM abyss_best_times "
-        "WHERE bonus_type=? AND dungeon_id IN (" + ",".join("?" for _ in ids) + ") "
+        "WHERE bonus_type=? AND best_time_ms>0 AND dungeon_id IN (" + ",".join("?" for _ in ids) + ") "
         "GROUP BY player_id HAVING COUNT(*)=? "
         "ORDER BY SUM(best_time_ms),player_id LIMIT ?",
         (bonus_type, *ids, len(ids), limit),
     ).fetchall()
+
+
+def get_abyss_best_times(player_id, dungeon_ids, bonus_type):
+    return dict(db.execute_values(
+        "SELECT dungeon_id,best_time_ms FROM abyss_best_times WHERE player_id=? AND bonus_type=? "
+        "AND best_time_ms>0 AND dungeon_id IN (VALUES ",
+        ((did,) for did in dict.fromkeys(dungeon_ids)), ")", (player_id, bonus_type),
+    ).fetchall())
 
 
 def get_player_hide_values(player_ids):
@@ -1363,6 +1384,13 @@ def set_boss_rush_info(player_id, season_id, info_blob):
         "INSERT INTO boss_rush_info (player_id, season_id, info_blob) VALUES (?, ?, ?) ON CONFLICT(player_id,season_id) DO UPDATE SET info_blob=excluded.info_blob",
         (player_id, season_id, info_blob),
     )
+
+
+def get_boss_rush_season_records(season_id):
+    return dict(db.execute(
+        "SELECT player_id,info_blob FROM boss_rush_info WHERE season_id=? AND length(info_blob)>0",
+        (season_id,),
+    ).fetchall())
 
 
 @operation
