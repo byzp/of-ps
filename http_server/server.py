@@ -7,7 +7,7 @@ import logging
 import time
 import uvicorn
 import os
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from http_server.handlers.dispatch_handler import DispatchHandler
 from http_server.client_versions import request_params
@@ -45,12 +45,19 @@ def millis() -> int:
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     start = time.time()
+    original_path = request.url.path
+    # 照片请求可能将完整URL放进路径；只提取本地照片路径，不转发其主机。
+    if original_path.startswith(("/http://", "/https://")):
+        photo_url = urlsplit(original_path[1:])
+        if photo_url.netloc and photo_url.path.startswith("/photos/"):
+            request.scope["path"] = photo_url.path
+            request.scope["raw_path"] = photo_url.path.encode("utf-8")
     response = await call_next(request)
     duration = (time.time() - start) * 1000.0
     logger.debug(
         "<< %s %s - %s (%.2f ms)",
         request.method,
-        request.url.path,
+        original_path,
         response.status_code,
         duration,
     )
@@ -85,8 +92,8 @@ async def get_image(version: str, filename: str, request: Request):
 @app.post("/dispatch/region_info")
 async def route_region_info(request: Request):
     result = DispatchHandler.region_info(await request_params(request))
-    # 客户端在HTTP服务地址后拼接此字段；完整URL会被拼成/http://...。
-    result["photo_share_cdn_url"] = "photos"
+    # 官服下发完整URL，客户端直接在其后拼接/thumb/{code}或/{code}。
+    result["photo_share_cdn_url"] = str(request.base_url).rstrip("/") + "/photos"
     return JSONResponse(result)
 
 
