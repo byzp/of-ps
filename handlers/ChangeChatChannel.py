@@ -1,12 +1,12 @@
 from proto.net_pb2 import ChangeChatChannelNotice
 
 from server import scene_data as _sd
+from server import session_state
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
 from proto.net_pb2 import ChangeChatChannelReq, ChangeChatChannelRsp, StatusCode
-import utils.db as db
 
 
 @packet_handler(MsgId.ChangeChatChannelReq)
@@ -17,6 +17,11 @@ class Handler(PacketHandler):
 
         rsp = ChangeChatChannelRsp()
         rsp.status = StatusCode.StatusCode_OK
+        if req.channel_id <= 0:
+            rsp.status = StatusCode.StatusCode_CHAT_CHANNEL_NOT_EXIST
+            session.send(MsgId.ChangeChatChannelRsp, rsp, packet_id)
+            return
+        session_state.save(session, chat_channel_id=req.channel_id)
         session.chat_channel_id = req.channel_id
         rsp.channel_id = req.channel_id
 

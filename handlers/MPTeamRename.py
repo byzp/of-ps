@@ -35,6 +35,7 @@ class Handler(PacketHandler):
                 rsp.status = StatusCode.StatusCode_MP_TEAM_NAME_UNCHANGED
             else:
                 team["team_name"] = req.new_name
+                mp_team._persist()
                 rsp.team_id = team["team_id"]
 
                 # 通知其他成员队名变更

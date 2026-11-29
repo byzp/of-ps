@@ -30,6 +30,7 @@ class Handler(PacketHandler):
 
             old_can_start = mp_team.can_start(team)
             team["members"][session.player_id]["is_ready"] = req.is_ready
+            mp_team._persist()
             new_can_start = mp_team.can_start(team)
 
             # 全队同步信标(含成员准备状态 map)

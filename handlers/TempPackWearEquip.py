@@ -16,6 +16,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils import item_mgr
+from server import session_state
 from server.scene_data import up_scene_action
 from utils.res_loader import res
 
@@ -130,6 +131,7 @@ class Handler(PacketHandler):
             new_pack.append((iid, tmp_item.SerializeToString()))
             rsp.temp_pack.item_infos.add().CopyFrom(tmp_item.main_item)
         session.temp_pack[:] = new_pack
+        session_state.save(session)
 
         session.send(MsgId.TempPackWearEquipRsp, rsp, packet_id)  # 1413,1414
         session.send(MsgId.PackNotice, rsp1, 0)

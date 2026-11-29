@@ -45,6 +45,7 @@ class Handler(PacketHandler):
                 }
                 if team["beacon"] is not None:
                     team["beacon"]["status"] = MPBeaconStatus.MPBeaconStatus_STARTED
+                mp_team._persist()
 
                 # 全体成员进入房间
                 enter = MPRoomEnterNotice()

@@ -86,6 +86,7 @@ class Handler(PacketHandler):
             mp_team.fill_beacon(team, rsp.beacon)
 
             if rsp.status == StatusCode.StatusCode_OK:
+                mp_team._persist()
                 # 队内信标状态同步
                 team_notice = MPTeamBeaconNotice()
                 team_notice.status = StatusCode.StatusCode_OK

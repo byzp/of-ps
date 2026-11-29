@@ -1,15 +1,22 @@
 import logging
+import math
+import pickle
 import queue
 import threading
-from collections import defaultdict
+import time
+from collections import OrderedDict, defaultdict
+from google.protobuf.message import DecodeError
 from typing import Any, Dict, Optional, List
 
 logger = logging.getLogger(__name__)
 
 _scene: Dict[int, Dict[int, Dict[int, Any]]] = defaultdict(lambda: defaultdict(dict))
+_scene_snapshot: Dict[int, Dict[int, Dict[int, Any]]] = defaultdict(lambda: defaultdict(dict))
 _action: List = []
 _scene_action: Dict[int, Dict[int, List]] = defaultdict(lambda: defaultdict(list))
 _chat_msg: List = []
+_chat_event_keys = OrderedDict()
+_CHAT_DEDUPE_MAX = 4096
 _session_list: List = []
 _rec_list: List = []
 
@@ -29,6 +36,124 @@ lock_scene_action = threading.Lock()
 lock_chat_msg = threading.Lock()
 lock_session = threading.Lock()
 lock_rec_list = threading.Lock()
+
+_LOCATION_NS = "player_location"
+_LOCATION_KEY = "last"
+_LOCATION_SAVE_INTERVAL = 2.0
+_last_location_save = {}
+
+
+def _known_scene_ids():
+    from config import Config
+    from utils.res_loader import res
+
+    known = {Config.TUTORIAL_SCENE_ID, 9999}
+    for scene_ids in Config.WORLD_SCENES.values():
+        known.update(int(scene_id) for scene_id in scene_ids)
+    scene_rows = res.get("Scene", {}).get("scene", {}).get("datas", ())
+    known.update(
+        int(row["i_d"])
+        for row in scene_rows
+        if isinstance(row, dict) and row.get("i_d")
+    )
+    section = res.get("ScenesConfigAsset", {}).get("Scenes", ())
+    scene_assets = section.get("datas", ()) if isinstance(section, dict) else section
+    if isinstance(scene_assets, (list, tuple)):
+        known.update(
+            int(row["ID"])
+            for row in scene_assets
+            if isinstance(row, dict) and row.get("ID")
+        )
+    return known
+
+
+def valid_location(scene_id, channel_id):
+    """场景/频道只能来自服务端配置, 不接受持久化层中的任意正整数。"""
+    if (
+        isinstance(scene_id, bool)
+        or isinstance(channel_id, bool)
+        or not isinstance(scene_id, int)
+        or not isinstance(channel_id, int)
+        or not 0 < scene_id <= 0xFFFFFFFF
+        or not 0 < channel_id <= 0xFFFFFFFF
+    ):
+        return False
+    return scene_id in _known_scene_ids()
+
+
+def save_session_location(session, force=False):
+    if not valid_location(session.scene_id, session.channel_id):
+        return False
+    now = time.monotonic()
+    previous = _last_location_save.get(session.player_id, 0.0)
+    if not force and now - previous < _LOCATION_SAVE_INTERVAL:
+        return True
+    position = session.pos.get(session.scene_id)
+    rotation = session.scene_player.team.char1.rot
+    payload = {
+        "scene_id": int(session.scene_id),
+        "channel_id": int(session.channel_id),
+        "position": position.SerializeToString() if position is not None else b"",
+        "rotation": rotation.SerializeToString() if rotation is not None else b"",
+    }
+    import utils.db as db
+    db.set_kv(session.player_id, _LOCATION_NS, _LOCATION_KEY, pickle.dumps(payload))
+    _last_location_save[session.player_id] = now
+    return True
+
+
+def load_session_location(player_id):
+    import utils.db as db
+    raw = db.get_kv(player_id, _LOCATION_NS, _LOCATION_KEY)
+    if not raw:
+        return None
+    try:
+        payload = pickle.loads(raw)
+        if not isinstance(payload, dict):
+            return None
+        scene_id = payload["scene_id"]
+        channel_id = payload["channel_id"]
+        if not valid_location(scene_id, channel_id):
+            return None
+        return payload
+    except (KeyError, TypeError, ValueError, pickle.UnpicklingError, EOFError):
+        return None
+
+
+def restore_session_location(session):
+    payload = load_session_location(session.player_id)
+    if not payload:
+        return False
+    from proto.net_pb2 import Vector3
+    scene_id = payload["scene_id"]
+    channel_id = payload["channel_id"]
+    position = Vector3()
+    rotation = Vector3()
+    try:
+        position.ParseFromString(payload.get("position", b""))
+        rotation.ParseFromString(payload.get("rotation", b""))
+    except (DecodeError, TypeError):
+        return False
+    for vector in (position, rotation):
+        if not all(math.isfinite(value) for value in (vector.x, vector.y, vector.z)):
+            return False
+    # 全部验证成功后才修改会话, 损坏记录不会把玩家留在一个半恢复的场景。
+    session.scene_id = scene_id
+    session.channel_id = channel_id
+    if position.SerializeToString():
+        session.pos[scene_id] = position
+        session.scene_player.team.char1.pos.CopyFrom(position)
+    if rotation.SerializeToString():
+        session.scene_player.team.char1.rot.CopyFrom(rotation)
+    from proto.net_pb2 import CharacterRecorderData, PlayerRecorderData
+
+    recorder = PlayerRecorderData()
+    character = recorder.char_recorder_data_lst.add()
+    character.char_id = 1
+    character.pos.CopyFrom(position)
+    character.rot.CopyFrom(rotation)
+    up_recorder(scene_id, channel_id, session.player_id, recorder)
+    return True
 
 
 def get_session():
@@ -51,13 +176,108 @@ def get_recorder(scene_id: int, channel_id: int) -> Optional[Any]:
         return dict(ch)
 
 
-def up_recorder(scene_id: int, channel_id: int, player_id: int, rec_data: Any) -> None:
+def _shared_recorder_key(rec_data):
+    records = getattr(rec_data, "char_recorder_data_lst", ())
+    if not records:
+        return ()
+    record = records[0]
+    return (
+        int(record.char_id),
+        record.pos.SerializeToString(),
+        record.rot.SerializeToString(),
+    )
+
+
+def up_recorder(scene_id: int, channel_id: int, player_id: int, rec_data: Any) -> bool:
+    """保存共享录制数据；共享内容未变时不重复进入增量广播队列。"""
     with lock_scene:
         with lock_rec_list:
-            _scene[scene_id][channel_id][player_id] = rec_data
+            players = _scene[scene_id][channel_id]
+            snapshot_players = _scene_snapshot[scene_id][channel_id]
+            previous = players.get(player_id)
+            snapshot_previous = snapshot_players.get(player_id)
+            if snapshot_previous is None:
+                previous = None
+            elif previous is None:
+                previous = snapshot_previous
+            shared_key = _shared_recorder_key(rec_data)
+            if previous is not None and _shared_recorder_key(previous) == shared_key:
+                return False
+            # 调用方可能复用并继续修改 protobuf 对象，快照必须拥有独立副本。
+            stored = type(rec_data)()
+            stored.CopyFrom(rec_data)
+            players[player_id] = stored
+            snapshot_players[player_id] = stored
             rec = (scene_id, channel_id)
             if rec not in _rec_list:
                 _rec_list.append(rec)
+            return True
+
+
+def get_scene_snapshot_unlocked(scene_id: int, channel_id: int):
+    return dict(_scene_snapshot[scene_id][channel_id])
+
+
+def get_scene_snapshot(scene_id: int, channel_id: int):
+    with lock_scene:
+        return get_scene_snapshot_unlocked(scene_id, channel_id)
+
+
+def remove_recorder(scene_id: int, channel_id: int, player_id: int) -> None:
+    with lock_scene:
+        players = _scene.get(scene_id, {}).get(channel_id)
+        if players is not None:
+            players.pop(player_id, None)
+        snapshot_players = _scene_snapshot.get(scene_id, {}).get(channel_id)
+        if snapshot_players is not None:
+            snapshot_players.pop(player_id, None)
+
+
+def remove_scene_snapshot(scene_id: int, channel_id: int, player_id: int) -> None:
+    with lock_scene:
+        players = _scene_snapshot.get(scene_id, {}).get(channel_id)
+        if players is not None:
+            players.pop(player_id, None)
+
+
+def clear_scene_snapshots() -> None:
+    with lock_scene:
+        _scene_snapshot.clear()
+    with lock_chat_msg:
+        _chat_event_keys.clear()
+
+
+def export_scene_snapshots():
+    with lock_scene:
+        return {
+            int(scene_id): {
+                int(channel_id): {
+                    int(player_id): value.SerializeToString()
+                    for player_id, value in players.items()
+                }
+                for channel_id, players in channels.items()
+            }
+            for scene_id, channels in _scene_snapshot.items()
+        }
+
+
+def import_scene_snapshots(snapshot) -> None:
+    from proto.net_pb2 import PlayerRecorderData
+
+    restored = {}
+    for scene_id, channels in snapshot.items():
+        restored[int(scene_id)] = {}
+        for channel_id, players in channels.items():
+            target = restored[int(scene_id)][int(channel_id)] = {}
+            for player_id, payload in players.items():
+                value = PlayerRecorderData()
+                value.ParseFromString(payload)
+                target[int(player_id)] = value
+    with lock_scene:
+        _scene_snapshot.clear()
+        for scene_id, channels in restored.items():
+            for channel_id, players in channels.items():
+                _scene_snapshot[scene_id][channel_id].update(players)
 
 
 def up_action(scene_id: int, channel_id: int, msg) -> None:
@@ -174,13 +394,30 @@ def up_scene_action(scene_id: int, channel_id: int, action: Any) -> None:
         _scene_action[scene_id][channel_id].append(action)
 
 
-def up_chat_msg(chat_channel_id: int, scene_id: int, channel_id: int, notice) -> None:
+def up_chat_msg(chat_channel_id: int, scene_id: int, channel_id: int, notice) -> bool:
     with lock_chat_msg:
+        msg = getattr(notice, "msg", None)
+        event_seq = int(getattr(msg, "event_seq", 0) or 0)
+        if event_seq:
+            key = (
+                int(getattr(msg, "player_id", 0) or 0),
+                int(getattr(msg, "session_generation", 0) or 0),
+                event_seq,
+            )
+            if key in _chat_event_keys:
+                _chat_event_keys.move_to_end(key)
+                return False
+            _chat_event_keys[key] = None
+            while len(_chat_event_keys) > _CHAT_DEDUPE_MAX:
+                _chat_event_keys.popitem(last=False)
         _chat_msg.append([chat_channel_id, scene_id, channel_id, notice])
+        return True
 
 
 def get_scene_id(player_id: int) -> Optional[int]:
-    return 9999
+    saved = load_session_location(player_id)
+    if saved:
+        return int(saved["scene_id"])
     with lock_scene:
         for scene_id, channels in _scene.items():
             for channel_id, players in channels.items():
@@ -190,13 +427,15 @@ def get_scene_id(player_id: int) -> Optional[int]:
 
 
 def get_channel_id(player_id: int) -> Optional[int]:
-    return 1
+    saved = load_session_location(player_id)
+    if saved:
+        return int(saved["channel_id"])
     with lock_scene:
         for scene_id, channels in _scene.items():
             for channel_id, players in channels.items():
                 if player_id in players:
                     return channel_id
-    return 9999
+    return 1
 
 
 def get_scene_player(scene_id, channel_id):

@@ -13,10 +13,11 @@ from proto.net_pb2 import (
     StatusCode,
 )
 import utils.db as db
-from utils import pb_create
+from server import session_state
+from utils import item_mgr, pb_create
 
 
-def send_mail(session, rewards, model_id, overdue_day=0):
+def send_mail(session, rewards, model_id, overdue_day=0, defer_notice=False):
     if not rewards:
         return
     with db.lock_db:
@@ -36,11 +37,13 @@ def send_mail(session, rewards, model_id, overdue_day=0):
         db.set_mail(session.player_id, mail_id, mail.SerializeToString())
     notice = ReceiveMailNotice(status=StatusCode.StatusCode_OK)
     notice.mail.CopyFrom(mail)
-    session.send(MsgId.ReceiveMailNotice, notice, 0)
+    if not defer_notice:
+        session.send(MsgId.ReceiveMailNotice, notice, 0)
+    return notice
 
 
 def recover_drops(session):
-    with session.drop_lock:
+    with item_mgr.player_lock(session.player_id), session.drop_lock:
         _recover_drops(session)
 
 
@@ -52,10 +55,17 @@ def _recover_drops(session):
             item.ParseFromString(blob)
             rewards.append(item)
     if rewards:
-        send_mail(
-            session, rewards, Config.LOST_DROP_MAIL_MODEL, Config.LOST_DROP_MAIL_DAYS
-        )
+        with db.transaction():
+            notice = send_mail(
+                session,
+                rewards,
+                Config.LOST_DROP_MAIL_MODEL,
+                Config.LOST_DROP_MAIL_DAYS,
+                defer_notice=True,
+            )
+            session_state.save(session, drop_items={})
         session.drop_items.clear()
+        session.send(MsgId.ReceiveMailNotice, notice, 0)
 
 
 def tutorial_reward(session, talk_id):
