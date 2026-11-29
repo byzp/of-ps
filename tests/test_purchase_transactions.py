@@ -8,6 +8,7 @@ import pytest
 
 from config import Config
 from network.msg_id import MsgId
+from proto import net_pb2
 from proto.net_pb2 import (
     BuyGameCoinReq,
     BuyGameCoinRsp,
@@ -21,6 +22,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
+from server import request_journal
 from utils import achieve_track, item_mgr, refresh, res_loader
 from handlers import BuyGameCoin as coin
 from handlers import PlayerEnergyBuy as energy
@@ -74,11 +76,25 @@ COUNTED = PURCHASES[1:]
 class FakeSession:
     def __init__(self):
         self.player_id = PLAYER
+        self.session_generation = 123
+        self.channel_id = 1
+        self.logged_in = True
         self.scene_id = 1
         self.sent = []
 
-    def send(self, message_id, message, packet_id=0):
-        self.sent.append((message_id, message, packet_id))
+    def send(self, message_id, message, packet_id=0, is_bin=False):
+        if is_bin:
+            name = next(name for name, value in vars(MsgId).items() if value == message_id)
+            saved = getattr(net_pb2, name)()
+            saved.ParseFromString(bytes(message))
+        else:
+            saved = type(message)()
+            saved.CopyFrom(message)
+        if request_journal.capture_response(
+            self, message_id, saved.SerializeToString(), packet_id, is_bin
+        ):
+            return
+        self.sent.append((message_id, saved, packet_id))
 
     def response(self, message_id):
         return [message for mid, message, _ in self.sent if mid == message_id][-1]
@@ -132,6 +148,24 @@ def invoke(spec, packet_id, buy_count=1):
     session = FakeSession()
     request = spec.request_type(buy_count=buy_count) if spec is COIN else spec.request_type()
     spec.module.Handler().handle(session, request.SerializeToString(), packet_id)
+    return session.response(spec.response_id), session.packs()
+
+
+def invoke_journaled(spec, packet_id, buy_count=1, session=None):
+    session = session or FakeSession()
+    request = spec.request_type(buy_count=buy_count) if spec is COIN else spec.request_type()
+    request_id = {
+        "coin": MsgId.BuyGameCoinReq,
+        "energy": MsgId.PlayerEnergyBuyReq,
+        "vitality": MsgId.PlayerVitalityBuyReq,
+    }[spec.name]
+    request_journal.execute(
+        session,
+        request_id,
+        request.SerializeToString(),
+        packet_id,
+        lambda: spec.module.Handler().handle(session, request.SerializeToString(), packet_id),
+    )
     return session.response(spec.response_id), session.packs()
 
 
@@ -325,15 +359,19 @@ def test_idempotency_write_failure_rolls_back_everything(spec, monkeypatch):
 
 
 @pytest.mark.parametrize("spec", PURCHASES, ids=lambda spec: spec.name)
-def test_zero_packet_id_remains_supported_without_idempotency_record(spec):
+def test_zero_packet_id_replays_once_through_request_journal(spec):
     prepare(spec)
-    rsp, packs = invoke(spec, 0)
+    session = FakeSession()
+    first, first_packs = invoke_journaled(spec, 0, session=session)
+    second, second_packs = invoke_journaled(spec, 0, session=session)
 
-    assert rsp.status == OK
-    assert len(packs) == 1
+    assert first.status == second.status == OK
+    assert first.SerializeToString() == second.SerializeToString()
+    assert len(first_packs) == len(second_packs) == 1
     assert amount(CURRENCY) == 100 - spec.cost
     assert amount(spec.item_id) == spec.amount
-    assert operations() == []
+    assert count(spec) == (None if spec is COIN else 1)
+    assert len(db.get_kv_keys(PLAYER, request_journal.NAMESPACE)) == 1
 
 
 @pytest.mark.parametrize("spec", PURCHASES, ids=lambda spec: spec.name)

@@ -4,6 +4,8 @@ from server.scene_data import get_session as _gs
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
+import hashlib
+import json
 import pickle
 import time
 
@@ -28,7 +30,7 @@ def append_chat_history(msg_type: int, msg: dict, pair_key: str = ""):
         if pair_key:
             raw = db.get_kv(0, "chat_private", pair_key, b"")
             history = pickle.loads(raw) if raw else []
-            history.append(msg)
+            _append_chat_history_record(history, msg)
             limit = max(0, int(Config.CHAT_HISTORY_MAX))
             retained = history[-limit:] if limit else []
             db.set_kv(0, "chat_private", pair_key, pickle.dumps(retained))
@@ -37,10 +39,61 @@ def append_chat_history(msg_type: int, msg: dict, pair_key: str = ""):
             return
         raw = db.get_kv(0, "chat_history", str(msg_type), b"")
         history = pickle.loads(raw) if raw else []
-        history.append(msg)
+        _append_chat_history_record(history, msg)
         limit = max(0, int(Config.CHAT_HISTORY_MAX))
         retained = history[-limit:] if limit else []
         db.set_kv(0, "chat_history", str(msg_type), pickle.dumps(retained))
+
+
+def _append_chat_history_record(history, msg):
+    event_seq = int(msg.get("event_seq", 0) or 0)
+    if event_seq and any(
+        int(item.get("player_id", 0) or 0) == int(msg.get("player_id", 0) or 0)
+        and int(item.get("session_generation", 0) or 0)
+        == int(msg.get("session_generation", 0) or 0)
+        and int(item.get("event_seq", 0) or 0) == event_seq
+        for item in history
+    ):
+        return
+    history.append(msg)
+
+
+def _chat_event_seq(session, packet_id, generated):
+    if packet_id <= 0:
+        return generated
+    with db.transaction():
+        last = int(
+            db.get_kv(
+                session.player_id,
+                "lobby_session",
+                "last_chat_packet_id",
+                0,
+            )
+            or 0
+        )
+        if last and packet_id < last:
+            session.session_generation = event_trace.new_trace().trace_id
+            db.set_kv(
+                session.player_id,
+                "lobby_session",
+                "generation",
+                session.session_generation,
+            )
+            db.set_kv(
+                session.player_id,
+                "lobby_session",
+                "last_chat_packet_id",
+                0,
+            )
+            last = 0
+        if packet_id > last:
+            db.set_kv(
+                session.player_id,
+                "lobby_session",
+                "last_chat_packet_id",
+                packet_id,
+            )
+    return packet_id
 
 
 @packet_handler(MsgId.SendChatMsgReq)
@@ -73,6 +126,7 @@ class Handler(PacketHandler):
             return
 
         event_seq, trace = event_trace.next_event(session)
+        event_seq = _chat_event_seq(session, packet_id, event_seq)
         message = {
             "player_id": session.player_id,
             "head": session.avatar_id,
@@ -84,9 +138,12 @@ class Handler(PacketHandler):
             "avatar_frame": int(
                 db.get_players_info(session.player_id, "avatar_frame")[0] or 0
             ),
+            "session_generation": getattr(session, "session_generation", 0),
+            "event_seq": event_seq,
         }
 
         public_response = None
+        applied_event_args = None
         if req.type == ChatChannelType.ChatChannel_Private:
             status, stored, replayed = social.send_private_message(
                 session.player_id, req.player_id, message, packet_id
@@ -138,27 +195,63 @@ class Handler(PacketHandler):
             )
             event_log = replicated_events.active_log()
             if event_log is not None:
-                recovered, committed = event_log.append_once(
+                event_args = (
                     session.player_id,
                     getattr(session, "session_generation", 0),
                     session.channel_id,
                     "chat",
                     event_seq,
-                    notice.SerializeToString(),
-                    public_response.SerializeToString(),
                 )
-                public_response.ParseFromString(recovered)
-                if not committed:
-                    session.send(MsgId.SendChatMsgRsp, public_response, packet_id)
+                try:
+                    fingerprint = hashlib.sha256(
+                        json.dumps(
+                            [
+                                int(req.type),
+                                int(session.player_id),
+                                int(req.expression),
+                                req.text,
+                            ],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ).encode()
+                    ).hexdigest()
+                    event_log.append_once(
+                        *event_args,
+                        notice.SerializeToString(),
+                        public_response.SerializeToString(),
+                        fingerprint=fingerprint,
+                    )
+                except replicated_events.EventConflictError:
+                    session.send(
+                        MsgId.SendChatMsgRsp,
+                        SendChatMsgRsp(status=StatusCode.StatusCode_BAD_REQ),
+                        packet_id,
+                    )
                     return
-            up_chat_msg(
-                session.chat_channel_id,
-                session.scene_id,
-                session.channel_id,
-                notice,
-            )
-            with social.player_locks(session.player_id):
-                append_chat_history(req.type, message)
+                record = event_log.recover_record(*event_args)
+                if record is None:
+                    raise RuntimeError("replicated chat event disappeared")
+                notice.ParseFromString(record[0])
+                public_response.ParseFromString(record[1])
+                if not record[2]:
+                    if up_chat_msg(
+                        session.chat_channel_id,
+                        session.scene_id,
+                        session.channel_id,
+                        notice,
+                    ):
+                        with social.player_locks(session.player_id):
+                            append_chat_history(req.type, message)
+                    applied_event_args = event_args
+            else:
+                up_chat_msg(
+                    session.chat_channel_id,
+                    session.scene_id,
+                    session.channel_id,
+                    notice,
+                )
+                with social.player_locks(session.player_id):
+                    append_chat_history(req.type, message)
 
         session.send(
             MsgId.SendChatMsgRsp,
@@ -166,3 +259,5 @@ class Handler(PacketHandler):
             or SendChatMsgRsp(status=StatusCode.StatusCode_OK, text=req.text),
             packet_id,
         )
+        if applied_event_args is not None:
+            event_log.mark_applied(*applied_event_args)

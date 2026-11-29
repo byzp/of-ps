@@ -318,6 +318,16 @@
       "transaction": "sqlite-transaction",
       "durability": "sqlite-wal-full"
     },
+    "of-ps/handlers/Gather.py::_complete_gather_intent": {
+      "callCount": 1,
+      "calls": [
+        "grant_items@93"
+      ],
+      "category": "collection",
+      "idempotency": "persistent-gather-intent-token-and-stored-response",
+      "transaction": "player-lock-plus-sqlite-transaction-with-deferred-notices",
+      "durability": "sqlite-wal-full"
+    },
     "of-ps/handlers/Gather.py::handle": {
       "callCount": 1,
       "calls": [

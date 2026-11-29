@@ -1,5 +1,6 @@
 import unittest
 import json
+import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -18,6 +19,13 @@ class FakeEtcd:
     def range(self, key):
         value = self.values.get(key)
         return dict(value) if value else None
+
+    def range_prefix(self, prefix):
+        return [
+            {"key": key, **dict(value)}
+            for key, value in self.values.items()
+            if key.startswith(prefix)
+        ]
 
     def compare_and_delete(self, key, expected_version, authority_compare=None):
         current = self.values.get(key)
@@ -141,6 +149,87 @@ class EntityStoreTests(unittest.TestCase):
         self.authority_a.configure_store(self.store, lambda: renewed)
         current = self.authority_a.assert_owner(domain, 14, require_shared=True)
         self.assertEqual((current.authority_epoch, current.owner_generation), (2, 2))
+
+    def test_migrate_stale_takes_over_all_old_epoch_entities(self):
+        first_domain = entity_authority.entity_domain("gather", 1, 2)
+        second_domain = entity_authority.entity_domain("monster", 1, 2)
+        self.authority_a.assert_owner(first_domain, 21, require_shared=True)
+        self.authority_a.assert_owner(second_domain, 22, require_shared=True)
+        self.client.values[self.credential_b.key] = {
+            "value": json.dumps({
+                "host_id": "host-b", "app_term": 2, "config_generation": 1
+            }).encode(),
+            "version": 2, "lease": 2, "mod_revision": 2
+        }
+        self.assertEqual(self.authority_b.migrate_stale(), 2)
+        for domain, entity_id in ((first_domain, 21), (second_domain, 22)):
+            stored = self.store.load(domain, entity_id)
+            self.assertEqual(stored["transfer"].new_owner_id, "host-b")
+            self.assertEqual(stored["transfer"].authority_epoch, 2)
+            self.assertEqual(stored["transfer"].new_owner_generation, 2)
+        self.assertEqual(self.authority_b.migrate_stale(), 0)
+
+    def test_migrate_stale_does_not_take_current_epoch_entity(self):
+        domain = entity_authority.entity_domain("drop", 1, 2)
+        self.authority_a.assert_owner(domain, 23, require_shared=True)
+        self.authority_a.transfer(domain, 23, "host-b", public_bytes(self.key_b))
+        self.assertEqual(self.authority_a.migrate_stale(), 0)
+        self.assertEqual(self.store.load(domain, 23)["transfer"].new_owner_id, "host-b")
+
+    def test_entity_state_is_versioned_and_survives_takeover(self):
+        domain = entity_authority.entity_domain("gather", 1, 2)
+        self.authority_a.assert_owner(domain, 31, require_shared=True)
+        updated = self.authority_a.update_state(
+            domain, 31, 0, {"respawn_at": 1234, "alive": False}
+        )
+        self.assertEqual(updated["state_version"], 1)
+        self.assertEqual(self.store.load(domain, 31)["state"]["respawn_at"], 1234)
+        with self.assertRaises(entity_authority.StaleOwnershipError):
+            self.authority_a.update_state(domain, 31, 0, {"respawn_at": 9999})
+        self.client.values[self.credential_b.key] = {
+            "value": json.dumps({
+                "host_id": "host-b", "app_term": 2, "config_generation": 1
+            }).encode(),
+            "version": 2, "lease": 2, "mod_revision": 2
+        }
+        self.authority_b.assert_owner(domain, 31, require_shared=True)
+        stored = self.store.load(domain, 31)
+        self.assertEqual(stored["state"]["respawn_at"], 1234)
+        self.assertEqual(stored["state_version"], 1)
+
+    def test_entity_state_is_preserved_by_signed_transfer(self):
+        domain = entity_authority.entity_domain("monster", 1, 2)
+        self.authority_a.assert_owner(domain, 32, require_shared=True)
+        self.authority_a.update_state(domain, 32, 0, {"alive": False})
+        self.authority_a.transfer(domain, 32, "host-b", public_bytes(self.key_b))
+        stored = self.store.load(domain, 32)
+        self.assertEqual(stored["state"], {"alive": False})
+        self.assertEqual(stored["state_version"], 1)
+
+    def test_expired_entity_state_is_cleaned_during_maintenance(self):
+        domain = entity_authority.entity_domain("monster", 1, 2)
+        self.authority_a.assert_owner(domain, 33, require_shared=True)
+        self.authority_a.update_state(
+            domain, 33, 0, {"alive": False, "expires_at": time.time() - 1}
+        )
+        self.client.values[self.credential_b.key] = {
+            "value": json.dumps({
+                "host_id": "host-b", "app_term": 2, "config_generation": 1
+            }).encode(),
+            "version": 2, "lease": 2, "mod_revision": 2
+        }
+        self.assertEqual(self.authority_b.migrate_stale(), 0)
+        self.assertIsNone(self.store.load(domain, 33))
+
+    def test_invalid_entity_state_is_rejected(self):
+        domain = entity_authority.entity_domain("gather", 1, 2)
+        self.authority_a.assert_owner(domain, 34, require_shared=True)
+        key = self.store._key(domain, 34)
+        value = json.loads(self.client.values[key]["value"])
+        value["state"] = []
+        self.client.values[key]["value"] = json.dumps(value).encode()
+        with self.assertRaises(entity_authority.OwnershipError):
+            self.store.load(domain, 34)
 
     def test_owner_can_release_temporary_entity_record(self):
         domain = entity_authority.entity_domain("drop", 1, 2, 1)

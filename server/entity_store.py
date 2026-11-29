@@ -13,6 +13,24 @@ from server.entity_authority import (
 )
 from server.etcd_authority import NotLeaderError
 
+MAX_ENTITY_STATE_BYTES = 4096
+
+
+def _validate_state(state, state_version):
+    if not isinstance(state, dict):
+        raise OwnershipError("stored entity state is invalid")
+    if isinstance(state_version, bool) or not isinstance(state_version, int) or state_version < 0:
+        raise OwnershipError("stored entity state version is invalid")
+    try:
+        encoded = json.dumps(
+            state, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    except (TypeError, ValueError) as error:
+        raise OwnershipError("stored entity state is invalid") from error
+    if len(encoded) > MAX_ENTITY_STATE_BYTES:
+        raise OwnershipError("stored entity state is too large")
+    return state
+
 
 def _b64(value):
     return base64.b64encode(value).decode("ascii")
@@ -33,12 +51,15 @@ class EntityOwnershipStore:
         return f"{self.prefix}/{self.channel_id}/entity/{digest}"
 
     @staticmethod
-    def _encode(transfer):
+    def _encode(transfer, state=None, state_version=0):
+        state = _validate_state({} if state is None else state, state_version)
         return json.dumps(
             {
                 **transfer_payload(transfer),
                 "signature": _b64(transfer.signature),
                 "new_owner_public_key": _b64(transfer.new_owner_public_key),
+                "state": state,
+                "state_version": int(state_version),
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -67,8 +88,14 @@ class EntityOwnershipStore:
         if len(transfer.new_owner_public_key) != 32 or len(transfer.signer_public_key) != 32:
             raise OwnershipError("stored entity owner public key is invalid")
         verify_transfer(transfer, transfer.signer_public_key)
+        raw_state_version = value.get("state_version", 0)
+        if isinstance(raw_state_version, bool) or not isinstance(raw_state_version, int):
+            raise OwnershipError("stored entity state version is invalid")
+        state = _validate_state(value.get("state", {}), raw_state_version)
         return {
             "transfer": transfer,
+            "state": state,
+            "state_version": raw_state_version,
             "version": int(record["version"]),
             "mod_revision": int(record.get("mod_revision", 0)),
         }
@@ -82,6 +109,10 @@ class EntityOwnershipStore:
         if transfer.domain != str(domain) or int(transfer.entity_id) != int(entity_id):
             raise OwnershipError("stored entity ownership key does not match payload")
         return decoded
+
+    def list_records(self):
+        prefix = f"{self.prefix}/{self.channel_id}/entity/"
+        return [self._decode(record) for record in self.client.range_prefix(prefix)]
 
     def channel_state(self, credential=None):
         key = (
@@ -154,7 +185,7 @@ class EntityOwnershipStore:
             if current is None:
                 raise
             return current
-        return {"transfer": transfer, "version": 1, "mod_revision": 0}
+        return {"transfer": transfer, "state": {}, "state_version": 0, "version": 1, "mod_revision": 0}
 
     def transfer(self, transfer, expected_version):
         current = self.load(transfer.domain, transfer.entity_id)
@@ -174,10 +205,20 @@ class EntityOwnershipStore:
         self.client.compare_and_put(
             self._key(transfer.domain, transfer.entity_id),
             current["version"],
-            self._encode(transfer),
+            self._encode(
+                transfer,
+                state=current.get("state", {}),
+                state_version=current.get("state_version", 0),
+            ),
             0,
         )
-        return {"transfer": transfer, "version": current["version"] + 1, "mod_revision": 0}
+        return {
+            "transfer": transfer,
+            "state": current.get("state", {}),
+            "state_version": current.get("state_version", 0),
+            "version": current["version"] + 1,
+            "mod_revision": 0,
+        }
 
     def release(self, domain, entity_id, expected_version):
         self.client.compare_and_delete(
@@ -207,8 +248,59 @@ class EntityOwnershipStore:
         self.client.compare_and_put(
             self._key(transfer.domain, transfer.entity_id),
             current["version"],
-            self._encode(transfer),
+            self._encode(
+                transfer,
+                state=current.get("state", {}),
+                state_version=current.get("state_version", 0),
+            ),
             0,
             authority_compare=(credential.key, credential.key_revision),
         )
-        return {"transfer": transfer, "version": current["version"] + 1, "mod_revision": 0}
+        return {
+            "transfer": transfer,
+            "state": current.get("state", {}),
+            "state_version": current.get("state_version", 0),
+            "version": current["version"] + 1,
+            "mod_revision": 0,
+        }
+
+    def delete(self, credential, domain, entity_id, expected_version):
+        self.verify_credential(credential)
+        current = self.load(domain, entity_id)
+        if current is None or current["version"] != int(expected_version):
+            raise StaleOwnershipError("entity record changed before cleanup")
+        self.client.compare_and_delete(
+            self._key(domain, entity_id),
+            int(expected_version),
+            authority_compare=(credential.key, credential.key_revision),
+        )
+
+    def update_state(self, credential, domain, entity_id, expected_state_version, state):
+        self.verify_credential(credential)
+        current = self.load(domain, entity_id)
+        if current is None:
+            raise OwnershipError("cannot update state for an unclaimed entity")
+        owner = current["transfer"]
+        if (
+            owner.new_owner_id != credential.host_id
+            or owner.authority_epoch != credential.app_term
+        ):
+            raise OwnershipError("entity state can only be updated by the current owner")
+        current_state_version = int(current.get("state_version", 0))
+        if current_state_version != int(expected_state_version):
+            raise StaleOwnershipError("entity state version changed")
+        state = _validate_state(state, current_state_version + 1)
+        self.client.compare_and_put(
+            self._key(domain, entity_id),
+            current["version"],
+            self._encode(owner, state=state, state_version=current_state_version + 1),
+            0,
+            authority_compare=(credential.key, credential.key_revision),
+        )
+        return {
+            "transfer": owner,
+            "state": state,
+            "state_version": current_state_version + 1,
+            "version": current["version"] + 1,
+            "mod_revision": 0,
+        }

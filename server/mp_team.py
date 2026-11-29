@@ -5,8 +5,12 @@
 handler 内对状态的读写请统一 `with mp_team.lock:` 包裹。
 """
 
-import threading
+import base64
 import itertools
+import json
+import logging
+import math
+import threading
 import time
 
 import utils.db as db
@@ -16,11 +20,13 @@ from proto.net_pb2 import (
     MPTeamMemberNotice,
     MPBeaconStatus,
     StatusCode,
+    Vector3,
 )
 from network.msg_id import MsgId
 
 # 可重入锁: handler 内嵌套调用本模块函数不会死锁
 lock = threading.RLock()
+logger = logging.getLogger(__name__)
 
 # team_id → 队伍状态 dict
 _teams = {}
@@ -28,37 +34,211 @@ _teams = {}
 _player_team = {}
 # 队伍 id 自增器
 _id_iter = itertools.count(1)
+_SNAPSHOT_VERSION = 1
+_MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
+_MAX_TEAMS = 4096
+_MAX_FG_BYTES = 1024 * 1024
+
+
+def _encode_vector(vector):
+    values = [int(vector.x), int(vector.y), int(vector.z)]
+    if any(not math.isfinite(value) for value in values):
+        raise ValueError("team vector is invalid")
+    return values
+
+
+def _decode_vector(value):
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError("team vector is invalid")
+    if any(
+        isinstance(component, bool)
+        or not isinstance(component, (int, float))
+        or not math.isfinite(component)
+        for component in value
+    ):
+        raise ValueError("team vector is invalid")
+    return Vector3(x=int(value[0]), y=int(value[1]), z=int(value[2]))
+
+
+def _encode_beacon(beacon):
+    if beacon is None:
+        return None
+    return {
+        "status": int(beacon["status"]),
+        "position": _encode_vector(beacon["position"]),
+        "rotation": _encode_vector(beacon["rotation"]),
+        "scene_id": int(beacon["scene_id"]),
+        "channel_id": int(beacon["channel_id"]),
+        "owner_id": int(beacon["owner_id"]),
+    }
+
+
+def _decode_beacon(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("team beacon is invalid")
+    return {
+        "status": int(value["status"]),
+        "position": _decode_vector(value["position"]),
+        "rotation": _decode_vector(value["rotation"]),
+        "scene_id": int(value["scene_id"]),
+        "channel_id": int(value["channel_id"]),
+        "owner_id": int(value["owner_id"]),
+    }
+
+
+def _encode_room(room):
+    if room is None:
+        return None
+    fg_bytes = {}
+    for player_id, blob in room.get("fg_bytes", {}).items():
+        if not isinstance(blob, bytes) or len(blob) > _MAX_FG_BYTES:
+            raise ValueError("team FG bytes are invalid")
+        fg_bytes[str(int(player_id))] = base64.b64encode(blob).decode("ascii")
+    return {
+        "game_start_time": int(room.get("game_start_time", 0)),
+        "ready": sorted(int(player_id) for player_id in room.get("ready", ())),
+        "exited": sorted(int(player_id) for player_id in room.get("exited", ())),
+        "fg_bytes": fg_bytes,
+        "started": bool(room.get("started", False)),
+        "ended": bool(room.get("ended", False)),
+        "run_id": str(room.get("run_id", "") or ""),
+    }
+
+
+def _decode_room(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("team room is invalid")
+    fg_bytes = {}
+    for player_id, encoded in value.get("fg_bytes", {}).items():
+        blob = base64.b64decode(encoded, validate=True)
+        if len(blob) > _MAX_FG_BYTES:
+            raise ValueError("team FG bytes are invalid")
+        fg_bytes[int(player_id)] = blob
+    return {
+        "game_start_time": int(value.get("game_start_time", 0)),
+        "ready": {int(player_id) for player_id in value.get("ready", ())},
+        "exited": {int(player_id) for player_id in value.get("exited", ())},
+        "fg_bytes": fg_bytes,
+        "started": bool(value.get("started", False)),
+        "ended": bool(value.get("ended", False)),
+        "run_id": str(value.get("run_id", "") or ""),
+    }
+
+
+def _encode_team(team):
+    return {
+        "team_id": int(team["team_id"]),
+        "team_name": str(team["team_name"]),
+        "leader": int(team["leader"]),
+        "mode_id": int(team["mode_id"]),
+        "sub_mode_id": int(team["sub_mode_id"]),
+        "game_mode": int(team["game_mode"]),
+        "gameplay_id": int(team["gameplay_id"]),
+        "max_members": int(team["max_members"]),
+        "members": {
+            str(int(player_id)): {
+                "player_id": int(member["player_id"]),
+                "character_id": int(member.get("character_id", 0)),
+                "is_ready": bool(member.get("is_ready", False)),
+            }
+            for player_id, member in team["members"].items()
+        },
+        "beacon": _encode_beacon(team.get("beacon")),
+        "room": _encode_room(team.get("room")),
+    }
+
+
+def _decode_team(value):
+    if not isinstance(value, dict):
+        raise ValueError("stored team is invalid")
+    team_id = int(value["team_id"])
+    members = {}
+    for player_id, member in value["members"].items():
+        player_id = int(player_id)
+        if player_id <= 0 or not isinstance(member, dict):
+            raise ValueError("stored team member is invalid")
+        members[player_id] = {
+            "player_id": player_id,
+            "character_id": int(member.get("character_id", 0)),
+            "is_ready": bool(member.get("is_ready", False)),
+        }
+    leader = int(value["leader"])
+    if team_id <= 0 or not members or leader not in members:
+        raise ValueError("stored team membership is invalid")
+    return {
+        "team_id": team_id,
+        "team_name": str(value["team_name"]),
+        "leader": leader,
+        "mode_id": int(value["mode_id"]),
+        "sub_mode_id": int(value["sub_mode_id"]),
+        "game_mode": int(value["game_mode"]),
+        "gameplay_id": int(value["gameplay_id"]),
+        "max_members": int(value["max_members"]),
+        "members": members,
+        "beacon": _decode_beacon(value.get("beacon")),
+        "room": _decode_room(value.get("room")),
+    }
 
 
 def _persist():
     """队伍状态快照落库(kv player_id=0), 创建/加入/退出等变更后调用"""
     try:
-        import pickle
-
-        snap = {
-            "teams": _teams,
-            "player_team": _player_team,
-            "id": next(_id_iter),
-        }
-        db.set_kv(0, "mp_teams", "snapshot", pickle.dumps(snap))
+        with db.transaction():
+            snapshot = {
+                "version": _SNAPSHOT_VERSION,
+                "id": next(_id_iter),
+                "teams": [_encode_team(team) for team in _teams.values()],
+            }
+            payload = json.dumps(
+                snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+            if len(payload) > _MAX_SNAPSHOT_BYTES:
+                raise ValueError("team snapshot is too large")
+            db.set_kv(0, "mp_teams", "snapshot", payload)
     except Exception:
-        pass
+        logger.exception("Unable to persist MP team snapshot")
 
 
 def _restore():
     global _id_iter
     try:
-        import pickle
-
         raw = db.get_kv(0, "mp_teams", "snapshot", b"")
-        if raw:
-            snap = pickle.loads(raw)
-            _teams.update(snap.get("teams", {}))
-            _player_team.update(snap.get("player_team", {}))
-            for _ in range(max(1, int(snap.get("id", 1)))):
-                next(_id_iter)
+        if not raw:
+            return
+        if not isinstance(raw, bytes) or len(raw) > _MAX_SNAPSHOT_BYTES:
+            raise ValueError("stored team snapshot size is invalid")
+        snapshot = json.loads(raw.decode("utf-8"))
+        if not isinstance(snapshot, dict) or snapshot.get("version") != _SNAPSHOT_VERSION:
+            raise ValueError("stored team snapshot version is invalid")
+        teams = snapshot.get("teams")
+        if not isinstance(teams, list) or len(teams) > _MAX_TEAMS:
+            raise ValueError("stored team snapshot teams are invalid")
+        restored = {}
+        player_team = {}
+        next_id = 1
+        for encoded in teams:
+            team = _decode_team(encoded)
+            team_id = team["team_id"]
+            if team_id in restored or len(team["members"]) > team["max_members"]:
+                raise ValueError("stored team snapshot membership is invalid")
+            restored[team_id] = team
+            next_id = max(next_id, team_id + 1)
+            for player_id in team["members"]:
+                if player_id in player_team:
+                    raise ValueError("stored player belongs to multiple teams")
+                player_team[player_id] = team_id
+        start_id = max(next_id, int(snapshot.get("id", next_id)))
+        _teams.clear()
+        _player_team.clear()
+        _teams.update(restored)
+        _player_team.update(player_team)
+        _id_iter = itertools.count(start_id)
     except Exception:
-        pass
+        logger.exception("Unable to restore MP team snapshot")
 
 
 _restore()
@@ -157,6 +337,7 @@ def remove_member(player_id):
         if team["leader"] == player_id:
             # 队长转移(dict 保持插入序, 取最早入队成员)
             team["leader"] = next(iter(team["members"]))
+        _persist()
         return team, team_id
 
 

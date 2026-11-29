@@ -1,8 +1,11 @@
+import json
+import math
 import random
+import time
+from threading import Lock
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-
 
 from proto.net_pb2 import (
     ThrowDiceReq,
@@ -12,11 +15,64 @@ from proto.net_pb2 import (
     ThrowDiceResult,
     StatusCode,
 )
+from server import channel_state
 from server.scene_data import get_session
-import time
+import utils.db as db
 
-# 同频道掷骰历史(比大小窗口): {(scene_id, channel_id): [{"t","pid","name","pips"}]}
-_dice_zone_history = {}
+NAMESPACE = "dice"
+WINDOW_SECONDS = 10.0
+MAX_ENTRIES = 50
+_lock = Lock()
+
+
+def _load(channel_id, key, now):
+    raw = channel_state.get(channel_id, NAMESPACE, key)
+    if raw is None:
+        return []
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("invalid dice history") from error
+    if not isinstance(record, dict) or record.get("version") != 1:
+        raise ValueError("invalid dice history")
+    entries = record.get("entries")
+    if not isinstance(entries, list) or len(entries) > MAX_ENTRIES:
+        raise ValueError("invalid dice history")
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid dice history entry")
+        timestamp = entry.get("t")
+        player_id = entry.get("pid")
+        name = entry.get("name")
+        pips = entry.get("pips")
+        if (
+            isinstance(timestamp, bool)
+            or not isinstance(timestamp, (int, float))
+            or not math.isfinite(timestamp)
+            or timestamp > now
+            or isinstance(player_id, bool)
+            or not isinstance(player_id, int)
+            or player_id <= 0
+            or not isinstance(name, str)
+            or len(name) > 128
+            or isinstance(pips, bool)
+            or not isinstance(pips, int)
+            or not 1 <= pips <= 6
+        ):
+            raise ValueError("invalid dice history entry")
+        if now - timestamp <= WINDOW_SECONDS:
+            result.append({"t": timestamp, "pid": player_id, "name": name, "pips": pips})
+    return result
+
+
+def _save(channel_id, key, entries):
+    value = json.dumps(
+        {"version": 1, "entries": entries[-MAX_ENTRIES:]},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    channel_state.set(channel_id, NAMESPACE, key, value)
 
 
 @packet_handler(MsgId.ThrowDiceReq)
@@ -27,64 +83,60 @@ class Handler(PacketHandler):
 
         rsp = ThrowDiceRsp()
         rsp.status = StatusCode.StatusCode_OK
-        session.send(MsgId.ThrowDiceRsp, rsp, packet_id)  # 2003,2004
-
         pips = req.pips or random.randint(1, 6)
+        if not 1 <= pips <= 6:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.ThrowDiceRsp, rsp, packet_id)
+            return
 
-        # 向同场景频道玩家广播掷骰子动作
+        sessions = [
+            item
+            for item in get_session()
+            if item.scene_id == session.scene_id and item.channel_id == session.channel_id
+        ]
+        now = time.time()
+        key = f"{session.scene_id}:{session.channel_id}"
+        with _lock, db.transaction():
+            history = _load(session.channel_id, key, now)
+            entries = [(session.player_id, session.player_name, pips)]
+            for entry in reversed(history):
+                if entry["pid"] != session.player_id and all(
+                    entry["pid"] != player_id for player_id, _, _ in entries
+                ):
+                    entries.append((entry["pid"], entry["name"], entry["pips"]))
+            history.append(
+                {
+                    "t": now,
+                    "pid": session.player_id,
+                    "name": session.player_name,
+                    "pips": pips,
+                }
+            )
+            _save(session.channel_id, key, history)
+
+        session.send(MsgId.ThrowDiceRsp, rsp, packet_id)
+
         notice = ThrowDiceNotice()
         notice.status = StatusCode.StatusCode_OK
         notice.position.CopyFrom(req.position)
         notice.pips = pips
         notice.player_name = session.player_name
         notice.dice_id = req.dice_id
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.ThrowDiceNotice, notice, 0)  # 2006
+        for item in sessions:
+            item.send(MsgId.ThrowDiceNotice, notice, 0)
 
-        # 广播骰子结果: 同频道 10 秒窗口内的掷骰聚在一起比大小,
-        # 最大者 Win、其余 Lose(并列最大都算 Win)
-        now = time.time()
-        zone_players = [
-            (s2.player_id, s2.player_name)
-            for s2 in get_session()
-            if s2.scene_id == session.scene_id and s2.channel_id == session.channel_id
-        ]
-        # 收集窗口内同频道其他玩家的点数(模块内存态)
-        zone_key = (session.scene_id, session.channel_id)
-        _dice_zone_history[zone_key] = [
-            e for e in _dice_zone_history.get(zone_key, []) if now - e["t"] <= 10
-        ]
-        entries = [(session.player_id, session.player_name, pips)]
-        for e in reversed(_dice_zone_history[zone_key]):
-            if e["pid"] != session.player_id and all(
-                e["pid"] != pid for pid, _, _ in entries
-            ):
-                entries.append((e["pid"], e["name"], e["pips"]))
-        _dice_zone_history.setdefault(zone_key, []).append(
-            {
-                "t": now,
-                "pid": session.player_id,
-                "name": session.player_name,
-                "pips": pips,
-            }
-        )
-        if len(_dice_zone_history[zone_key]) > 50:
-            del _dice_zone_history[zone_key][:-50]
-
-        max_pips = max(p for _, _, p in entries)
+        max_pips = max(value for _, _, value in entries)
         result = ThrowDiceResultNotice()
         result.status = StatusCode.StatusCode_OK
         zone = result.zone_result_lst.add()
-        for pid, name, pp in entries:
-            r = zone.result_lst.add()
-            r.dice_id = req.dice_id
-            r.pips = pp
-            r.player_name = name
-            r.won_result = (
-                ThrowDiceResult.Win if pp == max_pips else ThrowDiceResult.Lose
+        for player_id, name, value in entries:
+            item = zone.result_lst.add()
+            item.dice_id = req.dice_id
+            item.pips = value
+            item.player_name = name
+            item.won_result = (
+                ThrowDiceResult.Win if value == max_pips else ThrowDiceResult.Loss
             )
-            r.player_id = pid
-        for s in get_session():
-            if s.scene_id == session.scene_id and s.channel_id == session.channel_id:
-                s.send(MsgId.ThrowDiceResultNotice, result, 0)  # 2008
+            item.player_id = player_id
+        for item in sessions:
+            item.send(MsgId.ThrowDiceResultNotice, result, 0)

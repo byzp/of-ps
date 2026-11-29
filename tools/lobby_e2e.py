@@ -83,7 +83,7 @@ class Bot:
         self.packet_id += 1
         return self.packet_id
 
-    def start(self):
+    def start(self, reconnect=False):
         self.sock = socket.create_connection((self.host, self.port), timeout=5.0)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock.settimeout(None)
@@ -108,7 +108,7 @@ class Bot:
             raise RuntimeError("verify login rejected")
 
         self.sock.sendall(
-            frame(MsgId.PlayerLoginReq, PlayerLoginReq().SerializeToString(), self.next_id())
+            frame(MsgId.PlayerLoginReq, PlayerLoginReq(is_reconnect=reconnect).SerializeToString(), self.next_id())
         )
         msg_id, body = self.wait_for(MsgId.PlayerLoginRsp, timeout=5.0)
         from proto.net_pb2 import PlayerLoginRsp
@@ -173,15 +173,17 @@ class Bot:
             )
         )
 
-    def send_chat(self, text):
+    def send_chat(self, text, packet_id=None):
         request = SendChatMsgReq(
             type=ChatChannelType.ChatChannel_Default,
             player_id=self.player_id,
             text=text,
             expression=0,
         )
+        if packet_id is None:
+            packet_id = self.next_id()
         self.sock.sendall(
-            frame(MsgId.SendChatMsgReq, request.SerializeToString(), self.next_id())
+            frame(MsgId.SendChatMsgReq, request.SerializeToString(), packet_id)
         )
 
     def send_emoji(self, emoji_id=1):

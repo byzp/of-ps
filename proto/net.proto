@@ -2652,6 +2652,8 @@ message PlayerSceneSyncDataNotice {
 message SceneSyncData {
     uint32 player_id = 1;
     repeated PlayerRecorderData data = 2;
+    // 每个玩家的共享投影版本；旧客户端/旧服务器缺省为 0，仍可兼容接收。
+    uint64 version = 3;
 }
 
 message ServerSceneSyncDataNotice {
@@ -6597,6 +6599,7 @@ message LinkNegotiate {
     uint64 nonce = 9;
     uint64 issued_at_us = 10;
     bytes ephemeral_public = 11;
+    uint64 reply_to_nonce = 12; // ACCEPT 回应的 PROPOSE nonce
 }
 
 message LinkPacket {

@@ -9,6 +9,7 @@ from proto.net_pb2 import (
     SendActionNotice,
 )
 from network.game_session import GameSession
+from server.gateway_state import PersistentGatewayState, activate, deactivate
 from utils import event_trace
 from utils.metrics import metrics
 
@@ -87,6 +88,21 @@ class EventTraceTests(unittest.TestCase):
         self.assertAlmostEqual(timer["p50_seconds"], 0.050)
         self.assertAlmostEqual(timer["p95_seconds"], 0.095)
         self.assertAlmostEqual(timer["p99_seconds"], 0.099)
+
+    def test_session_event_sequence_uses_persistent_gateway_state(self):
+        session = GameSession(FakeSocket(), ("synthetic", 1))
+        session.player_id = 7
+        session.session_generation = 8
+        session.channel_id = 2
+        session.logged_in = True
+        state = PersistentGatewayState()
+        activate(state)
+        try:
+            self.assertEqual(session.next_event_seq(), 1)
+            self.assertEqual(session.next_event_seq(), 2)
+            self.assertEqual(state.next_event_seq(7, 8, 2), 3)
+        finally:
+            deactivate()
 
     def test_session_event_sequence_is_unique_under_concurrency(self):
         session = GameSession(FakeSocket(), ("synthetic", 1))

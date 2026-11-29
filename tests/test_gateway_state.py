@@ -2,8 +2,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from server.gateway_state import (
+    GatewayState,
     GatewayStateError,
     PersistentGatewayState,
     encrypted_gateway_state,
@@ -50,6 +52,61 @@ class PersistentGatewayStateTests(unittest.TestCase):
         self.assertEqual(restored.state.pending, {})
         self.assertEqual(restored.watermark(2), (3, 4, 5))
         self.assertEqual(restored.state.leader_credential["host_id"], "host-a")
+
+    def test_sequence_allocation_persists_without_pending_record(self):
+        self.assertEqual(self.state.next_event_seq(7, 8, 2), 1)
+        restored = PersistentGatewayState(
+            encrypt=self.state._encrypt,
+            decrypt=self.state._decrypt,
+            write=self.state._write,
+            read=self.state._read,
+        )
+        restored.load()
+        self.assertEqual(restored.next_event_seq(7, 8, 2), 2)
+
+    def test_sequence_write_failure_rolls_back_allocation(self):
+        def fail_write(value):
+            raise OSError("disk full")
+
+        state = PersistentGatewayState(
+            encrypt=lambda value: value,
+            write=fail_write,
+        )
+        with self.assertRaises(OSError):
+            state.next_event_seq(7, 8, 2)
+        self.assertEqual(state.state.next_event_seq, {})
+
+    def test_nested_state_and_blob_validation_fail_closed(self):
+        value = GatewayState().to_dict()
+        value["sessions"] = {
+            '["7"]': {
+                "member_id": 7,
+                "session_generation": 0,
+                "channel_id": 2,
+            }
+        }
+        with self.assertRaises(GatewayStateError):
+            GatewayState.from_dict(value)
+        value = GatewayState().to_dict()
+        value["responses"] = {
+            '["7","8","2","1"]': {"encoding": "base64", "value": "%%%"}
+        }
+        with self.assertRaises(GatewayStateError):
+            GatewayState.from_dict(value)
+
+    def test_capacity_limits_fail_closed_without_eviction(self):
+        with patch("server.gateway_state.MAX_SESSIONS", 1):
+            self.state.bind_session(1, 1, 1)
+            with self.assertRaises(GatewayStateError):
+                self.state.bind_session(2, 1, 1)
+        self.assertIsNotNone(self.state.session(1))
+        self.assertIsNone(self.state.session(2))
+
+        with patch("server.gateway_state.MAX_PENDING_RECORDS", 1):
+            self.state.set_pending(1, 1, 1, 1, b"pending")
+            with self.assertRaises(GatewayStateError):
+                self.state.set_pending(1, 1, 1, 2, b"other")
+        self.assertEqual(len(self.state.state.pending), 1)
 
     def test_plaintext_persistence_is_rejected(self):
         state = PersistentGatewayState(write=lambda value: None)

@@ -100,6 +100,8 @@ class GameplayStateTests(unittest.TestCase):
         with patch.object(fishing, '_fishing_level', return_value=1), \
              patch.object(fishing, '_cast_cost', return_value=(11, 1)), \
              patch.object(fishing.item_mgr, 'consume_items', return_value=False), \
+             patch.object(fishing.db, 'transaction', side_effect=contextlib.nullcontext), \
+             patch.object(fishing.session_state, 'save'), \
              patch.object(fishing.threading, 'Timer') as timer:
             fishing.Handler().handle(session, FishingReq().SerializeToString(), 1)
         self.assertEqual(session.sent[-1][1].status, StatusCode.StatusCode_EnergyNotEnough)
@@ -113,6 +115,9 @@ class GameplayStateTests(unittest.TestCase):
              patch.object(fishing, '_cast_cost', return_value=(11, 1)), \
              patch.object(fishing.item_mgr, 'consume_items', return_value=True), \
              patch.object(fishing.item_mgr, 'grant_items'), \
+             patch.object(fishing.db, 'transaction', side_effect=contextlib.nullcontext), \
+             patch.object(fishing.session_state, 'save'), \
+             patch.object(fishing.session_state, 'load', side_effect=lambda player_id: {'fishing': True, 'fishing_token': session.fishing_token}), \
              patch.object(fishing.random, 'randint', return_value=3), \
              patch.object(fishing.random, 'random', return_value=1), \
              patch.object(fishing.threading, 'Timer', return_value=timer):

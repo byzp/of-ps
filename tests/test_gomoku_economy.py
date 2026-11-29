@@ -1,4 +1,5 @@
 import concurrent.futures
+import json
 import tempfile
 import threading
 import time
@@ -313,11 +314,13 @@ class GomokuEconomyTests(unittest.TestCase):
         self.assertTrue(gomoku.send_settlement(board))
         self.assertEqual((self.balance(1), self.balance(2)), (100, 100))
 
-    def test_service_restart_refunds_active_round_and_reuses_clean_runtime(self):
+    def test_service_restart_restores_active_round_without_refund(self):
         self.ready_players()
         self.assertEqual(self.start().status, StatusCode.StatusCode_OK)
+        self.assertEqual(self.place(self.p1, 7, 0).status, StatusCode.StatusCode_OK)
         old_board = gomoku.get(100)
         old_round_id = old_board.round_id
+        old_deadline = old_board.turn_deadline
         watch.Handler().handle(
             self.watcher,
             GomokuOnlinePlayerWatchReq(id=100).SerializeToString(),
@@ -329,18 +332,122 @@ class GomokuEconomyTests(unittest.TestCase):
         self.assertEqual((self.balance(1), self.balance(2)), (70, 70))
         self.assertEqual(gomoku.recover_interrupted(), 1)
         self.assertEqual(gomoku.recover_interrupted(), 0)
-        self.assertEqual((self.balance(1), self.balance(2)), (100, 100))
-        record = gomoku._load_record(old_round_id)
-        self.assertEqual(record['status'], 'settled')
-        self.assertEqual(record['over_reason'], Config.GOMOKU_RESTART_OVER_REASON)
+        self.assertEqual((self.balance(1), self.balance(2)), (70, 70))
 
-        self.assertEqual(self.ready(self.p1, 100, 30).status, StatusCode.StatusCode_OK)
-        new_board = gomoku.get(100)
-        self.assertIsNot(new_board, old_board)
-        self.assertNotEqual(new_board.round_id, old_round_id)
-        self.assertEqual(new_board.watchers, set())
-        self.assertEqual(sum(new_board.board), 0)
-        self.assertEqual(new_board.wagers, {1: 30})
+        restored = gomoku.get(100)
+        self.assertIsNot(restored, old_board)
+        self.assertEqual(restored.round_id, old_round_id)
+        self.assertEqual(restored.board, old_board.board)
+        self.assertEqual(restored.next_player_id, 2)
+        self.assertEqual(restored.wagers, {1: 30, 2: 30})
+        self.assertEqual(restored.watchers, set())
+        self.assertGreaterEqual(restored.turn_deadline, old_deadline)
+        self.assertEqual(self.ready(self.p2, 100, 30).status, StatusCode.StatusCode_OK)
+        self.assertEqual(self.place(self.p2, 7, 0).status, StatusCode.StatusCode_BAD_REQ)
+
+        for session, row, col in (
+            (self.p2, 0, 0),
+            (self.p1, 7, 1),
+            (self.p2, 0, 1),
+            (self.p1, 7, 2),
+            (self.p2, 0, 2),
+            (self.p1, 7, 3),
+            (self.p2, 0, 3),
+            (self.p1, 7, 4),
+        ):
+            self.assertEqual(self.place(session, row, col).status, StatusCode.StatusCode_OK)
+        self.assertEqual((self.balance(1), self.balance(2)), (130, 70))
+        self.assertFalse(gomoku.send_settlement(restored))
+        self.assertEqual((self.balance(1), self.balance(2)), (130, 70))
+
+    def test_service_restart_restores_terminal_round_and_settles_once(self):
+        self.ready_players()
+        self.assertEqual(self.start().status, StatusCode.StatusCode_OK)
+        board = gomoku.get(100)
+        gomoku.place(board, 1, 7, 0)
+        gomoku.place(board, 2, 0, 0)
+        gomoku.place(board, 1, 7, 1)
+        gomoku.place(board, 2, 0, 1)
+        gomoku.place(board, 1, 7, 2)
+        gomoku.place(board, 2, 0, 2)
+        gomoku.place(board, 1, 7, 3)
+        gomoku.place(board, 2, 0, 3)
+        result = gomoku.place(board, 1, 7, 4)
+        self.assertTrue(result['is_win'])
+        self.assertEqual((self.balance(1), self.balance(2)), (70, 70))
+
+        gomoku.reset()
+        db.exit()
+        db.init()
+        self.assertEqual(gomoku.recover_interrupted(), 1)
+        restored = gomoku.get(100)
+        self.assertEqual(restored.state, EGomokuChessBoardStatus.EGomokuChessBoardStatus_Over)
+        self.assertEqual(restored.winner_id, 1)
+        self.assertTrue(gomoku.send_settlement(restored))
+        self.assertEqual((self.balance(1), self.balance(2)), (130, 70))
+        self.assertFalse(gomoku.send_settlement(restored))
+        self.assertEqual((self.balance(1), self.balance(2)), (130, 70))
+
+    def test_legacy_active_round_still_refunds_after_restart(self):
+        self.ready_players()
+        self.assertEqual(self.start().status, StatusCode.StatusCode_OK)
+        old_board = gomoku.get(100)
+        record = gomoku._load_record(old_board.round_id)
+        legacy = {
+            'version': gomoku._LEGACY_RECORD_VERSION,
+            'round_id': record['round_id'],
+            'board_id': record['board_id'],
+            'player1_id': record['player1_id'],
+            'player2_id': record['player2_id'],
+            'first_player_id': record['first_player_id'],
+            'wagers': record['wagers'],
+            'status': 'active',
+            'started_at': record['started_at'],
+        }
+        gomoku._save_record(legacy)
+        gomoku.reset()
+        db.exit()
+        db.init()
+        self.assertEqual(gomoku.recover_interrupted(), 1)
+        self.assertEqual((self.balance(1), self.balance(2)), (100, 100))
+        self.assertEqual(gomoku._load_record(old_board.round_id)['status'], 'settled')
+
+    def test_failed_move_persistence_does_not_mutate_board(self):
+        self.ready_players()
+        self.assertEqual(self.start().status, StatusCode.StatusCode_OK)
+        board = gomoku.get(100)
+        before = list(board.board)
+        with patch.object(gomoku, '_persist_board', side_effect=RuntimeError('disk')):
+            with self.assertRaisesRegex(RuntimeError, 'disk'):
+                gomoku.place(board, 1, 7, 0)
+        self.assertEqual(board.board, before)
+        self.assertEqual(board.next_player_id, 1)
+        self.assertIsNone(board.last_move)
+        self.assertEqual(gomoku._load_record(board.round_id)['move_seq'], 0)
+
+    def test_corrupt_wagers_do_not_block_other_round_recovery(self):
+        self.ready_players(board_id=100)
+        self.assertEqual(self.start(board_id=100).status, StatusCode.StatusCode_OK)
+        corrupt = gomoku._load_record(gomoku.get(100).round_id)
+        corrupt['wagers'] = []
+        db.set_kv(
+            0,
+            gomoku._ROUND_NS,
+            corrupt['round_id'],
+            json.dumps(corrupt).encode('utf-8'),
+        )
+        self.ready_players(board_id=101)
+        self.assertEqual(self.start(board_id=101).status, StatusCode.StatusCode_OK)
+        valid_round_id = gomoku.get(101).round_id
+
+        gomoku.reset()
+        db.exit()
+        db.init()
+        self.assertEqual(gomoku.recover_interrupted(), 1)
+        self.assertEqual(gomoku.recover_interrupted(), 0)
+        self.assertIsNone(gomoku._boards.get(100))
+        self.assertEqual(gomoku._boards[101].round_id, valid_round_id)
+        self.assertEqual((self.balance(1), self.balance(2)), (40, 40))
 
     def test_service_restart_does_not_repay_committed_result(self):
         self.ready_players()

@@ -4,7 +4,7 @@ import pickle
 import queue
 import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from google.protobuf.message import DecodeError
 from typing import Any, Dict, Optional, List
 
@@ -15,6 +15,8 @@ _scene_snapshot: Dict[int, Dict[int, Dict[int, Any]]] = defaultdict(lambda: defa
 _action: List = []
 _scene_action: Dict[int, Dict[int, List]] = defaultdict(lambda: defaultdict(list))
 _chat_msg: List = []
+_chat_event_keys = OrderedDict()
+_CHAT_DEDUPE_MAX = 4096
 _session_list: List = []
 _rec_list: List = []
 
@@ -143,6 +145,14 @@ def restore_session_location(session):
         session.scene_player.team.char1.pos.CopyFrom(position)
     if rotation.SerializeToString():
         session.scene_player.team.char1.rot.CopyFrom(rotation)
+    from proto.net_pb2 import CharacterRecorderData, PlayerRecorderData
+
+    recorder = PlayerRecorderData()
+    character = recorder.char_recorder_data_lst.add()
+    character.char_id = 1
+    character.pos.CopyFrom(position)
+    character.rot.CopyFrom(rotation)
+    up_recorder(scene_id, channel_id, session.player_id, recorder)
     return True
 
 
@@ -166,14 +176,42 @@ def get_recorder(scene_id: int, channel_id: int) -> Optional[Any]:
         return dict(ch)
 
 
-def up_recorder(scene_id: int, channel_id: int, player_id: int, rec_data: Any) -> None:
+def _shared_recorder_key(rec_data):
+    records = getattr(rec_data, "char_recorder_data_lst", ())
+    if not records:
+        return ()
+    record = records[0]
+    return (
+        int(record.char_id),
+        record.pos.SerializeToString(),
+        record.rot.SerializeToString(),
+    )
+
+
+def up_recorder(scene_id: int, channel_id: int, player_id: int, rec_data: Any) -> bool:
+    """保存共享录制数据；共享内容未变时不重复进入增量广播队列。"""
     with lock_scene:
         with lock_rec_list:
-            _scene[scene_id][channel_id][player_id] = rec_data
-            _scene_snapshot[scene_id][channel_id][player_id] = rec_data
+            players = _scene[scene_id][channel_id]
+            snapshot_players = _scene_snapshot[scene_id][channel_id]
+            previous = players.get(player_id)
+            snapshot_previous = snapshot_players.get(player_id)
+            if snapshot_previous is None:
+                previous = None
+            elif previous is None:
+                previous = snapshot_previous
+            shared_key = _shared_recorder_key(rec_data)
+            if previous is not None and _shared_recorder_key(previous) == shared_key:
+                return False
+            # 调用方可能复用并继续修改 protobuf 对象，快照必须拥有独立副本。
+            stored = type(rec_data)()
+            stored.CopyFrom(rec_data)
+            players[player_id] = stored
+            snapshot_players[player_id] = stored
             rec = (scene_id, channel_id)
             if rec not in _rec_list:
                 _rec_list.append(rec)
+            return True
 
 
 def get_scene_snapshot_unlocked(scene_id: int, channel_id: int):
@@ -205,6 +243,8 @@ def remove_scene_snapshot(scene_id: int, channel_id: int, player_id: int) -> Non
 def clear_scene_snapshots() -> None:
     with lock_scene:
         _scene_snapshot.clear()
+    with lock_chat_msg:
+        _chat_event_keys.clear()
 
 
 def export_scene_snapshots():
@@ -354,9 +394,24 @@ def up_scene_action(scene_id: int, channel_id: int, action: Any) -> None:
         _scene_action[scene_id][channel_id].append(action)
 
 
-def up_chat_msg(chat_channel_id: int, scene_id: int, channel_id: int, notice) -> None:
+def up_chat_msg(chat_channel_id: int, scene_id: int, channel_id: int, notice) -> bool:
     with lock_chat_msg:
+        msg = getattr(notice, "msg", None)
+        event_seq = int(getattr(msg, "event_seq", 0) or 0)
+        if event_seq:
+            key = (
+                int(getattr(msg, "player_id", 0) or 0),
+                int(getattr(msg, "session_generation", 0) or 0),
+                event_seq,
+            )
+            if key in _chat_event_keys:
+                _chat_event_keys.move_to_end(key)
+                return False
+            _chat_event_keys[key] = None
+            while len(_chat_event_keys) > _CHAT_DEDUPE_MAX:
+                _chat_event_keys.popitem(last=False)
         _chat_msg.append([chat_channel_id, scene_id, channel_id, notice])
+        return True
 
 
 def get_scene_id(player_id: int) -> Optional[int]:

@@ -10,7 +10,7 @@ import main as main_module
 from network.game_session import GameSession
 from network.msg_id import MsgId
 from network.packet_factory import PacketFactory
-from proto.net_pb2 import PacketHead, PlayerPingReq
+from proto.net_pb2 import PacketHead, PlayerPingReq, PlayerSceneSyncDataNotice, Vector3
 from handlers.PlayerPing import Handler as PlayerPingHandler
 from server import notice_sync
 from utils.metrics import MetricsRegistry, metrics
@@ -52,6 +52,19 @@ class ConfigValidationTests(unittest.TestCase):
     def test_invalid_port_is_rejected(self):
         with patch.object(Config, "HTTP_PORT", 0):
             with self.assertRaisesRegex(ValueError, "HTTP_PORT"):
+                Config.validate()
+
+    def test_invalid_tiered_aoi_config_is_rejected(self):
+        with patch.object(Config, "SCENE_AOI_RADIUS", 0.0):
+            Config.validate()
+        with patch.object(Config, "SCENE_AOI_MID_RADIUS", 40.0):
+            with self.assertRaisesRegex(ValueError, "tiered AOI radii"):
+                Config.validate()
+        with patch.object(Config, "SCENE_AOI_HYSTERESIS_MARGIN", -1.0):
+            with self.assertRaisesRegex(ValueError, "HYSTERESIS_MARGIN"):
+                Config.validate()
+        with patch.object(Config, "SCENE_AOI_FAR_SYNC_INTERVAL", 0.0):
+            with self.assertRaisesRegex(ValueError, "FAR_SYNC_INTERVAL"):
                 Config.validate()
 
     def test_dispatch_listener_port_mismatch_is_rejected(self):
@@ -159,6 +172,144 @@ class GameSessionMetricsTests(unittest.TestCase):
             snapshot["counters"]["ofps.network.bulk_send_queue_tasks"], 1
         )
         self.assertEqual(snapshot["counters"]["ofps.network.send_queue_tasks"], 1)
+
+    def position_notice(self, entries, authority_epoch=1):
+        notice = PlayerSceneSyncDataNotice(authority_epoch=authority_epoch)
+        for player_id, version in entries:
+            item = notice.data.add(player_id=player_id, version=version)
+            record = item.data.add().char_recorder_data_lst.add()
+            record.pos.CopyFrom(Vector3(x=version))
+        return notice
+
+    def test_bulk_position_queue_merges_latest_per_player_and_keeps_others(self):
+        session = self.session()
+        self.assertTrue(
+            session.send(
+                MsgId.PlayerSceneSyncDataNotice,
+                self.position_notice([(1, 1), (2, 2)]),
+                1,
+            )
+        )
+        self.assertTrue(
+            session.send(
+                MsgId.PlayerSceneSyncDataNotice,
+                self.position_notice([(1, 3), (3, 1)]),
+                2,
+            )
+        )
+        self.assertTrue(
+            session.send(
+                MsgId.PlayerSceneSyncDataNotice,
+                self.position_notice([(1, 2), (4, 1)]),
+                3,
+            )
+        )
+        self.assertEqual(len(session._bulk_send_queue), 1)
+        merged = session._bulk_send_queue[0].bulk_data
+        self.assertEqual(
+            {item.player_id: item.version for item in merged.data},
+            {1: 3, 2: 2, 3: 1, 4: 1},
+        )
+        snapshot = metrics.snapshot()
+        self.assertEqual(snapshot["counters"]["ofps.network.send_queue_tasks"], 1)
+        self.assertEqual(
+            snapshot["counters"]["ofps.network.bulk_send_queue_merges_total"], 2
+        )
+
+    def test_bulk_position_queue_does_not_mix_authority_epochs(self):
+        session = self.session()
+        session.send(
+            MsgId.PlayerSceneSyncDataNotice,
+            self.position_notice([(1, 8)], authority_epoch=4),
+            1,
+        )
+        session.send(
+            MsgId.PlayerSceneSyncDataNotice,
+            self.position_notice([(1, 1)], authority_epoch=5),
+            2,
+        )
+        self.assertEqual(len(session._bulk_send_queue), 2)
+        self.assertEqual(
+            [task.bulk_data.authority_epoch for task in session._bulk_send_queue],
+            [4, 5],
+        )
+
+    def test_bulk_position_gets_reserved_slots_under_chat_backlog(self):
+        session = self.session()
+        for index in range(50):
+            session.send(MsgId.ChatMsgNotice, b"x", index + 1, True)
+        session.send(MsgId.PlayerSceneSyncDataNotice, b"p", 100, True)
+        batches = []
+        captured = threading.Event()
+        release = threading.Event()
+
+        def sendall(data):
+            batches.append(bytes(data))
+            captured.set()
+            release.wait(2.0)
+
+        session.socket.sendall = sendall
+        sender = threading.Thread(target=session._send_loop, daemon=True)
+        sender.start()
+        self.assertTrue(captured.wait(1.0))
+        release.set()
+        session.close()
+        sender.join(1.0)
+        self.assertFalse(sender.is_alive())
+        msg_ids = []
+        offset = 0
+        data = batches[0]
+        while offset < len(data):
+            header_len = struct.unpack_from("!H", data, offset)[0]
+            head = PacketHead.FromString(data[offset + 2:offset + 2 + header_len])
+            msg_ids.append(head.msg_id)
+            offset += 2 + header_len + head.body_len
+        self.assertEqual(len(msg_ids), 41)
+        self.assertEqual(msg_ids.count(MsgId.ChatMsgNotice), 40)
+        self.assertEqual(msg_ids[-1], MsgId.PlayerSceneSyncDataNotice)
+
+    def test_chat_saturation_drops_old_chat_without_closing_session(self):
+        session = self.session()
+        with patch.object(GameSession, "MAX_NORMAL_SEND_QUEUE_TASKS", 5):
+            for index in range(20):
+                self.assertTrue(session.send(MsgId.ChatMsgNotice, b"x", index + 1, True))
+            self.assertTrue(session.running)
+            self.assertLessEqual(len(session._send_queue), 5)
+            self.assertTrue(session.send(1002, b"important", 100, True))
+        self.assertTrue(session.running)
+        self.assertIn(1002, [task.msg_id for task in session._send_queue])
+        self.assertGreaterEqual(
+            metrics.snapshot()["counters"]["ofps.network.send_queue_dropped_tasks_total"],
+            15,
+        )
+
+    def test_bulk_saturation_drops_oldest_position_without_closing(self):
+        session = self.session()
+        with patch.object(GameSession, "MAX_BULK_SEND_QUEUE_TASKS", 1):
+            session.send(
+                MsgId.PlayerSceneSyncDataNotice,
+                self.position_notice([(1, 1)], authority_epoch=1),
+                1,
+            )
+            session.send(
+                MsgId.PlayerSceneSyncDataNotice,
+                self.position_notice([(1, 2)], authority_epoch=2),
+                2,
+            )
+        self.assertTrue(session.running)
+        self.assertEqual(len(session._bulk_send_queue), 1)
+        self.assertEqual(session._bulk_send_queue[0].bulk_data.authority_epoch, 2)
+
+    def test_bulk_merge_rechecks_serialized_message_limit(self):
+        session = self.session()
+        first = self.position_notice([(1, 1)])
+        second = self.position_notice([(2, 2)])
+        limit = max(len(first.SerializeToString()), len(second.SerializeToString())) + 1
+        with patch.object(GameSession, "MAX_MESSAGE_BYTES", limit):
+            self.assertTrue(session.send(MsgId.PlayerSceneSyncDataNotice, first, 1))
+            self.assertTrue(session.send(MsgId.PlayerSceneSyncDataNotice, second, 2))
+        self.assertEqual(len(session._bulk_send_queue), 2)
+        self.assertTrue(all(len(task.data) <= limit for task in session._bulk_send_queue))
 
     def test_send_loop_drains_normal_and_bulk_lanes(self):
         session = self.session()

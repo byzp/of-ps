@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import hmac
 import logging
+import math
 import os
 import pickle
 import secrets
@@ -170,6 +171,32 @@ def init():
 
     db = db_warp(conn)
 
+    if Config.LOBBY_ETCD_ENDPOINT:
+        _install_db_authority_schema()
+        return
+    _initialize_application_schema()
+
+
+def initialize_schema():
+    with lock_db:
+        if conn is None:
+            raise RuntimeError('Database is not initialized.')
+        if Config.LOBBY_ETCD_ENDPOINT:
+            active = conn.execute(
+                "SELECT 1 FROM temp.ofps_authority_ctx c "
+                "JOIN main.ofps_db_authority f ON f.singleton = c.singleton "
+                "WHERE f.channel_id = c.channel_id "
+                "AND f.config_generation = c.config_generation "
+                "AND f.host_id = c.host_id "
+                "AND f.incarnation = c.incarnation "
+                "AND f.epoch = c.epoch"
+            ).fetchone()
+            if active is None:
+                raise RuntimeError('database authority is not active')
+        _initialize_application_schema()
+
+
+def _initialize_application_schema():
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -412,6 +439,14 @@ def init():
             FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS channel_kv (
+            channel_id INTEGER NOT NULL CHECK (channel_id >= 0),
+            ns TEXT NOT NULL,
+            k TEXT NOT NULL,
+            v BLOB NOT NULL,
+            PRIMARY KEY (channel_id, ns, k)
+        );
+
         CREATE TABLE IF NOT EXISTS claimed_rewards (
             player_id INTEGER NOT NULL,
             system TEXT NOT NULL,
@@ -461,6 +496,207 @@ def init():
         INSERT OR IGNORE INTO players (player_id, player_name, account_type) VALUES (0, "", 9999);
     """)
     _repair_achieve_schema()
+    if Config.LOBBY_ETCD_ENDPOINT:
+        _install_db_authority_schema()
+
+
+def _quote_identifier(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _install_db_authority_schema():
+    if Config.IN_MEMORY:
+        raise RuntimeError('etcd authority fencing requires a persistent SQLite database')
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS ofps_db_authority (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            channel_id TEXT NOT NULL,
+            config_generation INTEGER NOT NULL,
+            host_id TEXT NOT NULL,
+            incarnation TEXT NOT NULL,
+            epoch INTEGER NOT NULL CHECK (epoch >= 1)
+        );
+        CREATE TRIGGER IF NOT EXISTS ofps_db_authority_no_delete
+        BEFORE DELETE ON ofps_db_authority
+        BEGIN
+            SELECT RAISE(ABORT, 'ofps: database authority cannot be deleted');
+        END;
+        CREATE TRIGGER IF NOT EXISTS ofps_db_authority_monotonic
+        BEFORE UPDATE ON ofps_db_authority
+        WHEN NEW.epoch < OLD.epoch
+            OR (NEW.epoch = OLD.epoch AND (
+                NEW.channel_id != OLD.channel_id
+                OR NEW.config_generation != OLD.config_generation
+                OR NEW.host_id != OLD.host_id
+            ))
+        BEGIN
+            SELECT RAISE(ABORT, 'ofps: database authority cannot move backwards');
+        END;
+    """)
+    authority_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(ofps_db_authority)")
+    }
+    if "incarnation" not in authority_columns:
+        conn.execute(
+            "ALTER TABLE ofps_db_authority ADD COLUMN "
+            "incarnation TEXT NOT NULL DEFAULT ''"
+        )
+    conn.execute("""
+        CREATE TEMP TABLE IF NOT EXISTS ofps_authority_ctx (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            channel_id TEXT NOT NULL,
+            config_generation INTEGER NOT NULL,
+            host_id TEXT NOT NULL,
+            incarnation TEXT NOT NULL,
+            epoch INTEGER NOT NULL
+        )
+    """)
+    tables = conn.execute(
+        "SELECT name FROM sqlite_master "
+        "WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+        "AND name != 'ofps_db_authority'"
+    ).fetchall()
+    for (table_name,) in tables:
+        table = _quote_identifier(table_name)
+        for operation in ('INSERT', 'UPDATE', 'DELETE'):
+            trigger_name = _quote_identifier(
+                f'ofps_fence_{table_name}_{operation.lower()}'
+            )
+            conn.execute(f"""
+                CREATE TEMP TRIGGER IF NOT EXISTS {trigger_name}
+                BEFORE {operation} ON main.{table}
+                WHEN NOT EXISTS (
+                    SELECT 1
+                    FROM main.ofps_db_authority f
+                    JOIN temp.ofps_authority_ctx c ON c.singleton = 1
+                    WHERE f.singleton = 1
+                        AND f.channel_id = c.channel_id
+                        AND f.config_generation = c.config_generation
+                        AND f.host_id = c.host_id
+                        AND f.incarnation = c.incarnation
+                        AND f.epoch = c.epoch
+                )
+                BEGIN
+                    SELECT RAISE(ROLLBACK, 'ofps: stale database authority');
+                END
+            """)
+
+
+def activate_authority(
+    channel_id, config_generation, host_id, incarnation, epoch, timeout=10.0
+):
+    if Config.IN_MEMORY:
+        raise RuntimeError('etcd authority fencing requires a persistent SQLite database')
+    if (
+        not isinstance(channel_id, str)
+        or not channel_id
+        or not isinstance(host_id, str)
+        or not host_id
+        or not isinstance(incarnation, str)
+        or not incarnation
+        or len(incarnation) > 128
+        or not _is_positive_int(config_generation)
+        or not _is_positive_int(epoch)
+    ):
+        raise ValueError('invalid database authority')
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError('database authority timeout must be positive and finite')
+    deadline = time.monotonic() + timeout
+    with lock_db:
+        if conn is None:
+            raise RuntimeError('Database is not initialized.')
+        if conn.in_transaction:
+            raise RuntimeError('database authority activation requires no active transaction')
+        previous_busy_timeout = conn.execute('PRAGMA busy_timeout').fetchone()[0]
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError('timed out waiting for database authority lock')
+                conn.execute(
+                    f'PRAGMA busy_timeout={max(1, int(remaining * 1000))}'
+                )
+                try:
+                    _install_db_authority_schema()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError('timed out waiting for database authority lock')
+                    conn.execute(
+                        f'PRAGMA busy_timeout={max(1, int(remaining * 1000))}'
+                    )
+                    conn.execute('BEGIN IMMEDIATE')
+                    current = conn.execute(
+                        'SELECT channel_id, config_generation, host_id, incarnation, epoch '
+                        'FROM ofps_db_authority WHERE singleton=1'
+                    ).fetchone()
+                    if current is None:
+                        conn.execute(
+                            'INSERT INTO ofps_db_authority '
+                            '(singleton, channel_id, config_generation, host_id, incarnation, epoch) '
+                            'VALUES (1, ?, ?, ?, ?, ?)',
+                            (channel_id, config_generation, host_id, incarnation, epoch),
+                        )
+                    else:
+                        if current[0] != channel_id or current[1] != config_generation:
+                            raise RuntimeError('database authority scope does not match')
+                        if epoch < current[4] or (
+                            epoch == current[4] and host_id != current[2]
+                        ):
+                            raise RuntimeError('database authority cannot move backwards')
+                        if epoch > current[4] or incarnation != current[3]:
+                            conn.execute(
+                                'UPDATE ofps_db_authority '
+                                'SET host_id=?, incarnation=?, epoch=? WHERE singleton=1',
+                                (host_id, incarnation, epoch),
+                            )
+                    conn.execute('DELETE FROM temp.ofps_authority_ctx')
+                    conn.execute(
+                        'INSERT INTO temp.ofps_authority_ctx '
+                        '(singleton, channel_id, config_generation, host_id, incarnation, epoch) '
+                        'VALUES (1, ?, ?, ?, ?, ?)',
+                        (channel_id, config_generation, host_id, incarnation, epoch),
+                    )
+                    conn.commit()
+                    return
+                except sqlite3.OperationalError as error:
+                    if conn.in_transaction:
+                        conn.rollback()
+                    message = str(error).lower()
+                    if 'locked' not in message and 'busy' not in message:
+                        raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError(
+                            'timed out waiting for database authority lock'
+                        ) from error
+                    time.sleep(min(0.05, remaining))
+                except Exception:
+                    if conn.in_transaction:
+                        conn.rollback()
+                    raise
+        finally:
+            conn.execute(f'PRAGMA busy_timeout={previous_busy_timeout}')
+
+
+def deactivate_authority():
+    with lock_db:
+        if conn is None:
+            return
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_temp_master "
+            "WHERE type='table' AND name='ofps_authority_ctx'"
+        ).fetchone()
+        if exists is not None:
+            conn.execute('DELETE FROM temp.ofps_authority_ctx')
+
+
+def _is_positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _repair_achieve_schema():
@@ -542,6 +778,8 @@ def _init_player(player_id):
             cur_time * 1000,
         ),
     )
+    if not Config.SKIP_QUESTS:
+        set_kv(player_id, "profile", "tutorial_pending", 1)
     """
     # 初始化月卡
     db.execute(

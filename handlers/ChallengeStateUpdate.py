@@ -1,5 +1,7 @@
 import hashlib
 import json
+import math
+import time
 import uuid
 
 from utils import achieve_track as _at
@@ -24,6 +26,21 @@ from server import activities
 
 _STAR_REWARDS = {3: 1000, 2: 600, 1: 300}
 _RUN_NS = "challenge_runs"
+_clock = time.time
+
+
+def _run_elapsed_seconds(run):
+    if not isinstance(run, dict):
+        return None
+    started_at = run.get("started_at")
+    if (
+        isinstance(started_at, bool)
+        or not isinstance(started_at, (int, float))
+        or not math.isfinite(started_at)
+        or started_at < 0
+    ):
+        return None
+    return max(1, int(math.ceil(max(0.0, _clock() - started_at))))
 
 
 def _challenge_config(challenge_id):
@@ -69,7 +86,11 @@ class Handler(PacketHandler):
 
         pack = PackNotice(status=StatusCode.StatusCode_OK)
         settled_now = False
-        fingerprint = hashlib.sha256(req.SerializeToString()).hexdigest()
+        fingerprint_request = ChallengeStateUpdateReq()
+        fingerprint_request.CopyFrom(req)
+        if req.battle_state != BattleState.Start:
+            fingerprint_request.use_time = 0
+        fingerprint = hashlib.sha256(fingerprint_request.SerializeToString()).hexdigest()
         operation_id = _run_key(session.scene_id, req.challenge_id)
         with (
             item_mgr.player_lock(session.player_id),
@@ -112,7 +133,12 @@ class Handler(PacketHandler):
                 elif req.battle_state == BattleState.Start:
                     # 只有 Start 开启新 run；重复 Finish 无法创建新资格。
                     if run is None or run.get("state") != "active" or challenge.state == BattleState.Finish:
-                        run = {"version": 1, "run_id": uuid.uuid4().hex, "state": "active"}
+                        run = {
+                            "version": 1,
+                            "run_id": uuid.uuid4().hex,
+                            "state": "active",
+                            "started_at": _clock(),
+                        }
                         _save_run(session.player_id, session.scene_id, req.challenge_id, run)
                     challenge = ChallengeData(
                         challenge_id=req.challenge_id,
@@ -138,16 +164,12 @@ class Handler(PacketHandler):
                         # 新存档必须先由服务端 Start 创建 active run；Finish 不能自造资格。
                         rsp.status = StatusCode.StatusCode_ChallengeNotStart
                     else:
-                        try:
-                            use_time = item_mgr.validate_counter(
-                                req.use_time, allow_zero=False, label="challenge use time"
-                            )
-                        except item_mgr.EconomyConfigError:
-                            rsp.status = StatusCode.StatusCode_BAD_REQ
+                        use_time = _run_elapsed_seconds(run)
+                        if use_time is None:
+                            rsp.status = StatusCode.StatusCode_ChallengeNotStart
+                        elif not db.try_claim(session.player_id, "challenge_finish", run["run_id"]):
+                            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
                         else:
-                            if not db.try_claim(session.player_id, "challenge_finish", run["run_id"]):
-                                rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
-                            else:
                                 challenge.challenge_id = req.challenge_id
                                 challenge.use_time = use_time
                                 challenge.state = BattleState.Finish
@@ -188,7 +210,7 @@ class Handler(PacketHandler):
                 else:
                     challenge.challenge_id = req.challenge_id
                     challenge.state = req.battle_state
-                    challenge.use_time = req.use_time
+                    challenge.use_time = _run_elapsed_seconds(run) or 0
                     db.set_challenge(
                         session.player_id,
                         session.scene_id,

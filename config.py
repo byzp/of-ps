@@ -28,7 +28,15 @@ class Config:
     SERVER_MAX_TPS = 120
     COMPRESS_THRESHOLD = 1200
     SCENE_GLOBAL_SYNC_INTERVAL = 0.5
+    # SCENE_AOI_RADIUS 保留为近景半径；关闭分级时也沿用旧的二元 80m 语义。
     SCENE_AOI_RADIUS = 80.0
+    SCENE_AOI_TIERED_SYNC_ENABLED = True
+    SCENE_AOI_MID_RADIUS = 160.0
+    SCENE_AOI_FAR_RADIUS = 240.0
+    SCENE_AOI_HYSTERESIS_MARGIN = 8.0
+    SCENE_AOI_NEAR_SYNC_INTERVAL = 0.1
+    SCENE_AOI_MID_SYNC_INTERVAL = 0.25
+    SCENE_AOI_FAR_SYNC_INTERVAL = 0.5
     METRICS_LOG_INTERVAL_SEC = 30.0
     CHAT_RATE_LIMIT_PER_SEC = 2.0
     CHAT_RATE_LIMIT_BURST = 5
@@ -41,8 +49,13 @@ class Config:
     LOBBY_HOST_ID = "local-host"
     LOBBY_LEASE_SECONDS = 10.0
     LOBBY_STATE_PATH = None
+    GATEWAY_STATE_PATH = os.environ.get("OFPS_GATEWAY_STATE_PATH")
     LOBBY_SNAPSHOT_INTERVAL_SEC = 1.0
     LOBBY_RESTORED_PROJECTION_TTL_SEC = 30.0
+    LOBBY_EVENT_RETENTION = int(os.environ.get("OFPS_LOBBY_EVENT_RETENTION", "4096"))
+    LOBBY_ENTITY_MIGRATION_INTERVAL_SEC = float(
+        os.environ.get("OFPS_LOBBY_ENTITY_MIGRATION_INTERVAL_SEC", "5.0")
+    )
     LOBBY_CHANNEL_ID = "public"
     LOBBY_CONFIG_GENERATION = 1
     LOBBY_ETCD_ENDPOINT = os.environ.get("OFPS_ETCD_ENDPOINT")
@@ -86,18 +99,37 @@ class Config:
             errors.append("SCENE_GLOBAL_SYNC_INTERVAL must be positive")
         if cls.SCENE_AOI_RADIUS < 0:
             errors.append("SCENE_AOI_RADIUS must be non-negative")
+        if cls.SCENE_AOI_HYSTERESIS_MARGIN < 0:
+            errors.append("SCENE_AOI_HYSTERESIS_MARGIN must be non-negative")
+        for name in (
+            "SCENE_AOI_NEAR_SYNC_INTERVAL",
+            "SCENE_AOI_MID_SYNC_INTERVAL",
+            "SCENE_AOI_FAR_SYNC_INTERVAL",
+        ):
+            if getattr(cls, name) <= 0:
+                errors.append(f"{name} must be positive")
+        if cls.SCENE_AOI_TIERED_SYNC_ENABLED and cls.SCENE_AOI_RADIUS > 0 and not (
+            cls.SCENE_AOI_RADIUS < cls.SCENE_AOI_MID_RADIUS < cls.SCENE_AOI_FAR_RADIUS
+        ):
+            errors.append("tiered AOI radii must satisfy near=0 or 0 < near < mid < far")
         if cls.LOBBY_LEASE_SECONDS <= 0:
             errors.append("LOBBY_LEASE_SECONDS must be positive")
         if cls.LOBBY_SNAPSHOT_INTERVAL_SEC <= 0:
             errors.append("LOBBY_SNAPSHOT_INTERVAL_SEC must be positive")
         if cls.LOBBY_RESTORED_PROJECTION_TTL_SEC <= 0:
             errors.append("LOBBY_RESTORED_PROJECTION_TTL_SEC must be positive")
+        if cls.LOBBY_EVENT_RETENTION < 0:
+            errors.append("LOBBY_EVENT_RETENTION must be non-negative")
+        if cls.LOBBY_ENTITY_MIGRATION_INTERVAL_SEC <= 0:
+            errors.append("LOBBY_ENTITY_MIGRATION_INTERVAL_SEC must be positive")
         if cls.LOBBY_CONFIG_GENERATION < 1:
             errors.append("LOBBY_CONFIG_GENERATION must be positive")
         if bool(cls.LOBBY_ETCD_CERT) != bool(cls.LOBBY_ETCD_KEY):
             errors.append("LOBBY_ETCD_CERT and LOBBY_ETCD_KEY must be provided together")
         if cls.LOBBY_ETCD_EXECUTABLE and not cls.LOBBY_ETCD_ENDPOINT:
             errors.append("LOBBY_ETCD_EXECUTABLE requires LOBBY_ETCD_ENDPOINT")
+        if cls.LOBBY_ETCD_ENDPOINT and cls.IN_MEMORY:
+            errors.append("LOBBY_ETCD_ENDPOINT requires IN_MEMORY=false")
         if cls.LINK_OTHER_SERVER:
             if not cls.LINK_IDENTITY_PATH:
                 errors.append("LINK_IDENTITY_PATH is required for authenticated links")
@@ -332,7 +364,7 @@ class Config:
     GOMOKU_DISCONNECT_GRACE_SECONDS = 15
     GOMOKU_DRAW_OVER_REASON = 0
     GOMOKU_RESTART_OVER_REASON = 0
-    # 关闭判负开关时保守改为和棋退款；服务重启丢失 runtime 时始终退回未结算本金。
+    # 关闭判负开关时保守改为和棋退款；旧版本或损坏的进行中流水仍退回未结算本金。
     GOMOKU_LEAVE_FORFEITS = True
     GOMOKU_TIMEOUT_FORFEITS = True
     GOMOKU_DISCONNECT_FORFEITS = True

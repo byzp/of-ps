@@ -11,9 +11,10 @@ from proto.net_pb2 import (
 )
 import random
 import logging
+import time
 
 import utils.db as db
-from server import entity_authority
+from server import entity_authority, session_state
 from utils.pb_create import make_item, _scene_types
 from utils.res_loader import res
 from utils.reward_resolver import resolve_drop, resolve_reward
@@ -110,15 +111,15 @@ class Handler(PacketHandler):
             return
         authority = entity_authority.active()
         entity_id = req.monster_index or req.monster_id
-        ownership_domain = (
-            entity_authority.entity_domain(
-                "monster",
-                session.scene_id,
-                session.channel_id,
-                session.player_id if session.dungeon[0] else None,
-            )
-            + f":{req.monster_id}"
+        ownership_domain = entity_authority.entity_domain(
+            "monster",
+            session.scene_id,
+            session.channel_id,
+            session.player_id if session.dungeon[0] else None,
         )
+        if session.dungeon[0]:
+            ownership_domain += f":run:{token}"
+        ownership_domain += f":{req.monster_id}"
         if authority is None:
             rsp.status = StatusCode.StatusCode_FAIL
             session.send(MsgId.MonsterDeadRsp, rsp, packet_id)
@@ -131,6 +132,11 @@ class Handler(PacketHandler):
             )
         except entity_authority.OwnershipError:
             rsp.status = StatusCode.StatusCode_FAIL
+            session.send(MsgId.MonsterDeadRsp, rsp, packet_id)
+            return
+        state_record = authority.state(ownership_domain, entity_id)
+        if state_record is not None and not state_record["state"].get("alive", True):
+            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
             session.send(MsgId.MonsterDeadRsp, rsp, packet_id)
             return
 
@@ -196,6 +202,9 @@ class Handler(PacketHandler):
                             staged_drops.append(item.SerializeToString())
                             rsp.drop_item.items.add().CopyFrom(item)
                         rsp.drop_item.index = drop_index
+                        recovered_drops = dict(session.drop_items)
+                        recovered_drops[drop_index] = staged_drops
+                        session_state.save(session, drop_items=recovered_drops)
 
                     if (
                         world_drops
@@ -231,12 +240,28 @@ class Handler(PacketHandler):
         if staged_drops is not None and rsp.status == StatusCode.StatusCode_OK:
             with session.drop_lock:
                 session.drop_items[drop_index] = staged_drops
+        if rsp.status == StatusCode.StatusCode_OK and state_record is not None:
+            try:
+                authority.update_state(
+                    ownership_domain,
+                    entity_id,
+                    state_record["state_version"],
+                    {
+                        **state_record["state"],
+                        "alive": False,
+                        "last_kill_at": time.time(),
+                        "expires_at": time.time() + 3600,
+                    },
+                )
+            except entity_authority.OwnershipError:
+                logger.warning("Unable to persist monster death state", exc_info=True)
         if rsp.status in (
             StatusCode.StatusCode_OK,
             StatusCode.StatusCode_REPEAT_GET_REWARD,
             StatusCode.StatusCode_CFG_NOT_FOUND,
         ):
-            _release_ownership(authority, ownership_domain, entity_id)
+            if not (rsp.status == StatusCode.StatusCode_OK and state_record is not None):
+                _release_ownership(authority, ownership_domain, entity_id)
         session.send(MsgId.MonsterDeadRsp, rsp, packet_id)
         if rsp.status != StatusCode.StatusCode_OK:
             return

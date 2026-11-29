@@ -1,4 +1,6 @@
+import copy
 import json
+import logging
 import threading
 import time
 import uuid
@@ -23,6 +25,8 @@ from server.scene_data import get_session
 import utils.db as db
 from utils import item_mgr
 
+logger = logging.getLogger(__name__)
+
 BOARD_SIZE = 15
 _lock = threading.RLock()
 _boards = {}
@@ -34,7 +38,9 @@ _SYSTEM_PLAYER_ID = 0
 _ROUND_NS = 'gomoku_round'
 _ROOM_NS = 'gomoku_room'
 _SETTLEMENT_SYSTEM = 'gomoku_settlement'
-_RECORD_VERSION = 1
+_RECORD_VERSION = 2
+_LEGACY_RECORD_VERSION = 1
+_MAX_RECORD_BYTES = 64 * 1024
 
 
 class _InsufficientWager(Exception):
@@ -65,6 +71,8 @@ class Board:
     settlement: dict = None
     start_error: str = ''
     last_seen: dict = field(default_factory=dict)
+    move_seq: int = 0
+    last_move: dict = None
 
     @property
     def players(self):
@@ -90,7 +98,7 @@ def valid_wager(coin_num):
 
 
 def reset():
-    """只清理进程内 runtime；持久化流水由 recover_interrupted 保守退款。"""
+    """只清理进程内 runtime；持久化棋局由 recover_interrupted 恢复。"""
     global _recovery_checked
     with _lock:
         _boards.clear()
@@ -108,27 +116,129 @@ def get(board_id, player_id=None):
         return board
 
 
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _decode_record(raw):
     if not raw:
         return None
     try:
-        record = json.loads(raw)
-        if not isinstance(record, dict) or record.get('version') != _RECORD_VERSION:
+        if len(raw) > _MAX_RECORD_BYTES:
             return None
-        player1_id = int(record['player1_id'])
-        player2_id = int(record['player2_id'])
-        wagers = {int(player): int(num) for player, num in record['wagers'].items()}
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            return None
+        version = record.get('version')
+        if version not in (_LEGACY_RECORD_VERSION, _RECORD_VERSION):
+            return None
+        round_id = record['round_id']
+        board_id = record['board_id']
+        first_player_id = record['first_player_id']
+        player1_id = record['player1_id']
+        player2_id = record['player2_id']
+        if (
+            not isinstance(round_id, str)
+            or not round_id
+            or len(round_id) > 64
+            or not _is_int(board_id)
+            or board_id <= 0
+            or not _is_int(first_player_id)
+            or not _is_int(player1_id)
+            or not _is_int(player2_id)
+        ):
+            return None
+        raw_wagers = record['wagers']
+        if not isinstance(raw_wagers, dict):
+            return None
+        wagers = {int(player): int(num) for player, num in raw_wagers.items()}
         if (
             player1_id <= 0
             or player2_id <= 0
             or player1_id == player2_id
+            or first_player_id not in (player1_id, player2_id)
             or set(wagers) != {player1_id, player2_id}
             or any(not valid_wager(num) for num in wagers.values())
+            or record.get('status') not in ('active', 'settled')
+            or not _is_int(record.get('started_at'))
+            or record['started_at'] < 0
         ):
             return None
+        record['board_id'] = board_id
+        record['first_player_id'] = first_player_id
         record['player1_id'] = player1_id
         record['player2_id'] = player2_id
         record['wagers'] = wagers
+        if version == _LEGACY_RECORD_VERSION:
+            return record
+
+        board = record['board']
+        state = record['state']
+        next_player_id = record['next_player_id']
+        turn_deadline = record['turn_deadline']
+        winner_id = record['winner_id']
+        over_reason = record['over_reason']
+        move_seq = record['move_seq']
+        last_move = record['last_move']
+        players = {player1_id, player2_id}
+        if (
+            not isinstance(board, list)
+            or len(board) != BOARD_SIZE * BOARD_SIZE
+            or any(not _is_int(value) or value not in (0, 1, 2) for value in board)
+            or not _is_int(state)
+            or state not in (
+                EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing,
+                EGomokuChessBoardStatus.EGomokuChessBoardStatus_Over,
+            )
+            or not _is_int(next_player_id)
+            or not _is_int(turn_deadline)
+            or turn_deadline < 0
+            or not _is_int(winner_id)
+            or winner_id not in (0, player1_id, player2_id)
+            or not _is_int(over_reason)
+            or over_reason not in (0, 1, 2, 3, 4)
+            or not _is_int(move_seq)
+            or move_seq != sum(1 for value in board if value)
+        ):
+            return None
+        if state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
+            if next_player_id not in players:
+                return None
+        elif next_player_id != 0 or turn_deadline != 0:
+            return None
+        if over_reason == EGomokuOverReason.EGomokuOverReason_Win and winner_id not in players:
+            return None
+        if last_move is not None:
+            if (
+                not isinstance(last_move, dict)
+                or not _is_int(last_move.get('player_id'))
+                or last_move['player_id'] not in players
+                or not _is_int(last_move.get('row'))
+                or not _is_int(last_move.get('col'))
+                or not (0 <= last_move['row'] < BOARD_SIZE)
+                or not (0 <= last_move['col'] < BOARD_SIZE)
+            ):
+                return None
+            index = last_move['row'] * BOARD_SIZE + last_move['col']
+            chess = 1 if last_move['player_id'] == player1_id else 2
+            if board[index] != chess:
+                return None
+            if (
+                state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing
+                and next_player_id == last_move['player_id']
+            ):
+                return None
+        elif state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
+            if next_player_id != first_player_id:
+                return None
+        record['board'] = board
+        record['state'] = state
+        record['next_player_id'] = next_player_id
+        record['turn_deadline'] = turn_deadline
+        record['winner_id'] = winner_id
+        record['over_reason'] = over_reason
+        record['move_seq'] = move_seq
+        record['last_move'] = last_move
         return record
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return None
@@ -141,12 +251,71 @@ def _load_record(round_id):
 def _save_record(record):
     payload = dict(record)
     payload['wagers'] = {str(player): num for player, num in record['wagers'].items()}
-    db.set_kv(
-        _SYSTEM_PLAYER_ID,
-        _ROUND_NS,
-        record['round_id'],
-        json.dumps(payload, sort_keys=True).encode('utf-8'),
+    encoded = json.dumps(payload, sort_keys=True).encode('utf-8')
+    if len(encoded) > _MAX_RECORD_BYTES:
+        raise ValueError('gomoku record too large')
+    db.set_kv(_SYSTEM_PLAYER_ID, _ROUND_NS, record['round_id'], encoded)
+
+
+def _board_record(board):
+    record = _load_record(board.round_id) or {
+        'version': _RECORD_VERSION,
+        'round_id': board.round_id,
+        'board_id': board.id,
+        'player1_id': board.wager_players[0],
+        'player2_id': board.wager_players[1],
+        'first_player_id': board.first_player_id,
+        'wagers': dict(board.wagers),
+        'started_at': int(time.time()),
+    }
+    record.update(
+        version=_RECORD_VERSION,
+        board_id=board.id,
+        first_player_id=board.first_player_id,
+        wagers=dict(board.wagers),
+        status='active',
+        board=list(board.board),
+        state=board.state,
+        next_player_id=board.next_player_id,
+        turn_deadline=board.turn_deadline,
+        winner_id=board.winner_id,
+        over_reason=board.over_reason,
+        move_seq=sum(1 for value in board.board if value),
+        last_move=copy.deepcopy(board.last_move),
     )
+    return record
+
+
+def _persist_board(board):
+    _save_record(_board_record(board))
+
+
+def _restore_board(record):
+    if record.get('version') != _RECORD_VERSION or record.get('status') != 'active':
+        return None
+    now = int(time.time())
+    board = Board(
+        id=record['board_id'],
+        first_player_id=record['first_player_id'],
+        player1_id=record['player1_id'],
+        player2_id=record['player2_id'],
+        wagers=dict(record['wagers']),
+        board=list(record['board']),
+        state=record['state'],
+        next_player_id=record['next_player_id'],
+        turn_deadline=record['turn_deadline'],
+        winner_id=record['winner_id'],
+        over_reason=record['over_reason'],
+        round_id=record['round_id'],
+        started=True,
+        last_seen={player: now for player in record['wagers']},
+        move_seq=record['move_seq'],
+        last_move=copy.deepcopy(record['last_move']),
+    )
+    if board.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
+        board.turn_deadline = now + Config.GOMOKU_TURN_SECONDS
+        _persist_board(board)
+    return board
 
 
 def _refund_interrupted(record):
@@ -177,7 +346,7 @@ def _refund_interrupted(record):
 
 
 def recover_interrupted():
-    """首次五子棋请求时回收服务重启遗留的 escrow，重复调用无副作用。"""
+    """首次五子棋请求时恢复完整棋局；旧版本或损坏记录仍保守退款。"""
     global _recovery_checked
     with _lock:
         if _recovery_checked or db.conn is None:
@@ -189,10 +358,24 @@ def recover_interrupted():
             round_id = db.get_kv(_SYSTEM_PLAYER_ID, _ROOM_NS, board_id)
             if not round_id or round_id in runtime_rounds:
                 continue
-            record = _load_record(round_id)
-            if record is not None and record.get('status') == 'active':
-                if _refund_interrupted(record):
-                    recovered += 1
+            try:
+                record = _load_record(round_id)
+            except Exception:
+                logger.exception("Unable to decode gomoku round %s", round_id)
+                continue
+            if record is None:
+                logger.warning("Ignoring corrupt gomoku round %s", round_id)
+                continue
+            if record.get('status') == 'settled':
+                db.del_kv(_SYSTEM_PLAYER_ID, _ROOM_NS, board_id)
+                continue
+            board = _restore_board(record)
+            if board is not None:
+                _boards[board.id] = board
+                runtime_rounds.add(board.round_id)
+                recovered += 1
+            elif _refund_interrupted(record):
+                recovered += 1
         _recovery_checked = True
         return recovered
 
@@ -217,11 +400,16 @@ def create_or_join(board_id, player_id, coin_num=0):
             _boards[board_id] = candidate
             return candidate
 
+        if player_id in board.wager_players:
+            if board.wagers.get(player_id) != coin_num:
+                return None
+            if board.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
+                board.last_seen[player_id] = int(time.time())
+                board.watchers.discard(player_id)
+                return board
         if board.state != EGomokuChessBoardStatus.EGomokuChessBoardStatus_Start:
             return None
         if player_id in board.players:
-            if board.wagers.get(player_id) != coin_num:
-                return None
             slot = None
         elif not board.player1_id:
             slot = 'player1_id'
@@ -270,6 +458,13 @@ def start(board, pack_notices=None):
         if len(players) != 2 or any(not valid_wager(board.wagers.get(player)) for player in players):
             board.start_error = 'wager'
             return False
+        now = int(time.time())
+        next_player_id = (
+            board.first_player_id
+            if board.first_player_id in board.players
+            else board.player1_id
+        )
+        turn_deadline = now + Config.GOMOKU_TURN_SECONDS
         packs = {}
         try:
             with _player_locks(players), db.transaction():
@@ -298,23 +493,30 @@ def start(board, pack_notices=None):
                     'first_player_id': board.first_player_id,
                     'wagers': dict(board.wagers),
                 }
-                record.update(status='active', started_at=int(time.time()))
+                record.update(
+                    version=_RECORD_VERSION,
+                    status='active',
+                    started_at=now,
+                    board=list(board.board),
+                    state=EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing,
+                    next_player_id=next_player_id,
+                    turn_deadline=turn_deadline,
+                    winner_id=0,
+                    over_reason=EGomokuOverReason.EGomokuOverReason_None,
+                    move_seq=0,
+                    last_move=None,
+                )
                 _save_record(record)
                 db.set_kv(_SYSTEM_PLAYER_ID, _ROOM_NS, str(board.id), board.round_id)
         except _InsufficientWager:
             board.start_error = 'funds'
             return False
 
-        now = int(time.time())
         board.started = True
         board.start_error = ''
         board.state = EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing
-        board.next_player_id = (
-            board.first_player_id
-            if board.first_player_id in board.players
-            else board.player1_id
-        )
-        board.turn_deadline = now + Config.GOMOKU_TURN_SECONDS
+        board.next_player_id = next_player_id
+        board.turn_deadline = turn_deadline
         board.last_seen = {player: now for player in players}
         if pack_notices is not None:
             pack_notices.update(packs)
@@ -347,90 +549,120 @@ def _finish(board, winner_id, over_reason):
 def finish_draw(board):
     if board is None or board.state != EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
         return False
-    _finish(board, 0, Config.GOMOKU_DRAW_OVER_REASON)
+    with _lock:
+        candidate = copy.deepcopy(board)
+        _finish(candidate, 0, Config.GOMOKU_DRAW_OVER_REASON)
+        if candidate.started:
+            _persist_board(candidate)
+        board.__dict__.update(candidate.__dict__)
     return True
 
 
 def place(board, player_id, row, col):
     if board is None or board.state != EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
         return None
-    if player_id not in board.players or board.next_player_id != player_id:
-        return None
-    if not (0 <= row < BOARD_SIZE and 0 <= col < BOARD_SIZE):
-        return None
-    index = row * BOARD_SIZE + col
-    if board.board[index]:
-        return None
-    chess = 1 if player_id == board.player1_id else 2
-    board.board[index] = chess
-    board.last_seen[player_id] = int(time.time())
-    won = is_winner(board, row, col, chess)
-    draw = not won and all(board.board)
-    if won:
-        _finish(board, player_id, EGomokuOverReason.EGomokuOverReason_Win)
-    elif draw:
-        _finish(board, 0, Config.GOMOKU_DRAW_OVER_REASON)
-    else:
-        board.next_player_id = board.player2_id if player_id == board.player1_id else board.player1_id
-        board.turn_deadline = int(time.time()) + Config.GOMOKU_TURN_SECONDS
-    return {'chess': chess, 'is_win': won, 'is_draw': draw, 'row': row, 'col': col}
+    with _lock:
+        if player_id not in board.players or board.next_player_id != player_id:
+            return None
+        if not (0 <= row < BOARD_SIZE and 0 <= col < BOARD_SIZE):
+            return None
+        index = row * BOARD_SIZE + col
+        if board.board[index]:
+            return None
+        candidate = copy.deepcopy(board)
+        chess = 1 if player_id == candidate.player1_id else 2
+        candidate.board[index] = chess
+        candidate.last_move = {'player_id': player_id, 'row': row, 'col': col}
+        candidate.last_seen[player_id] = int(time.time())
+        won = is_winner(candidate, row, col, chess)
+        draw = not won and all(candidate.board)
+        if won:
+            _finish(candidate, player_id, EGomokuOverReason.EGomokuOverReason_Win)
+        elif draw:
+            _finish(candidate, 0, Config.GOMOKU_DRAW_OVER_REASON)
+        else:
+            candidate.next_player_id = (
+                candidate.player2_id if player_id == candidate.player1_id else candidate.player1_id
+            )
+            candidate.turn_deadline = int(time.time()) + Config.GOMOKU_TURN_SECONDS
+        if candidate.started:
+            _persist_board(candidate)
+        board.__dict__.update(candidate.__dict__)
+        return {'chess': chess, 'is_win': won, 'is_draw': draw, 'row': row, 'col': col}
 
 
 def leave(board, player_id):
     if board is None:
         return None
-    was_watcher = player_id in board.watchers
-    board.watchers.discard(player_id)
-    if player_id not in board.players:
-        return {'is_player': False, 'finished': False} if was_watcher else None
-    if board.player1_id == player_id:
-        board.player1_id = 0
-    else:
-        board.player2_id = 0
-    if board.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
-        opponent = next(iter(board.players), 0)
-        if Config.GOMOKU_LEAVE_FORFEITS and opponent:
-            _finish(board, opponent, EGomokuOverReason.EGomokuOverReason_Leave)
+    with _lock:
+        was_watcher = player_id in board.watchers
+        board.watchers.discard(player_id)
+        if player_id not in board.players:
+            return {'is_player': False, 'finished': False} if was_watcher else None
+        candidate = copy.deepcopy(board)
+        if candidate.player1_id == player_id:
+            candidate.player1_id = 0
         else:
-            _finish(board, 0, Config.GOMOKU_DRAW_OVER_REASON)
-        return {'is_player': True, 'finished': True}
-    if board.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Start:
-        board.wagers.pop(player_id, None)
-        board.last_seen.pop(player_id, None)
-    if not board.players and not board.started:
-        _boards.pop(board.id, None)
-    return {'is_player': True, 'finished': board.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Over}
+            candidate.player2_id = 0
+        if candidate.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
+            opponent = next(iter(candidate.players), 0)
+            if Config.GOMOKU_LEAVE_FORFEITS and opponent:
+                _finish(candidate, opponent, EGomokuOverReason.EGomokuOverReason_Leave)
+            else:
+                _finish(candidate, 0, Config.GOMOKU_DRAW_OVER_REASON)
+            result = {'is_player': True, 'finished': True}
+        else:
+            if candidate.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Start:
+                candidate.wagers.pop(player_id, None)
+                candidate.last_seen.pop(player_id, None)
+            result = {
+                'is_player': True,
+                'finished': candidate.state == EGomokuChessBoardStatus.EGomokuChessBoardStatus_Over,
+            }
+        if candidate.started:
+            _persist_board(candidate)
+        elif not candidate.players and not candidate.started:
+            _boards.pop(candidate.id, None)
+        board.__dict__.update(candidate.__dict__)
+        return result
 
 
 def expire(board):
     if board is None or board.state != EGomokuChessBoardStatus.EGomokuChessBoardStatus_Playing:
         return False
-    now = time.time()
-    if board.turn_deadline and now >= board.turn_deadline:
-        loser = board.next_player_id
-        winner = board.player2_id if loser == board.player1_id else board.player1_id
-        if Config.GOMOKU_TIMEOUT_FORFEITS and winner in board.players:
-            _finish(board, winner, EGomokuOverReason.EGomokuOverReason_Timeout)
+    with _lock:
+        now = time.time()
+        candidate = None
+        if board.turn_deadline and now >= board.turn_deadline:
+            candidate = copy.deepcopy(board)
+            loser = candidate.next_player_id
+            winner = candidate.player2_id if loser == candidate.player1_id else candidate.player1_id
+            if Config.GOMOKU_TIMEOUT_FORFEITS and winner in candidate.players:
+                _finish(candidate, winner, EGomokuOverReason.EGomokuOverReason_Timeout)
+            else:
+                _finish(candidate, 0, Config.GOMOKU_DRAW_OVER_REASON)
         else:
-            _finish(board, 0, Config.GOMOKU_DRAW_OVER_REASON)
+            grace = Config.GOMOKU_DISCONNECT_GRACE_SECONDS
+            if grace >= 0:
+                online = {session.player_id for session in get_session()}
+                for player_id in board.wager_players:
+                    if player_id in online:
+                        continue
+                    if now - board.last_seen.get(player_id, now) < grace:
+                        continue
+                    opponent = board.player2_id if player_id == board.player1_id else board.player1_id
+                    candidate = copy.deepcopy(board)
+                    if Config.GOMOKU_DISCONNECT_FORFEITS and opponent in candidate.players:
+                        _finish(candidate, opponent, EGomokuOverReason.EGomokuOverReason_Leave)
+                    else:
+                        _finish(candidate, 0, Config.GOMOKU_DRAW_OVER_REASON)
+                    break
+        if candidate is None:
+            return False
+        if candidate.started:
+            _persist_board(candidate)
+        board.__dict__.update(candidate.__dict__)
         return True
-
-    grace = Config.GOMOKU_DISCONNECT_GRACE_SECONDS
-    if grace < 0:
-        return False
-    online = {session.player_id for session in get_session()}
-    for player_id in board.wager_players:
-        if player_id in online:
-            continue
-        if now - board.last_seen.get(player_id, now) < grace:
-            continue
-        opponent = board.player2_id if player_id == board.player1_id else board.player1_id
-        if Config.GOMOKU_DISCONNECT_FORFEITS and opponent in board.players:
-            _finish(board, opponent, EGomokuOverReason.EGomokuOverReason_Leave)
-        else:
-            _finish(board, 0, Config.GOMOKU_DRAW_OVER_REASON)
-        return True
-    return False
 
 
 def _payouts(board):
@@ -484,15 +716,7 @@ def _settle_economy(board):
                         pack_notice=pack,
                         rsp_items=display.items,
                     )
-            record = _load_record(board.round_id) or {
-                'version': _RECORD_VERSION,
-                'round_id': board.round_id,
-                'board_id': board.id,
-                'player1_id': board.wager_players[0],
-                'player2_id': board.wager_players[1],
-                'first_player_id': board.first_player_id,
-                'wagers': dict(board.wagers),
-            }
+            record = _board_record(board)
             record.update(
                 status='settled',
                 winner_id=board.winner_id,
@@ -500,22 +724,29 @@ def _settle_economy(board):
                 settled_at=int(time.time()),
             )
             _save_record(record)
-        elif _load_record(board.round_id) is None:
-            # 老 runtime 没有流水时也保留一条结算审计，避免重启后无法解释。
-            record = {
-                'version': _RECORD_VERSION,
-                'round_id': board.round_id,
-                'board_id': board.id,
-                'player1_id': board.wager_players[0],
-                'player2_id': board.wager_players[1],
-                'first_player_id': board.first_player_id,
-                'wagers': dict(board.wagers),
-                'status': 'settled',
-                'winner_id': board.winner_id,
-                'over_reason': board.over_reason,
-                'settled_at': int(time.time()),
-            }
-            _save_record(record)
+            db.del_kv(_SYSTEM_PLAYER_ID, _ROOM_NS, str(board.id))
+        else:
+            latest = _load_record(board.round_id)
+            if latest is None:
+                # 老 runtime 没有流水时也保留一条结算审计，避免重启后无法解释。
+                record = _board_record(board)
+                record.update(
+                    status='settled',
+                    winner_id=board.winner_id,
+                    over_reason=board.over_reason,
+                    settled_at=int(time.time()),
+                )
+                _save_record(record)
+                db.del_kv(_SYSTEM_PLAYER_ID, _ROOM_NS, str(board.id))
+            elif latest.get('status') == 'active':
+                latest.update(
+                    status='settled',
+                    winner_id=board.winner_id,
+                    over_reason=board.over_reason,
+                    settled_at=int(time.time()),
+                )
+                _save_record(latest)
+                db.del_kv(_SYSTEM_PLAYER_ID, _ROOM_NS, str(board.id))
     return {'new': claimed, 'packs': packs, 'items': items}
 
 

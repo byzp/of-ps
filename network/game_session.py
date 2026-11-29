@@ -12,8 +12,8 @@ from google.protobuf.message import DecodeError, Message
 from config import Config
 from network.msg_id import MsgId
 from network.packet_factory import PacketFactory
-from proto.net_pb2 import PacketHead, PosColor, ScenePlayer
-from server import lobby_state
+from proto.net_pb2 import PacketHead, PlayerSceneSyncDataNotice, PosColor, ScenePlayer
+from server import gateway_state, lobby_state, request_journal
 from utils import event_trace, metrics as metrics_registry
 from utils.rate_limit import SessionRateLimiter
 
@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 _HEADER_STRUCT = struct.Struct(">H")
 _UNAUTH_CMDS = frozenset((1001, 1007, 2201, 2203))
 _NOSEQ_CMDS = frozenset((1002, 1004, 1006, 1008))
+_DROPPABLE_SEND_MESSAGES = frozenset(
+    (MsgId.ChatMsgNotice, MsgId.PopEmojiNotice, MsgId.SendActionNotice)
+)
 _COMPRESS_THRESHOLD = Config.COMPRESS_THRESHOLD
 
 id_to_name = {
@@ -57,9 +60,10 @@ class SendTask:
         "trace_id",
         "produced_at_us",
         "queued_at_ns",
+        "bulk_data",
     )
 
-    def __init__(self, msg_id, data, packet_id, is_bin, trace=None):
+    def __init__(self, msg_id, data, packet_id, is_bin, trace=None, bulk_data=None):
         self.msg_id = msg_id
         self.data = data
         self.packet_id = packet_id
@@ -67,6 +71,34 @@ class SendTask:
         self.trace_id = trace.trace_id if trace else 0
         self.produced_at_us = trace.produced_at_us if trace else 0
         self.queued_at_ns = time.perf_counter_ns()
+        self.bulk_data = bulk_data
+
+
+def _merge_position_notice(task, incoming):
+    """合并同一权威代次的位置增量，按玩家保留版本最高的一条。"""
+    current = task.bulk_data
+    if current is None or (
+        current.config_generation,
+        current.authority_epoch,
+    ) != (incoming.config_generation, incoming.authority_epoch):
+        return None
+    merged = PlayerSceneSyncDataNotice()
+    merged.CopyFrom(current)
+    positions = {item.player_id: index for index, item in enumerate(merged.data)}
+    for item in incoming.data:
+        index = positions.get(item.player_id)
+        if index is None:
+            positions[item.player_id] = len(merged.data)
+            merged.data.add().CopyFrom(item)
+        elif item.version >= merged.data[index].version:
+            merged.data[index].CopyFrom(item)
+    merged.status = incoming.status
+    merged.config_generation = incoming.config_generation
+    merged.authority_epoch = incoming.authority_epoch
+    merged.roster_seq = incoming.roster_seq
+    merged.trace_id = incoming.trace_id
+    merged.produced_at_us = incoming.produced_at_us
+    return merged
 
 
 class GameSession:
@@ -106,6 +138,9 @@ class GameSession:
         "fishing",
         "fishing_token",
         "fishing_cost",
+        "fishing_finish_at",
+        "fishing_fish_id",
+        "fishing_fish_info",
         "dungeon",
         "dungeon_token",
         "quests",
@@ -116,6 +151,7 @@ class GameSession:
         "remote",
         "rate_limiter",
         "session_generation",
+        "authority_guard",
         "_event_seq",
         "_event_seq_lock",
         "_incoming_trace_id",
@@ -137,6 +173,10 @@ class GameSession:
     MAX_PACKET_BYTES = HEADER_LENGTH + MAX_HEADER_BYTES + MAX_WIRE_BODY_BYTES
     MAX_SEND_QUEUE_BYTES = 8 * 1024 * 1024
     MAX_SEND_QUEUE_TASKS = 2048
+    MAX_NORMAL_SEND_QUEUE_BYTES = 4 * 1024 * 1024
+    MAX_BULK_SEND_QUEUE_BYTES = 4 * 1024 * 1024
+    MAX_NORMAL_SEND_QUEUE_TASKS = 1536
+    MAX_BULK_SEND_QUEUE_TASKS = 512
 
     AUTH_TIMEOUT = 15.0
     IDLE_TIMEOUT = 90.0
@@ -172,6 +212,7 @@ class GameSession:
         self._write_head_buf = bytearray(128)
         self._seq_id = 1
         self.session_generation = event_trace.new_trace().trace_id
+        self.authority_guard = None
         self._event_seq = 0
         self._event_seq_lock = Lock()
         self._incoming_trace_id = 0
@@ -193,6 +234,9 @@ class GameSession:
         self.fishing = False
         self.fishing_token = ""
         self.fishing_cost = None
+        self.fishing_finish_at = 0.0
+        self.fishing_fish_id = 0
+        self.fishing_fish_info = None
         self.dungeon = [0, 0, 0, -1]
         self.dungeon_token = ""
         self.quests = {}
@@ -312,6 +356,11 @@ class GameSession:
 
             notice_sync.finalize_session(self)
             self._unregister()
+            if self.player_id:
+                try:
+                    request_journal.cleanup(self.player_id)
+                except Exception:
+                    logger.exception("Unable to clean request journal for %s", self.player_id)
             self.closed.set()
 
     def _ensure_recv_capacity(self, required):
@@ -407,31 +456,82 @@ class GameSession:
             self._recv_len = rem
 
     def next_event_seq(self):
+        state = gateway_state.active()
+        if (
+            state is not None
+            and self.logged_in
+            and self.player_id
+            and self.session_generation
+            and self.channel_id
+        ):
+            return state.next_event_seq(
+                self.player_id,
+                self.session_generation,
+                self.channel_id,
+            )
         with self._event_seq_lock:
             self._event_seq += 1
             return self._event_seq
 
+    def _drop_queued_task_locked(self, task, bulk):
+        if bulk:
+            self._bulk_send_queue.remove(task)
+            self._bulk_send_queued_bytes -= len(task.data)
+            metrics_registry.metrics.inc("ofps.network.bulk_send_queue_tasks", -1)
+            metrics_registry.metrics.inc(
+                "ofps.network.bulk_send_queue_bytes", -len(task.data)
+            )
+        else:
+            self._send_queue.remove(task)
+            self._send_queued_bytes -= len(task.data)
+        metrics_registry.metrics.inc("ofps.network.send_queue_tasks", -1)
+        metrics_registry.metrics.inc("ofps.network.send_queue_bytes", -len(task.data))
+        metrics_registry.metrics.inc("ofps.network.send_queue_dropped_tasks_total")
+        metrics_registry.metrics.inc(
+            "ofps.network.send_queue_dropped_bytes_total", len(task.data)
+        )
+
+    def _evict_droppable_locked(self):
+        for task in self._send_queue:
+            if task.msg_id in _DROPPABLE_SEND_MESSAGES:
+                self._drop_queued_task_locked(task, False)
+                return True
+        return False
+
     def send(self, msg_id: int, message: Message, packet_id: int, is_bin: bool = False):
         if msg_id not in Config.DEBUG_PACKET_PASS:
             logger.debug("Sending message: %s", id_to_name.get(msg_id))
-        if not self.running:
-            return False
 
         # Detach bytes-like payloads from caller-owned mutable buffers.
         data_bytes = bytes(message) if is_bin else message.SerializeToString()
         if len(data_bytes) > self.MAX_MESSAGE_BYTES:
             logger.warning("Outgoing message %s exceeds size limit", msg_id)
             return False
+        if request_journal.capture_response(
+            self, msg_id, data_bytes, packet_id, is_bin
+        ):
+            return True
+        if not self.running:
+            return False
 
         trace = event_trace.current()
-        task = SendTask(msg_id, data_bytes, packet_id, is_bin, trace)
+        bulk = msg_id == MsgId.PlayerSceneSyncDataNotice
+        bulk_data = None
+        if bulk and not is_bin:
+            try:
+                bulk_data = PlayerSceneSyncDataNotice()
+                bulk_data.ParseFromString(data_bytes)
+            except DecodeError:
+                bulk_data = None
+        task = SendTask(
+            msg_id, data_bytes, packet_id, is_bin, trace, bulk_data=bulk_data
+        )
         if trace:
             metrics_registry.metrics.observe(
                 "ofps.trace.produced_to_queue_seconds",
                 (task.queued_at_ns / 1_000_000_000 - trace.produced_at_us / 1_000_000),
             )
         overflow = False
-        bulk = msg_id == MsgId.PlayerSceneSyncDataNotice
         with self._send_lock:
             # close() sets running before taking this lock, so a producer cannot
             # enqueue behind a completed close.
@@ -439,30 +539,106 @@ class GameSession:
                 return False
             total_tasks = len(self._send_queue) + len(self._bulk_send_queue)
             total_bytes = self._send_queued_bytes + self._bulk_send_queued_bytes
-            if (
-                total_tasks >= self.MAX_SEND_QUEUE_TASKS
-                or total_bytes + len(data_bytes) > self.MAX_SEND_QUEUE_BYTES
-            ):
-                overflow = True
-            elif bulk:
-                self._bulk_send_queue.append(task)
-                self._bulk_send_queued_bytes += len(data_bytes)
-                metrics_registry.metrics.inc("ofps.network.bulk_send_queue_tasks")
-                metrics_registry.metrics.inc(
-                    "ofps.network.bulk_send_queue_bytes", len(data_bytes)
-                )
-                if len(self._bulk_send_queue) == 1:
-                    self._send_event.set()
-            else:
-                self._send_queue.append(task)
-                self._send_queued_bytes += len(data_bytes)
-                if len(self._send_queue) == 1:
-                    self._send_event.set()
-            if not overflow:
-                metrics_registry.metrics.inc("ofps.network.send_queue_tasks")
-                metrics_registry.metrics.inc(
-                    "ofps.network.send_queue_bytes", len(data_bytes)
-                )
+            merged = False
+            if bulk and bulk_data is not None:
+                for queued in self._bulk_send_queue:
+                    candidate = _merge_position_notice(queued, bulk_data)
+                    if candidate is None:
+                        continue
+                    candidate_bytes = candidate.SerializeToString()
+                    delta = len(candidate_bytes) - len(queued.data)
+                    if (
+                        len(candidate_bytes) <= self.MAX_MESSAGE_BYTES
+                        and self._bulk_send_queued_bytes + delta
+                        <= self.MAX_BULK_SEND_QUEUE_BYTES
+                        and total_bytes + delta <= self.MAX_SEND_QUEUE_BYTES
+                    ):
+                        queued.data = candidate_bytes
+                        queued.bulk_data = candidate
+                        queued.packet_id = packet_id
+                        queued.trace_id = task.trace_id
+                        queued.produced_at_us = task.produced_at_us
+                        self._bulk_send_queued_bytes += delta
+                        metrics_registry.metrics.inc(
+                            "ofps.network.bulk_send_queue_bytes", delta
+                        )
+                        metrics_registry.metrics.inc(
+                            "ofps.network.send_queue_bytes", delta
+                        )
+                        metrics_registry.metrics.inc(
+                            "ofps.network.bulk_send_queue_merges_total"
+                        )
+                        merged = True
+                    break
+            if not merged:
+                if bulk:
+                    while self._bulk_send_queue and (
+                        len(self._bulk_send_queue) >= self.MAX_BULK_SEND_QUEUE_TASKS
+                        or self._bulk_send_queued_bytes + len(data_bytes)
+                        > self.MAX_BULK_SEND_QUEUE_BYTES
+                    ):
+                        self._drop_queued_task_locked(
+                            self._bulk_send_queue[0], True
+                        )
+                    if (
+                        len(self._bulk_send_queue) >= self.MAX_BULK_SEND_QUEUE_TASKS
+                        or self._bulk_send_queued_bytes + len(data_bytes)
+                        > self.MAX_BULK_SEND_QUEUE_BYTES
+                        or len(self._send_queue) + len(self._bulk_send_queue)
+                        >= self.MAX_SEND_QUEUE_TASKS
+                        or self._send_queued_bytes + self._bulk_send_queued_bytes
+                        + len(data_bytes) > self.MAX_SEND_QUEUE_BYTES
+                    ):
+                        overflow = True
+                    else:
+                        self._bulk_send_queue.append(task)
+                        self._bulk_send_queued_bytes += len(data_bytes)
+                        metrics_registry.metrics.inc("ofps.network.bulk_send_queue_tasks")
+                        metrics_registry.metrics.inc(
+                            "ofps.network.bulk_send_queue_bytes", len(data_bytes)
+                        )
+                        if len(self._bulk_send_queue) == 1:
+                            self._send_event.set()
+                else:
+                    while (
+                        len(self._send_queue) >= self.MAX_NORMAL_SEND_QUEUE_TASKS
+                        or self._send_queued_bytes + len(data_bytes)
+                        > self.MAX_NORMAL_SEND_QUEUE_BYTES
+                    ):
+                        if not self._evict_droppable_locked():
+                            break
+                    if (
+                        len(self._send_queue) >= self.MAX_NORMAL_SEND_QUEUE_TASKS
+                        or self._send_queued_bytes + len(data_bytes)
+                        > self.MAX_NORMAL_SEND_QUEUE_BYTES
+                    ):
+                        if msg_id in _DROPPABLE_SEND_MESSAGES:
+                            metrics_registry.metrics.inc(
+                                "ofps.network.send_queue_dropped_tasks_total"
+                            )
+                            metrics_registry.metrics.inc(
+                                "ofps.network.send_queue_dropped_bytes_total",
+                                len(data_bytes),
+                            )
+                            return True
+                        overflow = True
+                    elif (
+                        len(self._send_queue) + len(self._bulk_send_queue)
+                        >= self.MAX_SEND_QUEUE_TASKS
+                        or self._send_queued_bytes + self._bulk_send_queued_bytes
+                        + len(data_bytes) > self.MAX_SEND_QUEUE_BYTES
+                    ):
+                        overflow = True
+                    else:
+                        self._send_queue.append(task)
+                        self._send_queued_bytes += len(data_bytes)
+                        if len(self._send_queue) == 1:
+                            self._send_event.set()
+                if not overflow:
+                    metrics_registry.metrics.inc("ofps.network.send_queue_tasks")
+                    metrics_registry.metrics.inc(
+                        "ofps.network.send_queue_bytes", len(data_bytes)
+                    )
 
         if overflow:
             metrics_registry.metrics.inc("ofps.network.send_queue_overflows_total")
@@ -493,13 +669,22 @@ class GameSession:
             queued_bytes = 0
             with lock:
                 normal_limit = max(1, self._SEND_BATCH_LIMIT * 4 // 5)
+                normal_byte_limit = (
+                    self._SEND_BATCH_BYTES * 3 // 4
+                    if bulk_queue
+                    else self._SEND_BATCH_BYTES
+                )
                 while queue and len(tasks) < normal_limit:
-                    if tasks and queued_bytes + len(queue[0].data) > self._SEND_BATCH_BYTES:
+                    if tasks and queued_bytes + len(queue[0].data) > normal_byte_limit:
                         break
                     task = queue.popleft()
                     tasks.append(task)
                     queued_bytes += len(task.data)
                     self._send_queued_bytes -= len(task.data)
+                    metrics_registry.metrics.observe(
+                        "ofps.network.normal_send_queue_seconds",
+                        (time.perf_counter_ns() - task.queued_at_ns) / 1e9,
+                    )
                     metrics_registry.metrics.inc("ofps.network.send_queue_tasks", -1)
                     metrics_registry.metrics.inc(
                         "ofps.network.send_queue_bytes", -len(task.data)
@@ -511,6 +696,10 @@ class GameSession:
                     tasks.append(task)
                     queued_bytes += len(task.data)
                     self._bulk_send_queued_bytes -= len(task.data)
+                    metrics_registry.metrics.observe(
+                        "ofps.network.position_send_queue_seconds",
+                        (time.perf_counter_ns() - task.queued_at_ns) / 1e9,
+                    )
                     metrics_registry.metrics.inc("ofps.network.bulk_send_queue_tasks", -1)
                     metrics_registry.metrics.inc(
                         "ofps.network.bulk_send_queue_bytes", -len(task.data)

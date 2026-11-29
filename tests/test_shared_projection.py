@@ -59,8 +59,24 @@ class SharedProjectionTests(unittest.TestCase):
             10, 1, 2, recorder(position=(4, 5, 6))
         )
         self.assertEqual(updated.version, 4)
-        self.assertEqual(updated.action_id, 0)
-        self.assertEqual(updated.emoji_id, 0)
+        self.assertEqual(updated.action_id, 99)
+        self.assertEqual(updated.emoji_id, 88)
+
+    def test_identical_shared_fields_do_not_increment_version_or_touch(self):
+        first = self.store.update_from_recorder(10, 1, 2, recorder())
+        update_count = metrics.snapshot()["counters"][
+            "ofps.projection.updates_total"
+        ]
+        repeated = self.store.update_from_recorder(10, 1, 2, recorder())
+        self.assertIs(repeated, first)
+        self.assertEqual(repeated.version, 1)
+        self.assertEqual(repeated.updated_at, first.updated_at)
+        self.assertEqual(
+            metrics.snapshot()["counters"]["ofps.projection.updates_total"],
+            update_count,
+        )
+        self.assertEqual(self.store.record_action(10, 1, 2, 99).version, 2)
+        self.assertEqual(self.store.record_action(10, 1, 2, 99).version, 2)
 
     def test_action_and_emoji_create_projection_when_missing(self):
         action = self.store.record_action(10, 1, 2, 99)

@@ -2,7 +2,9 @@
 
 import ctypes
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -232,6 +234,25 @@ def test_stop_is_idempotent_and_only_signals_owned_process(tmp_path):
     assert process.kill_calls == 0
     assert process.wait_calls == [10.0]
     assert sidecar.state == "STOPPED"
+
+
+def test_stop_does_not_signal_foreign_process(tmp_path):
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    foreign = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        **kwargs,
+    )
+    try:
+        owned = FakeProcess(pid=foreign.pid + 1)
+        sidecar, _, _, _ = make_sidecar(tmp_path, process=owned)
+        sidecar.start()
+        sidecar.stop()
+        assert foreign.poll() is None
+    finally:
+        foreign.terminate()
+        foreign.wait(timeout=5)
 
 
 def test_stop_escalates_to_kill_after_timeout(tmp_path):

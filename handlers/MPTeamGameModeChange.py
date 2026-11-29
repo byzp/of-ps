@@ -48,6 +48,7 @@ class Handler(PacketHandler):
                 # 模式切换后所有成员准备状态重置
                 for m in team["members"].values():
                     m["is_ready"] = False
+                mp_team._persist()
                 rsp.team_id = team["team_id"]
                 mp_team.fill_mode_info(team, rsp.game_mode)
 

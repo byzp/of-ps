@@ -14,7 +14,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from server import entity_authority
+from server import entity_authority, session_state
 from utils import achieve_track, item_mgr
 
 logger = logging.getLogger(__name__)
@@ -121,6 +121,22 @@ class Handler(PacketHandler):
                     staged_temp_pack=staged_temp_pack,
                 )
                 rsp.status = StatusCode.StatusCode_OK
+            consumed = {slot for slot, _ in picks}
+            recovered_drops = dict(session.drop_items)
+            recovered_remaining = [
+                blob
+                for slot, blob in enumerate(remaining)
+                if slot not in consumed
+            ]
+            if recovered_remaining:
+                recovered_drops[req.drop_item_index] = recovered_remaining
+            else:
+                recovered_drops.pop(req.drop_item_index, None)
+            session_state.save(
+                session,
+                drop_items=recovered_drops,
+                temp_pack=list(session.temp_pack) + staged_temp_pack,
+            )
 
         if rsp.status not in (
             StatusCode.StatusCode_OK,

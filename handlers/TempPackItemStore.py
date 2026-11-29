@@ -10,6 +10,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
+from server import session_state
 
 
 @packet_handler(MsgId.TempPackItemStoreReq)
@@ -44,6 +45,7 @@ class Handler(PacketHandler):
             rsp.items.add().CopyFrom(item)
             rsp1.items.add().CopyFrom(item)
         session.temp_pack.clear()
+        session_state.save(session)
 
         session.send(MsgId.TempPackItemStoreRsp, rsp, packet_id)  # 1409,1410
         if rsp1.items:

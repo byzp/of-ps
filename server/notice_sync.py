@@ -16,15 +16,17 @@ from proto.net_pb2 import (
 )
 from network.msg_id import MsgId
 from network.remote_link import is_remote_player_id, rsend, sync_subscriptions
-from server import lobby_state, replicated_roster, scene_data, shared_projection
+from server import lobby_state, replicated_roster, scene_data, shared_projection, world_clock
 from server.scene_data import (
     _action as action,
     _chat_msg as chat_msg,
     _rec_list as rec_list,
     _scene as scene,
     _scene_action as scene_action,
+    _scene_snapshot as scene_snapshot,
     _session_list as session_list,
     clear_scene_snapshots,
+    get_scene_sessions,
     get_scene_snapshot_unlocked,
     lock_action,
     lock_chat_msg,
@@ -65,17 +67,34 @@ _stamina_thread = None
 _failed = False
 sync_stop = False
 _last_metrics_log = 0.0
+_last_clock_persist_at = 0.0
 _last_global_position_sync = {}
+_last_remote_position_sync = {}
+# 增量数据按频道保留最新值，直到低频观察者到期或全量校正覆盖它。
+_position_pending = {}
+# (scene, channel) -> {(observer, subject): {tier, version, sent_at}}
+_aoi_states = {}
+
+_AOI_HIDDEN = 0
+_AOI_NEAR = 1
+_AOI_MID = 2
+_AOI_FAR = 3
 
 
 def set_time_of_day(seconds):
     """设置当前游戏日时间，与同步循环共用时钟和锁；86400表示次日零点。"""
-    global game_time_seconds, tod_time, _rel_time, _last_send_time
+    global game_time_seconds, tod_time, _rel_time, _last_send_time, _last_clock_persist_at
     with lock_session:
         previous_weather = weather.weather_at(int(game_time_seconds // 3600))
-        game_time_seconds = (game_time_seconds // 86400) * 86400 + seconds
+        updated = (game_time_seconds // 86400) * 86400 + seconds
+        now = time.time()
+        if db.db is not None:
+            with db.transaction():
+                world_clock.save(updated, now)
+            _last_clock_persist_at = now
+        game_time_seconds = updated
         tod_time = game_time_seconds % 86400.0
-        _rel_time = time.time()
+        _rel_time = now
         _last_send_time = 0.0
         current_weather = weather.weather_at(int(game_time_seconds // 3600))
         if previous_weather != current_weather:
@@ -89,6 +108,7 @@ def set_time_of_day(seconds):
 
 def init():
     global _rel_time, _last_stamina_sync_time, _thread, _stamina_thread, _failed, sync_stop
+    global game_time_seconds, tod_time, _last_clock_persist_at
     with _lifecycle_lock:
         if _thread is not None and _thread.is_alive():
             return _thread
@@ -97,7 +117,16 @@ def init():
         _stamina_requested.clear()
         sync_stop = False
         _failed = False
-        _rel_time = time.time()
+        now = time.time()
+        if db.db is not None:
+            restored = world_clock.load(now, SPEED_MULTIPLIER)
+            if restored is not None:
+                game_time_seconds = restored
+                tod_time = game_time_seconds % 86400.0
+            with db.transaction():
+                world_clock.save(game_time_seconds, now)
+            _last_clock_persist_at = now
+        _rel_time = now
         _last_stamina_sync_time = _rel_time
         _stamina_thread = threading.Thread(
             target=_stamina_loop, daemon=False, name="notice-stamina"
@@ -175,6 +204,8 @@ def _append_position_records(response, records):
         item = response.data.add()
         item.player_id = player_id
         item.data.add().CopyFrom(value)
+        projection = shared_projection.store.get(player_id)
+        item.version = projection.version if projection is not None else 1
 
 
 def _position_response(records):
@@ -188,25 +219,89 @@ def _position_response(records):
     return response
 
 
+def _aoi_policy():
+    near = float(Config.SCENE_AOI_RADIUS)
+    enabled = bool(Config.SCENE_AOI_TIERED_SYNC_ENABLED) and near > 0
+    if not enabled:
+        return False, near, 0.0, 0.0, 0.0, (0.0, 0.0, 0.0)
+    return (
+        True,
+        near,
+        float(Config.SCENE_AOI_MID_RADIUS),
+        float(Config.SCENE_AOI_FAR_RADIUS),
+        float(Config.SCENE_AOI_HYSTERESIS_MARGIN),
+        (
+            float(Config.SCENE_AOI_NEAR_SYNC_INTERVAL),
+            float(Config.SCENE_AOI_MID_SYNC_INTERVAL),
+            float(Config.SCENE_AOI_FAR_SYNC_INTERVAL),
+        ),
+    )
+
+
+def _aoi_tier(distance_squared, current_tier, policy):
+    enabled, near, mid, far, margin, _ = policy
+    near_squared = near * near
+    if not enabled:
+        return _AOI_NEAR if distance_squared <= near_squared else _AOI_HIDDEN
+    if distance_squared <= near_squared:
+        return _AOI_NEAR
+    if margin <= 0:
+        if distance_squared <= mid * mid:
+            return _AOI_MID
+        if distance_squared <= far * far:
+            return _AOI_FAR
+        return _AOI_HIDDEN
+
+    near_exit_squared = (near + margin) ** 2
+    mid_enter_squared = mid * mid
+    mid_exit_squared = (mid + margin) ** 2
+    far_enter_squared = far * far
+    far_exit_squared = (far + margin) ** 2
+    if current_tier == _AOI_NEAR and distance_squared <= near_exit_squared:
+        return _AOI_NEAR
+    if current_tier == _AOI_MID and distance_squared <= mid_exit_squared:
+        return _AOI_NEAR if distance_squared <= near_squared else _AOI_MID
+    if current_tier == _AOI_FAR and distance_squared <= far_exit_squared:
+        if distance_squared <= near_squared:
+            return _AOI_NEAR
+        if distance_squared <= mid_enter_squared:
+            return _AOI_MID
+        return _AOI_FAR
+    if distance_squared <= mid_enter_squared:
+        return _AOI_MID
+    if distance_squared <= far_enter_squared:
+        return _AOI_FAR
+    return _AOI_HIDDEN
+
+
+def _position_channels():
+    """定时校正遍历所有已知频道，不依赖本周期是否有位置上报。"""
+    channels = dict.fromkeys(rec_list)
+    for scene_id, scene_channels in scene_snapshot.items():
+        for channel_id in scene_channels:
+            channels.setdefault((scene_id, channel_id), None)
+    for session in session_list:
+        if getattr(session, "running", False) and getattr(session, "logged_in", False):
+            channels.setdefault((session.scene_id, session.channel_id), None)
+    return tuple(channels)
+
+
 def _build_position_updates(start_t):
-    radius_squared = Config.SCENE_AOI_RADIUS * Config.SCENE_AOI_RADIUS
+    policy = _aoi_policy()
+    enabled, near, _, _, _, periods = policy
+    radius_squared = near * near
     remote_sends = []
     deliveries = []
-    for scene_id, channel_id in rec_list:
+    channels = _position_channels()
+
+    for scene_id, channel_id in channels:
+        key = (scene_id, channel_id)
         updated_records = list(scene[scene_id][channel_id].items())
         snapshot_records = list(
             get_scene_snapshot_unlocked(scene_id, channel_id).items()
         )
-        local_updated = [
-            (player_id, value)
-            for player_id, value in updated_records
-            if not is_remote_player_id(player_id)
-        ]
-        remote_updated = [
-            (player_id, value)
-            for player_id, value in updated_records
-            if is_remote_player_id(player_id)
-        ]
+        snapshot_by_player = dict(snapshot_records)
+        snapshot_ids = set(snapshot_by_player)
         local_snapshot = [
             (player_id, value)
             for player_id, value in snapshot_records
@@ -217,8 +312,17 @@ def _build_position_updates(start_t):
             for player_id, value in snapshot_records
             if is_remote_player_id(player_id)
         ]
+        pending = _position_pending.setdefault(key, {})
+        for player_id, value in updated_records:
+            projection = shared_projection.store.get(player_id)
+            pending[player_id] = (
+                projection.version if projection is not None else 1,
+                value,
+            )
+        for player_id in tuple(pending):
+            if player_id not in snapshot_ids:
+                pending.pop(player_id, None)
 
-        key = (scene_id, channel_id)
         global_due = (
             radius_squared <= 0
             or start_t - _last_global_position_sync.get(key, 0.0)
@@ -227,13 +331,6 @@ def _build_position_updates(start_t):
         if global_due:
             _last_global_position_sync[key] = start_t
 
-        remote_sends.append(
-            (
-                MsgId.PlayerSceneSyncDataNotice,
-                _position_response(local_snapshot if global_due else local_updated),
-                [scene_id, channel_id],
-            )
-        )
         channel_sessions = [
             session
             for session in session_list
@@ -244,61 +341,160 @@ def _build_position_updates(start_t):
         ]
         projection_by_player = {
             player_id: shared_projection.store.get(player_id)
-            for player_id, _ in updated_records
+            for player_id, _ in snapshot_records
         }
-        global_response = None
-        if global_due:
-            global_response = _position_response(local_snapshot)
-            _append_position_records(global_response, remote_snapshot)
-        fallback_response = None
-        for session in channel_sessions:
-            projection = shared_projection.store.get(session.player_id)
-            if global_due or projection is None:
-                selected = local_snapshot
-                remote_selected = remote_snapshot
-                if global_response is not None:
-                    response = global_response
-                else:
-                    if fallback_response is None:
-                        fallback_response = _position_response(local_snapshot)
-                        _append_position_records(fallback_response, remote_snapshot)
-                    response = fallback_response
-                metrics_registry.metrics.inc(
-                    "ofps.notice.position_global_sends"
-                )
-            else:
-                selected = []
-                remote_selected = []
-                for collection, target in (
-                    (local_updated, selected),
-                    (remote_updated, remote_selected),
-                ):
-                    for player_id, value in collection:
-                        other = projection_by_player.get(player_id)
-                        if (
-                            player_id == session.player_id
-                            or other is None
-                            or projection.squared_distance(other) <= radius_squared
-                        ):
-                            target.append((player_id, value))
-                response = _position_response(selected)
-                _append_position_records(response, remote_selected)
-                metrics_registry.metrics.inc("ofps.notice.position_aoi_sends")
-                metrics_registry.metrics.inc(
-                    "ofps.notice.position_aoi_candidates", len(updated_records)
-                )
+        full_due = global_due or any(
+            shared_projection.store.get(session.player_id) is None
+            for session in channel_sessions
+        )
 
-            if not selected and not remote_selected:
-                continue
-            deliveries.append(
-                (session, MsgId.PlayerSceneSyncDataNotice, response, 0)
+        local_pending = [
+            (player_id, value)
+            for player_id, (_, value) in pending.items()
+            if not is_remote_player_id(player_id)
+        ]
+        if full_due:
+            remote_records = local_snapshot
+        else:
+            remote_due = (
+                not enabled
+                or start_t - _last_remote_position_sync.get(key, 0.0)
+                >= periods[_AOI_NEAR - 1]
             )
-            metrics_registry.metrics.inc(
-                "ofps.notice.position_players_sent",
-                len(selected) + len(remote_selected),
+            remote_records = local_pending if remote_due else []
+        if remote_records:
+            _last_remote_position_sync[key] = start_t
+            remote_sends.append(
+                (
+                    MsgId.PlayerSceneSyncDataNotice,
+                    _position_response(remote_records),
+                    [scene_id, channel_id],
+                )
             )
+
+        channel_states = _aoi_states.setdefault(key, {})
+        if full_due:
+            response = _position_response(local_snapshot)
+            _append_position_records(response, remote_snapshot)
+            for session in channel_sessions:
+                observer = projection_by_player.get(session.player_id)
+                for player_id, projection in projection_by_player.items():
+                    if observer is None or projection is None:
+                        continue
+                    state = channel_states.setdefault(
+                        (session.player_id, player_id),
+                        {"tier": _AOI_HIDDEN, "version": 0, "sent_at": 0.0},
+                    )
+                    state["tier"] = _aoi_tier(
+                        observer.squared_distance(projection), state["tier"], policy
+                    )
+                    state["version"] = projection.version
+                    state["sent_at"] = start_t
+                if response.data:
+                    deliveries.append(
+                        (session, MsgId.PlayerSceneSyncDataNotice, response, 0)
+                    )
+                    metrics_registry.metrics.inc(
+                        "ofps.notice.position_global_sends"
+                    )
+                    metrics_registry.metrics.inc(
+                        "ofps.notice.position_players_sent", len(response.data)
+                    )
+            pending.clear()
+        else:
+            for session in channel_sessions:
+                observer = projection_by_player.get(session.player_id)
+                selected = []
+                candidate_ids = set(pending)
+                if session.player_id in pending:
+                    # 观察者移动时也要立即发现进入可见范围的静止玩家。
+                    candidate_ids.update(snapshot_ids)
+                for player_id in candidate_ids:
+                    projection = projection_by_player.get(player_id)
+                    version, value = pending.get(
+                        player_id,
+                        (
+                            projection.version if projection is not None else 1,
+                            snapshot_by_player[player_id],
+                        ),
+                    )
+                    if player_id == session.player_id:
+                        due = player_id in pending
+                        tier = _AOI_NEAR
+                        state = channel_states.setdefault(
+                            (session.player_id, player_id),
+                            {"tier": _AOI_NEAR, "version": 0, "sent_at": 0.0},
+                        )
+                        state["tier"] = tier
+                        if due:
+                            state["version"] = version
+                            state["sent_at"] = start_t
+                    else:
+                        if observer is None or projection is None:
+                            due = True
+                            tier = _AOI_HIDDEN
+                        else:
+                            state = channel_states.setdefault(
+                                (session.player_id, player_id),
+                                {"tier": _AOI_HIDDEN, "version": 0, "sent_at": 0.0},
+                            )
+                            previous_tier = state["tier"]
+                            tier = _aoi_tier(
+                                observer.squared_distance(projection),
+                                previous_tier,
+                                policy,
+                            )
+                            state["tier"] = tier
+                            entered = tier != _AOI_HIDDEN and (
+                                previous_tier == _AOI_HIDDEN or tier < previous_tier
+                            )
+                            interval = periods[tier - 1] if tier != _AOI_HIDDEN else 0.0
+                            due = tier != _AOI_HIDDEN and (
+                                entered
+                                or (
+                                    version > state["version"]
+                                    and start_t - state["sent_at"] >= interval
+                                )
+                            )
+                            if due:
+                                state["version"] = version
+                                state["sent_at"] = start_t
+                    if due:
+                        selected.append((player_id, value))
+                if selected:
+                    deliveries.append(
+                        (
+                            session,
+                            MsgId.PlayerSceneSyncDataNotice,
+                            _position_response(selected),
+                            0,
+                        )
+                    )
+                    metrics_registry.metrics.inc("ofps.notice.position_aoi_sends")
+                    metrics_registry.metrics.inc(
+                        "ofps.notice.position_aoi_candidates", len(pending)
+                    )
+                    metrics_registry.metrics.inc(
+                        "ofps.notice.position_players_sent", len(selected)
+                    )
+
+        active_observers = {session.player_id for session in channel_sessions}
+        for pair in tuple(channel_states):
+            if pair[0] not in active_observers or pair[1] not in snapshot_ids:
+                channel_states.pop(pair, None)
+        if not channel_states:
+            _aoi_states.pop(key, None)
         scene[scene_id][channel_id].clear()
+
     rec_list.clear()
+    active_channels = set(channels)
+    for timers in (_last_global_position_sync, _last_remote_position_sync):
+        for key in tuple(timers):
+            if key not in active_channels:
+                timers.pop(key, None)
+    for key in tuple(_position_pending):
+        if key not in active_channels:
+            _position_pending.pop(key, None)
     return remote_sends, deliveries
 
 
@@ -360,6 +556,7 @@ def _finalize_session_locked(session, timestamp):
             mail_rewards.recover_drops(session)
         except Exception:
             logger.exception("Unable to recover drops for player %s", session.player_id)
+            return False
     _save_local_session(session, timestamp)
     logger.info("Player logout: %s(%s)", session.player_name, session.player_id)
 
@@ -418,11 +615,15 @@ def _shutdown_sessions_locked(timestamp):
     shared_projection.store.clear()
     clear_scene_snapshots()
     _last_global_position_sync.clear()
+    _last_remote_position_sync.clear()
+    _position_pending.clear()
+    _aoi_states.clear()
     return deliveries
 
 
 def notice_sync_loop():
     global tod_time, game_time_seconds, _rel_time, _last_send_time, _last_stamina_sync_time, _last_metrics_log
+    global _last_clock_persist_at
     while not _stop_event.is_set() and not sync_stop:
         if not lobby_state.host_lease_is_valid():
             _stop_event.wait(0.1)
@@ -451,6 +652,14 @@ def notice_sync_loop():
                     game_time_seconds += elapsed_real * SPEED_MULTIPLIER
                     tod_time = game_time_seconds % 86400.0
                     _rel_time = start_t
+                    if (
+                        db.db is not None
+                        and start_t - _last_clock_persist_at
+                        >= world_clock.PERSIST_INTERVAL_SECONDS
+                    ):
+                        with db.transaction():
+                            world_clock.save(game_time_seconds, start_t)
+                        _last_clock_persist_at = start_t
                     current_weather = weather.weather_at(int(game_time_seconds // 3600))
                     if previous_weather != current_weather:
                         notice = SceneWeatherChangeNotice(

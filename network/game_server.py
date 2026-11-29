@@ -3,6 +3,7 @@ import logging
 import os
 import socket
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock, Thread, current_thread
 
@@ -40,6 +41,7 @@ class GameServer:
         self._maintenance_stop = Event()
         self._maintenance_thread = None
         self._last_snapshot_at = 0.0
+        self._last_entity_migration_at = 0.0
         self._session_pool = ThreadPoolExecutor(
             max_workers=Config.SESSION_POOL_MAX_WORKERS, thread_name_prefix="session"
         )
@@ -50,6 +52,7 @@ class GameServer:
         )
         self.authority = None
         self.authority_credential = None
+        self.authority_incarnation = uuid.uuid4().hex
         self.event_log = None
         self.roster_replicator = None
         self._snapshot_writes_allowed = True
@@ -79,9 +82,25 @@ class GameServer:
                         self.host_id,
                         Config.LOBBY_CONFIG_GENERATION,
                     )
-                    self.authority_credential = self.authority.commit_noop(
-                        self.authority_credential
+                    try:
+                        self.authority_credential = self.authority.commit_noop(
+                            self.authority_credential
+                        )
+                    except Exception:
+                        credential = self.authority_credential
+                        self.authority_credential = None
+                        self.authority.release(credential)
+                        raise
+                    from utils import db as database
+
+                    database.activate_authority(
+                        self.authority_credential.channel_id,
+                        self.authority_credential.config_generation,
+                        self.authority_credential.host_id,
+                        self.authority_incarnation,
+                        self.authority_credential.app_term,
                     )
+                    database.initialize_schema()
                     self.epoch = self.authority_credential.app_term
                     self.lease = lobby_state.LobbyHostLease(
                         self.host_id, self.epoch, Config.LOBBY_LEASE_SECONDS
@@ -101,6 +120,10 @@ class GameServer:
                         )
                     else:
                         if isinstance(snapshot_data, (bytes, bytearray)):
+                            if len(snapshot_data) > lobby_state.MAX_STATE_BYTES:
+                                raise lobby_state.LobbyStateError(
+                                    "etcd lobby snapshot exceeds the size limit"
+                                )
                             try:
                                 snapshot_data = json.loads(snapshot_data)
                             except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -135,7 +158,9 @@ class GameServer:
                         lambda: self.authority_credential,
                         paused=Config.LINK_OTHER_SERVER,
                     )
+                    self.roster_replicator.restore()
                     replicated_roster.activate(self.roster_replicator)
+                    self.roster_replicator.publish()
                 else:
                     if Config.LOBBY_STATE_PATH:
                         saved = lobby_state.load_lobby_state(Config.LOBBY_STATE_PATH)
@@ -206,6 +231,7 @@ class GameServer:
 
                 try:
                     session = GameSession(client_socket, address)
+                    session.authority_guard = self._authority_is_valid
                 except Exception:
                     logger.exception("Unable to initialize session from %s", address)
                     client_socket.close()
@@ -293,13 +319,23 @@ class GameServer:
                 self.lease.renew()
             except Exception:
                 logger.exception("Lobby host lease renewal failed")
+                from utils import db as database
+
+                try:
+                    database.deactivate_authority()
+                except Exception:
+                    logger.exception("Unable to deactivate database authority")
                 self.running = False
                 return
+            if self.roster_replicator is not None:
+                try:
+                    if self.roster_replicator.reconcile_projections():
+                        self.roster_replicator.publish()
+                except Exception:
+                    logger.exception("Unable to reconcile replicated roster")
             if (
-                Config.LOBBY_STATE_PATH
-                and time.monotonic() - self._last_snapshot_at
-                >= Config.LOBBY_SNAPSHOT_INTERVAL_SEC
-            ):
+                Config.LOBBY_STATE_PATH or self.authority is not None
+            ) and time.monotonic() - self._last_snapshot_at >= Config.LOBBY_SNAPSHOT_INTERVAL_SEC:
                 try:
                     for projection in shared_projection.store.prune_restored(
                         Config.LOBBY_RESTORED_PROJECTION_TTL_SEC
@@ -312,10 +348,11 @@ class GameServer:
                     snapshot = lobby_state.capture_lobby_state(
                         self.host_id, self.epoch, Config.LOBBY_CHANNEL_ID
                     )
-                    lobby_state.persist_lobby_state(
-                        Config.LOBBY_STATE_PATH,
-                        snapshot,
-                    )
+                    if Config.LOBBY_STATE_PATH:
+                        lobby_state.persist_lobby_state(
+                            Config.LOBBY_STATE_PATH,
+                            snapshot,
+                        )
                     if self.authority is not None:
                         self.authority.commit_snapshot(
                             self.authority_credential,
@@ -323,9 +360,30 @@ class GameServer:
                                 snapshot, ensure_ascii=False, separators=(",", ":")
                             ).encode(),
                         )
+                        self.authority.cleanup_events(
+                            self.authority_credential,
+                            Config.LOBBY_EVENT_RETENTION,
+                        )
                     self._last_snapshot_at = time.monotonic()
                 except Exception:
-                    logger.exception("Unable to persist periodic lobby snapshot")
+                    logger.exception("Unable to persist or clean periodic lobby state")
+            if (
+                self.authority is not None
+                and time.monotonic() - self._last_entity_migration_at
+                >= Config.LOBBY_ENTITY_MIGRATION_INTERVAL_SEC
+            ):
+                try:
+                    owner = entity_authority.active()
+                    if owner is not None:
+                        owner.migrate_stale()
+                    self._last_entity_migration_at = time.monotonic()
+                except Exception:
+                    logger.exception("Unable to migrate stale entity ownership")
+
+    def _authority_is_valid(self):
+        if not self.running or (self.lease is not None and not self.lease.is_valid()):
+            return False
+        return self.authority is None or self.authority_credential is not None
 
     def _expire_queued_sessions(self):
         now = time.monotonic()
@@ -450,6 +508,13 @@ class GameServer:
             finally:
                 self._stopped.set()
 
+            from utils import db as database
+
+            try:
+                database.deactivate_authority()
+            except Exception as error:
+                first_error = first_error or error
+                logger.exception("Unable to deactivate database authority")
             lobby_state.deactivate_host_lease(self.lease)
             if self.event_log is not None:
                 replicated_events.deactivate(self.event_log)

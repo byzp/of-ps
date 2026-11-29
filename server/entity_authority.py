@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import base64
 import json
 import re
+import time
 from threading import RLock
 
 from cryptography.exceptions import InvalidSignature
@@ -13,6 +14,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from proto.net_pb2 import EntityOwnershipTransfer
 from server import shared_projection
 from server.etcd_authority import AuthorityError
+from utils import metrics as metrics_registry
 
 _DOMAIN = re.compile(r"^[a-z][a-z0-9_]*(?::[a-z0-9_-]+)+$")
 
@@ -348,6 +350,32 @@ class EntityAuthority:
             raise OwnershipError("entity is owned by another host")
         return current
 
+    def state(self, domain, entity_id):
+        if self.store is None:
+            return None
+        current = self._store_call(self.store.load, domain, entity_id)
+        if current is None:
+            return None
+        return {
+            "state": current.get("state", {}),
+            "state_version": int(current.get("state_version", 0)),
+        }
+
+    def update_state(self, domain, entity_id, expected_state_version, state):
+        if self.store is None:
+            return None
+        credential = self._credential()
+        current = self._store_call(
+            self.store.update_state,
+            credential,
+            domain,
+            entity_id,
+            expected_state_version,
+            state,
+        )
+        self.registry.record(self._from_transfer(current["transfer"]))
+        return current
+
     def transfer(self, domain, entity_id, new_owner_id, new_owner_public_key=None):
         if not isinstance(new_owner_id, str) or not new_owner_id:
             raise OwnershipError("new owner ID is required")
@@ -414,6 +442,40 @@ class EntityAuthority:
         )
         current = self._store_call(self.store.takeover, credential, transfer)
         return self.registry.record(self._from_transfer(current["transfer"]))
+
+    def migrate_stale(self):
+        if self.store is None:
+            return 0
+        credential = self._credential()
+        migrated = 0
+        cleaned = 0
+        now = time.time()
+        for stored in self.store.list_records():
+            expires_at = stored.get("state", {}).get("expires_at", 0)
+            if (
+                isinstance(expires_at, (int, float))
+                and not isinstance(expires_at, bool)
+                and expires_at > 0
+                and expires_at <= now
+            ):
+                self._store_call(
+                    self.store.delete,
+                    credential,
+                    stored["transfer"].domain,
+                    stored["transfer"].entity_id,
+                    stored["version"],
+                )
+                cleaned += 1
+                continue
+            owner = stored["transfer"]
+            if int(owner.authority_epoch) < int(credential.app_term):
+                self.takeover(owner.domain, owner.entity_id)
+                migrated += 1
+        if cleaned:
+            metrics_registry.metrics.inc("ofps.entity.expired_cleaned_total", cleaned)
+        if migrated:
+            metrics_registry.metrics.inc("ofps.entity.migrations_total", migrated)
+        return migrated
 
     def release(self, domain, entity_id):
         key = _entity_key(domain, entity_id)

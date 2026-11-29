@@ -23,6 +23,7 @@ from proto.net_pb2 import (
     Vector3,
 )
 from server import (
+    entity_authority,
     etcd_authority,
     lobby_state,
     replicated_events,
@@ -232,6 +233,57 @@ class LobbyStateTests(unittest.TestCase):
         with self.assertRaises(lobby_state.LobbyStateError):
             lobby_state.restore_lobby_state(state, current_epoch=0)
 
+    def test_invalid_snapshot_scalars_are_rejected(self):
+        self.populate()
+        cases = (
+            ("captured_at", True),
+            ("captured_at", float("inf")),
+            ("version", True),
+            ("epoch", True),
+            ("host_id", "x" * (lobby_state.MAX_IDENTIFIER_LENGTH + 1)),
+        )
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                state = lobby_state.capture_lobby_state("host-a", 1)
+                state[field] = value
+                with self.assertRaises(lobby_state.LobbyStateError):
+                    lobby_state.validate_lobby_state(state)
+
+    def test_invalid_projection_action_and_nested_scene_shapes_are_rejected(self):
+        self.populate()
+        for value in (-1, 2**32, True, 1.5):
+            with self.subTest(action_id=value):
+                state = lobby_state.capture_lobby_state("host-a", 1)
+                state["projections"]["1000000"]["action_id"] = value
+                with self.assertRaises(lobby_state.LobbyStateError):
+                    lobby_state.validate_lobby_state(state)
+        state = lobby_state.capture_lobby_state("host-a", 1)
+        state["scene_snapshots"]["1"]["2"] = []
+        with self.assertRaises(lobby_state.LobbyStateError):
+            lobby_state.validate_lobby_state(state)
+
+    def test_snapshot_count_and_size_limits_are_enforced(self):
+        self.populate()
+        state = lobby_state.capture_lobby_state("host-a", 1)
+        with patch.object(lobby_state, "MAX_PROJECTIONS", 0):
+            with self.assertRaises(lobby_state.LobbyStateError):
+                lobby_state.validate_lobby_state(state)
+        with patch.object(lobby_state, "MAX_STATE_BYTES", 128):
+            with self.assertRaises(lobby_state.LobbyStateError):
+                lobby_state.validate_lobby_state(state)
+        state["scene_snapshots"]["1"]["2"]["1000000"] = "A" * (
+            ((lobby_state.MAX_SCENE_PAYLOAD_BYTES + 2) // 3) * 4 + 4
+        )
+        with self.assertRaises(lobby_state.LobbyStateError):
+            lobby_state.validate_lobby_state(state)
+
+    def test_oversized_snapshot_file_is_rejected_before_json_decode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "lobby.json"
+            path.write_bytes(b" " * (lobby_state.MAX_STATE_BYTES + 1))
+            with self.assertRaises(lobby_state.LobbyStateError):
+                lobby_state.load_lobby_state(path)
+
     def test_corrupt_scene_payload_is_rejected_without_mutating_snapshot(self):
         self.populate()
         state = lobby_state.capture_lobby_state("host-a", 1)
@@ -311,6 +363,17 @@ class LobbyStateTests(unittest.TestCase):
         finally:
             session.close()
             lobby_state.deactivate_host_lease(lease)
+
+    def test_queued_handler_rechecks_authority_before_execution(self):
+        session = SimpleNamespace(
+            running=True,
+            authority_guard=lambda: False,
+            close=Mock(),
+        )
+        handler = Mock()
+        PacketFactory._handle_packet(handler, session, b"", 1, MsgId.PlayerSceneRecordReq)
+        handler.handle.assert_not_called()
+        session.close.assert_called_once()
 
     def test_maintenance_loop_renews_lease(self):
         renewed = threading.Event()
@@ -403,6 +466,12 @@ class GameServerEtcdRecoveryTests(unittest.TestCase):
             notice_sync, "init", return_value=None
         ), patch.object(
             notice_sync, "stop"
+        ), patch(
+            "utils.db.activate_authority"
+        ), patch(
+            "utils.db.initialize_schema"
+        ), patch(
+            "utils.db.deactivate_authority"
         ):
             yield
 
@@ -422,6 +491,47 @@ class GameServerEtcdRecoveryTests(unittest.TestCase):
                 thread.join(timeout=2.0)
                 self.assertFalse(thread.is_alive())
 
+    def test_commit_noop_failure_releases_acquired_lease(self):
+        acquired, _ = self.credential()
+        authority = Mock()
+        authority.acquire.return_value = acquired
+        authority.commit_noop.side_effect = RuntimeError("noop failed")
+        server = GameServer()
+        server.ACCEPT_TIMEOUT = 0.02
+        with self.configured_authority(authority):
+            server.start()
+        self.assertEqual(server.startup_error, "noop failed")
+        authority.release.assert_called_once_with(acquired)
+
+    def test_maintenance_commits_etcd_snapshot_and_migrates_without_local_path(self):
+        server = GameServer()
+        credential = SimpleNamespace(app_term=2)
+        server.authority = Mock()
+        server.authority_credential = credential
+        server.authority.renew.return_value = credential
+        migrated = threading.Event()
+        owner = Mock()
+        owner.migrate_stale.side_effect = lambda: migrated.set() or 1
+        with patch.object(Config, "LOBBY_STATE_PATH", None), patch.object(
+            Config, "LOBBY_SNAPSHOT_INTERVAL_SEC", 0.01
+        ), patch.object(
+            Config, "LOBBY_ENTITY_MIGRATION_INTERVAL_SEC", 0.01
+        ), patch.object(
+            lobby_state, "capture_lobby_state", return_value={}
+        ), patch.object(
+            entity_authority, "active", return_value=owner
+        ):
+            thread = threading.Thread(target=server._maintenance_loop, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(migrated.wait(1.0))
+            finally:
+                server._maintenance_stop.set()
+                thread.join(timeout=1.0)
+        server.authority.commit_snapshot.assert_called()
+        server.authority.cleanup_events.assert_called()
+        owner.migrate_stale.assert_called()
+
     def test_new_leader_restores_etcd_snapshot_before_local_fallback(self):
         self.populate()
         state = lobby_state.capture_lobby_state("host-a", 1, "public")
@@ -433,6 +543,7 @@ class GameServerEtcdRecoveryTests(unittest.TestCase):
         authority.acquire.return_value = acquired
         authority.commit_noop.return_value = ready
         authority.load_snapshot.return_value = json.dumps(state).encode()
+        authority.load_roster.return_value = None
 
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "lobby.json")
@@ -454,6 +565,7 @@ class GameServerEtcdRecoveryTests(unittest.TestCase):
                     self.assertIs(replicated_events.active_log(), server.event_log)
                     authority.commit_roster.assert_not_called()
                     authority.commit_snapshot.assert_not_called()
+                    authority.load_roster.assert_called_once_with("public")
                     self.assertEqual(
                         [call[0] for call in authority.method_calls[:3]],
                         ["acquire", "commit_noop", "load_snapshot"],
@@ -471,6 +583,7 @@ class GameServerEtcdRecoveryTests(unittest.TestCase):
         authority.acquire.return_value = acquired
         authority.commit_noop.return_value = ready
         authority.load_snapshot.return_value = None
+        authority.load_roster.return_value = None
 
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "lobby.json")

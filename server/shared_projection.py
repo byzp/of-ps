@@ -35,6 +35,18 @@ class SharedProjection:
     def squared_distance(self, other: "SharedProjection") -> float:
         return sum((a - b) ** 2 for a, b in zip(self.position, other.position))
 
+    def shared_key(self):
+        """参与跨玩家投影的字段；版本、时间戳和恢复标记不属于内容。"""
+        return (
+            self.scene_id,
+            self.channel_id,
+            self.char_id,
+            self.position,
+            self.rotation,
+            self.action_id,
+            self.emoji_id,
+        )
+
     def to_dict(self):
         return {
             "player_id": self.player_id,
@@ -82,6 +94,39 @@ class ProjectionStore:
             self._roster_seq += 1
             return self._roster_seq
 
+    def advance_metadata(self, config_generation, authority_epoch, roster_seq):
+        config_generation = int(config_generation)
+        authority_epoch = int(authority_epoch)
+        roster_seq = int(roster_seq)
+        if min(config_generation, authority_epoch) < 1 or roster_seq < 0:
+            raise ValueError("invalid roster metadata")
+        with self._lock:
+            if (
+                config_generation < self._config_generation
+                or authority_epoch < self._authority_epoch
+                or (
+                    config_generation == self._config_generation
+                    and authority_epoch == self._authority_epoch
+                    and roster_seq < self._roster_seq
+                )
+            ):
+                raise ValueError("roster metadata cannot move backwards")
+            self._config_generation = config_generation
+            self._authority_epoch = authority_epoch
+            self._roster_seq = roster_seq
+
+    def mark_connection_state(self, active_player_ids):
+        active_player_ids = {int(player_id) for player_id in active_player_ids}
+        changed = 0
+        with self._lock:
+            for player_id, projection in tuple(self._items.items()):
+                restored = player_id not in active_player_ids
+                if projection.restored != restored:
+                    self._items[player_id] = replace(projection, restored=restored)
+                    self._roster_seq += 1
+                    changed += 1
+        return changed
+
     def roster_metadata(self):
         with self._lock:
             return {
@@ -93,6 +138,8 @@ class ProjectionStore:
     def update(self, projection: SharedProjection) -> SharedProjection:
         with self._lock:
             previous = self._items.get(projection.player_id)
+            if previous is not None and previous.shared_key() == projection.shared_key():
+                return previous
             if previous is None or (
                 previous.scene_id,
                 previous.channel_id,
@@ -126,15 +173,19 @@ class ProjectionStore:
         if not char_records:
             return None
         record = char_records[0]
-        projection = SharedProjection(
-            player_id=player_id,
-            scene_id=scene_id,
-            channel_id=channel_id,
-            char_id=int(record.char_id),
-            position=_vector(record.pos),
-            rotation=_vector(record.rot),
-        )
-        return self.update(projection)
+        with self._lock:
+            current = self._items.get(player_id)
+            projection = SharedProjection(
+                player_id=player_id,
+                scene_id=scene_id,
+                channel_id=channel_id,
+                char_id=int(record.char_id),
+                position=_vector(record.pos),
+                rotation=_vector(record.rot),
+                action_id=current.action_id if current is not None else 0,
+                emoji_id=current.emoji_id if current is not None else 0,
+            )
+            return self.update(projection)
 
     def record_action(
         self, player_id: int, scene_id: int, channel_id: int, action_id: int

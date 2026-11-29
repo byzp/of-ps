@@ -10,6 +10,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
+from server import session_state
 from utils import item_mgr
 
 
@@ -50,5 +51,6 @@ class Handler(PacketHandler):
             new_pack.append((iid, item.SerializeToString()))
             rsp.temp_pack.item_infos.add().CopyFrom(item.main_item)
         session.temp_pack[:] = new_pack
+        session_state.save(session)
 
         session.send(MsgId.TempPackItemDropRsp, rsp, packet_id)  # 1407,1408

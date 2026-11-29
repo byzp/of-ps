@@ -323,6 +323,11 @@ class LocationPersistenceTests(unittest.TestCase):
         self.assertEqual((second.scene_id, second.channel_id), (1002, 77))
         self.assertEqual(second.pos[1002], Vector3(x=123, y=456, z=789))
         self.assertEqual(second.scene_player.team.char1.rot, Vector3(x=10, y=20, z=30))
+        recorder = scene_data.get_recorder(1002, 77)[1000000]
+        self.assertEqual(
+            recorder.char_recorder_data_lst[0].pos,
+            Vector3(x=123, y=456, z=789),
+        )
 
     def test_movement_saves_are_throttled(self):
         session = self.session()

@@ -7,12 +7,13 @@ import pytest
 
 from config import Config
 from network.msg_id import MsgId
+from proto import net_pb2
 from proto.net_pb2 import GachaReq, PackNotice, ShopBuyReq, StatusCode
 
 import utils.db as db
 from handlers import Gacha as gacha
 from handlers import ShopBuy as shop
-from server import activities
+from server import activities, request_journal
 from utils import achieve_track, item_mgr, res_loader
 
 
@@ -25,11 +26,23 @@ NOT_ENOUGH = StatusCode.StatusCode_ITEM_NOT_ENOUGH
 class FakeSession:
     def __init__(self):
         self.player_id = PLAYER
+        self.session_generation = 123
+        self.channel_id = 1
+        self.logged_in = True
         self.sent = []
 
-    def send(self, message_id, message, packet_id=0):
-        saved = type(message)()
-        saved.CopyFrom(message)
+    def send(self, message_id, message, packet_id=0, is_bin=False):
+        if is_bin:
+            name = next(name for name, value in vars(MsgId).items() if value == message_id)
+            saved = getattr(net_pb2, name)()
+            saved.ParseFromString(bytes(message))
+        else:
+            saved = type(message)()
+            saved.CopyFrom(message)
+        if request_journal.capture_response(
+            self, message_id, saved.SerializeToString(), packet_id, is_bin
+        ):
+            return
         self.sent.append((message_id, saved, packet_id))
 
     def response(self, message_id):
@@ -148,6 +161,23 @@ def invoke(case, packet_id, request=None, session=None):
     return session.response(case.response_id), session.packs()
 
 
+def invoke_journaled(case, packet_id, request=None, session=None):
+    session = session or FakeSession()
+    request = case.request if request is None else request
+    request_id = MsgId.ShopBuyReq if case.name == "shop" else MsgId.GachaReq
+    with patch.dict(res_loader.res, resources(case)), patch.object(
+        gacha.random, "choice", side_effect=lambda values: values[0]
+    ):
+        request_journal.execute(
+            session,
+            request_id,
+            request.SerializeToString(),
+            packet_id,
+            lambda: case.module.Handler().handle(session, request.SerializeToString(), packet_id),
+        )
+    return session.response(case.response_id), session.packs()
+
+
 def concurrently(calls):
     barrier = threading.Barrier(len(calls))
 
@@ -238,12 +268,12 @@ def test_concurrent_distinct_packets_apply_both(case):
 
     def call(index):
         session = sessions[index]
-        with patch.dict(res_loader.res, resources(case)), patch.object(
-            gacha.random, "choice", side_effect=lambda values: values[0]
-        ):
-            case.module.Handler().handle(session, case.request.SerializeToString(), 105 + index)
+        case.module.Handler().handle(session, case.request.SerializeToString(), 105 + index)
 
-    concurrently([lambda index=index: call(index) for index in range(2)])
+    with patch.dict(res_loader.res, resources(case)), patch.object(
+        gacha.random, "choice", side_effect=lambda values: values[0]
+    ):
+        concurrently([lambda index=index: call(index) for index in range(2)])
 
     assert [session.response(case.response_id).status for session in sessions] == [OK, OK]
     assert amount(case.cost) == 100 - 2 * case.cost_count
@@ -304,19 +334,21 @@ def test_insufficient_material_has_no_side_effects_or_idempotency_record(case):
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
-def test_zero_packet_id_remains_usable_without_idempotency(case):
+def test_zero_packet_id_replays_once_through_request_journal(case):
     item_mgr.grant_items(PLAYER, [(case.cost, 100)])
-    first, first_packs = invoke(case, 0)
-    second, second_packs = invoke(case, 0)
+    session = FakeSession()
+    first, first_packs = invoke_journaled(case, 0, session=session)
+    second, second_packs = invoke_journaled(case, 0, session=session)
 
     assert first.status == second.status == OK
+    assert first.SerializeToString() == second.SerializeToString()
     assert len(first_packs) == len(second_packs) == 1
-    assert amount(case.cost) == 100 - 2 * case.cost_count
+    assert amount(case.cost) == 100 - case.cost_count
     if case.name == "gacha":
-        assert db.get_total_gacha_num(PLAYER, 10) == 2
+        assert db.get_total_gacha_num(PLAYER, 10) == 1
     else:
-        assert amount(case.reward) == 2
-    assert db.get_kv_keys(PLAYER, "activity_operations") == []
+        assert amount(case.reward) == 1
+    assert len(db.get_kv_keys(PLAYER, request_journal.NAMESPACE)) == 1
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)

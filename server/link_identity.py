@@ -64,7 +64,7 @@ def load_or_create_identity(path):
 
 
 def negotiation_payload(message):
-    return {
+    payload = {
         "type": int(message.type),
         "conv": int(message.conv),
         "server_name": message.server_name,
@@ -76,6 +76,10 @@ def negotiation_payload(message):
         "issued_at_us": int(message.issued_at_us),
         "ephemeral_public": base64.b64encode(message.ephemeral_public).decode("ascii"),
     }
+    # Keep legacy signatures stable when the optional reply challenge is absent.
+    if getattr(message, "reply_to_nonce", 0):
+        payload["reply_to_nonce"] = int(message.reply_to_nonce)
+    return payload
 
 
 def sign_negotiation(message, private_key):

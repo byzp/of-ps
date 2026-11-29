@@ -32,9 +32,13 @@ class RemotePlayerLifecycleTests(unittest.TestCase):
         self.old_sessions = list(_session_list)
         self.old_server_ids = dict(remote_link._server_ids)
         self.old_conv_to_addr = dict(remote_link._conv_to_addr)
+        self.old_authority_epochs = dict(remote_link._remote_authority_epochs)
+        self.old_position_versions = dict(remote_link._remote_position_versions)
         _session_list.clear()
         remote_link._server_ids.clear()
         remote_link._conv_to_addr.clear()
+        remote_link._remote_authority_epochs.clear()
+        remote_link._remote_position_versions.clear()
         scene_data._scene.clear()
         scene_data._scene_snapshot.clear()
         scene_data._scene_action.clear()
@@ -47,6 +51,10 @@ class RemotePlayerLifecycleTests(unittest.TestCase):
         remote_link._server_ids.update(self.old_server_ids)
         remote_link._conv_to_addr.clear()
         remote_link._conv_to_addr.update(self.old_conv_to_addr)
+        remote_link._remote_authority_epochs.clear()
+        remote_link._remote_authority_epochs.update(self.old_authority_epochs)
+        remote_link._remote_position_versions.clear()
+        remote_link._remote_position_versions.update(self.old_position_versions)
         scene_data._scene.clear()
         scene_data._scene_snapshot.clear()
         scene_data._scene_action.clear()
@@ -106,6 +114,62 @@ class RemotePlayerLifecycleTests(unittest.TestCase):
         self.assertIsNotNone(projection)
         self.assertEqual(projection.position, (10.0, 20.0, 0.0))
         self.assertIn(remote.player_id, scene_data.get_scene_snapshot(1, 1))
+
+    def send_position(self, x, version, authority_epoch=1, player_id=1):
+        notice = PlayerSceneSyncDataNotice(authority_epoch=authority_epoch)
+        item = notice.data.add(player_id=player_id, version=version)
+        item.data.add().CopyFrom(recorder(x, 0))
+        remote_link._handle_data(
+            "peer",
+            [1, 1],
+            MsgId.PlayerSceneSyncDataNotice,
+            notice.SerializeToString(),
+        )
+
+    def test_remote_rejects_older_and_duplicate_versions(self):
+        remote = self.add_remote()
+        self.send_position(10, 2, authority_epoch=4)
+        self.send_position(99, 1, authority_epoch=4)
+        self.send_position(88, 2, authority_epoch=4)
+        projection = shared_projection.store.get(remote.player_id)
+        self.assertEqual(projection.position, (10.0, 0.0, 0.0))
+        snapshot = scene_data.get_scene_snapshot(1, 1)[remote.player_id]
+        self.assertEqual(snapshot.char_recorder_data_lst[0].pos.x, 10)
+        self.assertEqual(
+            metrics.snapshot()["counters"][
+                "ofps.link.stale_position_versions_total"
+            ],
+            2,
+        )
+
+    def test_remote_epoch_increase_resets_version_check_and_rejects_old_epoch(self):
+        remote = self.add_remote()
+        self.send_position(10, 8, authority_epoch=4)
+        self.send_position(20, 1, authority_epoch=5)
+        self.assertEqual(
+            shared_projection.store.get(remote.player_id).position,
+            (20.0, 0.0, 0.0),
+        )
+        self.send_position(30, 99, authority_epoch=4)
+        self.assertEqual(
+            shared_projection.store.get(remote.player_id).position,
+            (20.0, 0.0, 0.0),
+        )
+        self.assertEqual(
+            metrics.snapshot()["counters"][
+                "ofps.link.stale_position_notices_total"
+            ],
+            1,
+        )
+
+    def test_remote_legacy_notice_without_version_remains_compatible(self):
+        remote = self.add_remote()
+        self.send_position(5, 0, authority_epoch=1)
+        self.send_position(6, 0, authority_epoch=1)
+        self.assertEqual(
+            shared_projection.store.get(remote.player_id).position,
+            (6.0, 0.0, 0.0),
+        )
 
     def test_remote_enter_moves_projection_and_clears_old_channel(self):
         remote = self.add_remote()

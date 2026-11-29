@@ -138,6 +138,97 @@ class ReplicatedRosterTests(unittest.TestCase):
             [7],
         )
 
+    def test_restore_advances_authority_and_publish_removes_stale_members(self):
+        stored = json.dumps(
+            {
+                "config_generation": 1,
+                "authority_epoch": 1,
+                "roster_seq": 5,
+                "members": [
+                    {
+                        "player_id": 99,
+                        "scene_id": 1,
+                        "channel_id": 2,
+                        "remote": False,
+                        "server_name": "",
+                    }
+                ],
+            }
+        ).encode()
+        authority = FakeAuthority(stored)
+        credential = SimpleNamespace(
+            channel_id="public", config_generation=1, app_term=2
+        )
+        shared_projection.store.update(
+            shared_projection.SharedProjection(
+                player_id=99, scene_id=1, channel_id=2
+            )
+        )
+        replicator = replicated_roster.RosterReplicator(authority, credential)
+        baseline_seq = shared_projection.store.roster_metadata()["roster_seq"]
+
+        self.assertEqual(replicator.restore()[0]["player_id"], 99)
+        self.assertTrue(shared_projection.store.get(99).restored)
+        restored_seq = shared_projection.store.roster_metadata()["roster_seq"]
+        self.assertEqual(
+            shared_projection.store.roster_metadata(),
+            {
+                "config_generation": 1,
+                "authority_epoch": 2,
+                "roster_seq": max(5, baseline_seq) + 1,
+            },
+        )
+        published = json.loads(replicator.publish())
+        self.assertEqual(published["members"], [])
+        self.assertEqual(published["roster_seq"], restored_seq)
+
+    def test_restore_rejects_malformed_or_newer_roster(self):
+        credential = SimpleNamespace(
+            channel_id="public", config_generation=1, app_term=2
+        )
+        cases = (
+            b"not-json",
+            json.dumps({"members": {}}).encode(),
+            json.dumps(
+                {
+                    "config_generation": 1,
+                    "authority_epoch": 3,
+                    "roster_seq": 0,
+                    "members": [],
+                }
+            ).encode(),
+        )
+        for raw in cases:
+            with self.subTest(raw=raw):
+                replicator = replicated_roster.RosterReplicator(
+                    FakeAuthority(raw), credential
+                )
+                with self.assertRaises(ValueError):
+                    replicator.restore()
+
+    def test_reconcile_marks_only_connected_projections_active(self):
+        shared_projection.store.update(
+            shared_projection.SharedProjection(
+                player_id=7, scene_id=1, channel_id=2
+            )
+        )
+        shared_projection.store.update(
+            shared_projection.SharedProjection(
+                player_id=8, scene_id=1, channel_id=2
+            )
+        )
+        replicator = replicated_roster.RosterReplicator(
+            FakeAuthority(), self.credential
+        )
+        self.add_member(7)
+        before = shared_projection.store.roster_metadata()["roster_seq"]
+        self.assertEqual(replicator.reconcile_projections(), 1)
+        self.assertEqual(
+            shared_projection.store.roster_metadata()["roster_seq"], before + 1
+        )
+        self.assertFalse(shared_projection.store.get(7).restored)
+        self.assertTrue(shared_projection.store.get(8).restored)
+
     def test_active_replicator_lifecycle(self):
         authority = FakeAuthority()
         replicator = replicated_roster.RosterReplicator(authority, self.credential)

@@ -26,6 +26,7 @@ from proto.net_pb2 import (
     SceneDataNotice,
     ServerSceneSyncDataNotice,
 )
+from tools.network_impairment import UdpImpairmentConfig, UdpImpairmentRelay
 
 
 def free_tcp_port():
@@ -66,17 +67,17 @@ def wait_for_listening(log_path, process, timeout=10.0):
     raise TimeoutError("KCP listener did not start")
 
 
-def wait_for_link(log_path, process, timeout=20.0):
+def wait_for_link(log_path, process, timeout=20.0, minimum=1):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"server exited with code {process.returncode}")
-        if log_path.exists() and "Server connected:" in log_path.read_text(
+        if log_path.exists() and log_path.read_text(
             encoding="utf-8", errors="replace"
-        ):
+        ).count("Server connected:") >= minimum:
             return
         time.sleep(0.05)
-    raise TimeoutError("KCP link did not connect")
+    raise TimeoutError("KCP link did not reach the required connection count")
 
 
 def start_server(
@@ -88,6 +89,7 @@ def start_server(
     log_path,
     identity_path,
     trusted_node_ids,
+    self_addr,
 ):
     game_port = free_tcp_port()
     http_port = free_tcp_port()
@@ -114,7 +116,7 @@ Config.METRICS_LOG_INTERVAL_SEC = 3600.0
 Config.LINK_OTHER_SERVER = True
 Config.SERVER_NAME = sys.argv[3]
 Config.LINK_LISTEN = ("127.0.0.1", int(sys.argv[6]))
-Config.SELF_ADDR = Config.LINK_LISTEN
+Config.SELF_ADDR = (sys.argv[11].split(":")[0], int(sys.argv[11].split(":")[1]))
 Config.SELF_ADDR_IS_PUBLIC = True
 Config.LINK_POOL = [] if int(sys.argv[7]) == 0 else [("127.0.0.1", int(sys.argv[7]))]
 Config.LINK_POOL_CACHE = sys.argv[8]
@@ -142,6 +144,7 @@ main.main()
                 str(directory / f"{host_id}.link.json"),
                 str(identity_path),
                 ",".join(trusted_node_ids),
+                f"{self_addr[0]}:{self_addr[1]}",
             ],
             cwd=REPO_ROOT,
             stdout=log,
@@ -280,8 +283,14 @@ def cleanup_directory(path):
     raise PermissionError(f"unable to remove test directory {path}")
 
 
-def run(python, directory):
-    result = {"passed": False, "checks": {}, "errors": [], "events": []}
+def run(python, directory, impair=False):
+    result = {
+        "passed": False,
+        "checks": {},
+        "errors": [],
+        "events": [],
+        "scope_notice": "同机双真实 GameServer 进程与协议机器人；网络损伤为本机回环功能证据，不代表公网或容量。",
+    }
 
     def record(event, **fields):
         result["events"].append(
@@ -290,6 +299,7 @@ def run(python, directory):
 
     processes = []
     clients = []
+    relays = []
     try:
         from network import remote_link
         from server import link_identity
@@ -312,6 +322,35 @@ def run(python, directory):
             )
         link_a = free_udp_port()
         link_b = free_udp_port()
+        if impair:
+            impairment = UdpImpairmentConfig(
+                delay_seconds=0.02,
+                jitter_seconds=0.005,
+                loss_rate=0.03,
+                reorder_rate=0.1,
+                reorder_window_seconds=0.01,
+                seed=20261129,
+                partition_key="kcp-link",
+            )
+            relay_a = UdpImpairmentRelay(
+                ("127.0.0.1", link_a), config=impairment
+            ).start()
+            relay_b = UdpImpairmentRelay(
+                ("127.0.0.1", link_b), config=impairment
+            ).start()
+            relays.extend((relay_a, relay_b))
+            self_addr_a = relay_a.listen_address
+            self_addr_b = relay_b.listen_address
+            result["network_impairment"] = {
+                "enabled": True,
+                "config": impairment.__dict__,
+                "relay_a": relay_a.stats(),
+                "relay_b": relay_b.stats(),
+            }
+        else:
+            self_addr_a = ("127.0.0.1", link_a)
+            self_addr_b = ("127.0.0.1", link_b)
+            result["network_impairment"] = {"enabled": False}
         server_a, port_a, _ = start_server(
             python,
             directory,
@@ -321,6 +360,7 @@ def run(python, directory):
             directory / "host-a.log",
             identity_paths["host-a"],
             [node_ids["host-b"]],
+            self_addr_a,
         )
         processes.append(server_a)
         wait_for_port(port_a, server_a)
@@ -330,10 +370,11 @@ def run(python, directory):
             directory,
             "host-b",
             link_b,
-            link_a,
+            self_addr_a[1],
             directory / "host-b.log",
             identity_paths["host-b"],
             [node_ids["host-a"]],
+            self_addr_b,
         )
         processes.append(server_b)
         wait_for_port(port_b, server_b)
@@ -407,6 +448,50 @@ def run(python, directory):
             received=result["checks"]["cross_host_emoji"],
         )
 
+        if impair:
+            link_count_before = directory.joinpath("host-b.log").read_text(
+                encoding="utf-8", errors="replace"
+            ).count("Server connected:")
+            for relay in relays:
+                relay.set_partition(True)
+            time.sleep(0.3)
+            before = [relay.stats()["counters"]["datagrams_forwarded"] for relay in relays]
+            first.send_chat("partitioned-chat")
+            partitioned_received = wait_for_remote_chat(
+                second, remote_first, "partitioned-chat", timeout=1.0
+            )
+            time.sleep(0.3)
+            after = [relay.stats()["counters"]["datagrams_forwarded"] for relay in relays]
+            result["checks"]["partition_blocks_cross_host_chat"] = not partitioned_received
+            result["checks"]["partition_forwards_zero_datagrams"] = before == after
+            record(
+                "kcp_partition",
+                received=partitioned_received,
+                forwarded_before=before,
+                forwarded_after=after,
+            )
+            for relay in relays:
+                relay.set_partition(False)
+            recovery_started = time.monotonic()
+            wait_for_link(
+                directory / "host-b.log", server_b, timeout=20.0,
+                minimum=link_count_before + 1,
+            )
+            recovery_seconds = time.monotonic() - recovery_started
+            first.send_chat("recovered-chat")
+            result["checks"]["kcp_recovers_after_partition"] = wait_for_remote_chat(
+                second, remote_first, "recovered-chat", timeout=5.0
+            )
+            record(
+                "kcp_recovered",
+                received=result["checks"]["kcp_recovers_after_partition"],
+                recovery_seconds=recovery_seconds,
+            )
+            result["network_impairment"]["after_recovery"] = {
+                "relay_a": relay_a.stats(),
+                "relay_b": relay_b.stats(),
+            }
+
         second.close()
         clients.remove(second)
         result["checks"]["remote_leave_visible"] = wait_for_remote_leave(
@@ -421,6 +506,8 @@ def run(python, directory):
             result["errors"].extend(client.errors)
         return result
     finally:
+        for relay in relays:
+            relay.stop()
         for client in clients:
             client.close()
         for process in processes:
@@ -434,13 +521,14 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", default=sys.executable)
+    parser.add_argument("--impair", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     runtime = Path(r"C:\OverFieldLab\runtime\ofps-multihost-e2e")
     runtime.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="run-", dir=runtime))
     try:
-        result = run(args.python, directory)
+        result = run(args.python, directory, impair=args.impair)
         if not result["passed"]:
             for name in ("host-a.log", "host-b.log"):
                 path = directory / name

@@ -21,7 +21,7 @@ from proto.net_pb2 import (
 
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
-from server import shared_projection
+from server import session_state, shared_projection
 import utils.db as db
 from utils.res_loader import res
 from utils import refresh
@@ -79,6 +79,7 @@ class Handler(PacketHandler):
             mail_rewards.settle_temp_pack(session)
         if req.scene_id != session.scene_id:
             mail_rewards.recover_drops(session)
+        session_state.save(session)
         if (
             session.scene_id == Config.TUTORIAL_SCENE_ID
             and req.scene_id != session.scene_id

@@ -8,6 +8,7 @@ from config import Config
 from network.game_server import GameServer
 import network.remote_link as remote_link
 import server.etcd_sidecar as etcd_sidecar
+import server.gateway_state as gateway_state
 import server.notice_sync as notice_sync
 import server.photo_share as photo_share
 from server import entity_authority, link_identity
@@ -82,6 +83,7 @@ def main():
     game_server_thread = None
     sidecar = None
     entity_authority_instance = None
+    gateway_state_instance = None
     db_started = False
     photo_loaded = False
     shutdown_ok = True
@@ -95,12 +97,12 @@ def main():
             Config.LOBBY_HOST_ID,
             link_identity.load_or_create_identity(Config.LINK_IDENTITY_PATH),
         )
-
-        photo_share.load()
-        photo_loaded = True
-
-        http_thread = threading.Thread(target=http_server.start, name="http-server", daemon=True)
-        http_thread.start()
+        if Config.GATEWAY_STATE_PATH:
+            gateway_state_instance = gateway_state.encrypted_gateway_state(
+                Config.GATEWAY_STATE_PATH
+            )
+            gateway_state_instance.load()
+            gateway_state.activate(gateway_state_instance)
 
         if Config.LOBBY_ETCD_EXECUTABLE:
             sidecar = etcd_sidecar.EtcdSidecar(
@@ -121,6 +123,10 @@ def main():
 
         if not game_server.wait_started(timeout=10.0):
             raise RuntimeError("Game server did not start")
+        photo_share.load()
+        photo_loaded = True
+        http_thread = threading.Thread(target=http_server.start, name="http-server", daemon=True)
+        http_thread.start()
         if not http_server.wait_started(timeout=5.0):
             raise RuntimeError(
                 "HTTP server failed to start: " + str(http_server.startup_error())
@@ -169,6 +175,12 @@ def main():
             if game_server_thread.is_alive():
                 logger.error("Game server accept thread did not stop")
                 shutdown_ok = False
+
+        if gateway_state_instance is not None:
+            shutdown_ok &= _shutdown_step(
+                "gateway state save", gateway_state_instance.flush
+            )
+            gateway_state.deactivate()
 
         if photo_loaded:
             shutdown_ok &= _shutdown_step("photo share save", photo_share.save)

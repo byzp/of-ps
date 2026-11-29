@@ -42,11 +42,13 @@ def _public_bytes(private_key):
 
 def _host_child(endpoint, output_path, host_id, lease_seconds):
     authority = ChannelAuthority(EtcdClient(endpoint), lease_seconds=lease_seconds)
-    credential = authority.acquire(CHANNEL_ID, host_id, CONFIG_GENERATION)
-    credential = authority.commit_noop(credential)
+    credential = authority.commit_noop(
+        authority.acquire(CHANNEL_ID, host_id, CONFIG_GENERATION)
+    )
     Path(output_path).write_text(json.dumps(asdict(credential)), encoding="utf-8")
     while True:
-        time.sleep(1)
+        time.sleep(max(0.1, lease_seconds / 3.0))
+        credential = authority.renew(credential)
 
 
 def _spawn_host_child(endpoint, output_path, host_id, lease_seconds):
@@ -196,6 +198,16 @@ def run_acceptance(args):
         }
         report["checks"]["initial_credential_verified"] = True
 
+        renewed = first_authority.renew(first)
+        if (
+            renewed.lease_id != first.lease_id
+            or renewed.key_version != first.key_version
+            or renewed.key_revision != first.key_revision
+        ):
+            raise AssertionError("renewal changed the authority fencing revision")
+        first = renewed
+        report["checks"]["renewal_preserves_fencing_revision"] = True
+
         roster = json.dumps(
             {
                 "channel_id": 1,
@@ -217,9 +229,28 @@ def run_acceptance(args):
         first_authority.commit_snapshot(first, snapshot)
         first_log = ReplicatedEventLog(first_authority, first)
         event_args = (101, 3, 1, "chat", 9)
-        original_response = first_log.append(
-            *event_args, b"hello", b"accepted"
-        )
+        original_compare = first_authority.client.compare_and_put
+        renewals_during_commit = []
+
+        def compare_and_put_with_renewal(
+            key, expected_version, value, lease_id=0, authority_compare=None
+        ):
+            if key.startswith("channels/1/events/") and not renewals_during_commit:
+                renewals_during_commit.append(first_authority.renew(first))
+            return original_compare(
+                key, expected_version, value, lease_id, authority_compare
+            )
+
+        first_authority.client.compare_and_put = compare_and_put_with_renewal
+        try:
+            original_response = first_log.append(
+                *event_args, b"hello", b"accepted"
+            )
+        finally:
+            first_authority.client.compare_and_put = original_compare
+        if len(renewals_during_commit) != 1:
+            raise AssertionError("event commit did not exercise concurrent renewal")
+        report["checks"]["renewal_during_event_commit"] = True
         report["checks"]["persistent_state_committed"] = True
 
         key_a = Ed25519PrivateKey.generate()
@@ -228,6 +259,12 @@ def run_acceptance(args):
         entity_a.configure_store(store, lambda: first)
         domain = entity_domain("gather", 1, 1)
         owned_before = entity_a.assert_owner(domain, 55, require_shared=True)
+        entity_a.update_state(
+            domain,
+            55,
+            0,
+            {"alive": True, "respawn_at": 1893456000.0, "marker": "before-failover"},
+        )
         report["entity_before_failover"] = {
             "owner_id": owned_before.owner_id,
             "authority_epoch": owned_before.authority_epoch,
@@ -287,10 +324,39 @@ def run_acceptance(args):
         if second_log.recover_response(*event_args) != original_response:
             raise AssertionError("event response did not survive failover")
         replay_response, committed = second_log.append_once(
-            *event_args, b"different", b"different"
+            *event_args, b"hello", b"different"
         )
         if committed or replay_response != original_response:
             raise AssertionError("event replay did not return the original response")
+        if second_log.recover_record(*event_args) != (
+            b"hello",
+            b"accepted",
+            False,
+            None,
+        ):
+            raise AssertionError("event record did not survive failover")
+        if not second_log.mark_applied(*event_args):
+            raise AssertionError("new leader could not mark the event applied")
+        if second_log.recover_record(*event_args) != (
+            b"hello",
+            b"accepted",
+            True,
+            None,
+        ):
+            raise AssertionError("event applied marker did not persist")
+        report["checks"]["event_applied_marker_recovered"] = True
+        for extra_seq in (10, 11):
+            extra_args = (101, 3, 1, "chat", extra_seq)
+            second_log.append(*extra_args, b"extra", b"extra-response")
+            if not second_log.mark_applied(*extra_args):
+                raise AssertionError("could not mark extra event applied")
+        if second_authority.cleanup_events(second, retain_applied=1) != 2:
+            raise AssertionError("event cleanup did not remove the oldest applied events")
+        if second_log.recover_response(*event_args) is not None:
+            raise AssertionError("oldest applied event was not cleaned")
+        if second_log.recover_response(101, 3, 1, "chat", 11) != b"extra-response":
+            raise AssertionError("newest applied event was not retained")
+        report["checks"]["event_cleanup_retains_newest_applied"] = True
         report["checks"]["roster_snapshot_event_recovered"] = True
 
         stale_authority = ChannelAuthority(
@@ -323,6 +389,9 @@ def run_acceptance(args):
         key_b = Ed25519PrivateKey.generate()
         entity_b = EntityAuthority("host-b", key_b)
         entity_b.configure_store(surviving_store, lambda: second)
+        if entity_b.migrate_stale() != 1:
+            raise AssertionError("new leader did not automatically migrate stale entities")
+        report["checks"]["entity_auto_migration"] = True
         owned_after = entity_b.assert_owner(domain, 55, require_shared=True)
         stored_after = surviving_store.load(domain, 55)
         if (
@@ -330,8 +399,14 @@ def run_acceptance(args):
             or owned_after.authority_epoch != second.app_term
             or owned_after.owner_generation <= owned_before.owner_generation
             or stored_after["transfer"].signer_public_key != _public_bytes(key_b)
+            or stored_after.get("state") != {
+                "alive": True,
+                "respawn_at": 1893456000.0,
+                "marker": "before-failover",
+            }
+            or stored_after.get("state_version") != 1
         ):
-            raise AssertionError("new leader did not take over entity ownership")
+            raise AssertionError("new leader did not take over entity ownership and state")
         report["entity_after_failover"] = {
             "owner_id": owned_after.owner_id,
             "authority_epoch": owned_after.authority_epoch,
@@ -339,6 +414,7 @@ def run_acceptance(args):
             "transfer_seq": owned_after.sequence,
         }
         report["checks"]["entity_ownership_recovered"] = True
+        report["checks"]["entity_state_recovered"] = True
 
         second_authority.commit_roster(
             second, roster.replace(b'"roster_seq":7', b'"roster_seq":8')

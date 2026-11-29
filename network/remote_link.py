@@ -35,6 +35,7 @@ from proto.net_pb2 import (
 from server import lobby_state, link_identity, replicated_roster, shared_projection
 from server.channel_identity import canonical_json
 from utils import event_trace
+from utils import metrics as metrics_registry
 from server.scene_data import (
     get_session,
     up_action,
@@ -97,6 +98,7 @@ class _Link:
         "subs_valid",
         "local_ephemeral",
         "remote_ephemeral",
+        "pending_propose",
         "remote_node_id",
         "secure_send",
         "secure_receive",
@@ -120,6 +122,7 @@ class _Link:
         self.subs_valid = False  # 未收到订阅上报时按"全订阅"处理
         self.local_ephemeral = None
         self.remote_ephemeral = None
+        self.pending_propose = None
         self.remote_node_id = ""
         self.secure_send = None
         self.secure_receive = None
@@ -132,6 +135,8 @@ _conv_to_addr = {}  # conv -> addr (含握手中预留的conv)
 _server_ids = {}  # server_name -> 玩家id偏移
 _seen_msgs = {}  # msg.id -> time (广播去重)
 _seen_nonces = {}  # negotiation nonce -> monotonic expiry
+_remote_authority_epochs = {}  # origin -> 最近接受的位置代次
+_remote_position_versions = {}  # (origin, epoch, source_player_id) -> version
 _identity_private = None
 _node_id = ""
 _lock = threading.Lock()
@@ -175,7 +180,60 @@ def _send_raw(data, addr):
         logger.debug(f"sendto {addr} failed: {e}")
 
 
-def _send_neg(addr, ntype, conv):
+def _proposal_fingerprint(proposal, local_ephemeral_public):
+    payload = link_identity.negotiation_payload(proposal)
+    payload["local_ephemeral_public"] = local_ephemeral_public.hex()
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
+
+
+def _remember_pending_propose_locked(link, proposal, now):
+    if link.local_ephemeral is None:
+        return
+    snapshot = LinkNegotiate()
+    snapshot.CopyFrom(proposal)
+    snapshot.signature = b""
+    snapshot.reply_to_nonce = 0
+    local_public = link.local_ephemeral.public_key().public_bytes_raw()
+    link.pending_propose = {
+        "proposal": snapshot,
+        "local_ephemeral_public": local_public,
+        "fingerprint": _proposal_fingerprint(snapshot, local_public),
+        "expires_at": now + Config.LINK_NEGOTIATION_MAX_SKEW_SEC * 2,
+    }
+
+
+def _accept_matches_pending_locked(link, accept, peer_node_id, now):
+    pending = link.pending_propose
+    if pending is None or now >= pending["expires_at"]:
+        return False
+    proposal = pending["proposal"]
+    local_public = pending["local_ephemeral_public"]
+    if (
+        link.state != CONNECTING
+        or link.conv != proposal.conv
+        or link.local_ephemeral is None
+        or link.local_ephemeral.public_key().public_bytes_raw() != local_public
+        or _node_id != proposal.node_id
+        or _proposal_fingerprint(proposal, local_public) != pending["fingerprint"]
+        or accept.reply_to_nonce != proposal.nonce
+        or accept.conv != proposal.conv
+    ):
+        return False
+    # A simultaneous peer PROPOSE may already have authenticated these values.
+    if link.remote_node_id and peer_node_id != link.remote_node_id:
+        return False
+    if link.remote_ephemeral and accept.ephemeral_public != link.remote_ephemeral:
+        return False
+    expected_node = pending.get("peer_node_id")
+    expected_ephemeral = pending.get("peer_ephemeral_public")
+    if expected_node is not None and peer_node_id != expected_node:
+        return False
+    if expected_ephemeral is not None and accept.ephemeral_public != expected_ephemeral:
+        return False
+    return True
+
+
+def _send_neg(addr, ntype, conv, reply_to_nonce=0):
     if _identity_private is None:
         raise RuntimeError("authenticated link identity is not initialized")
     addr = tuple(addr)
@@ -198,8 +256,19 @@ def _send_neg(addr, ntype, conv):
         nonce=secrets.randbits(63) or 1,
         issued_at_us=time.time_ns() // 1000,
         ephemeral_public=ephemeral_public,
+        reply_to_nonce=reply_to_nonce,
     )
     link_identity.sign_negotiation(neg, _identity_private)
+    if ntype == LinkNegotiate.PROPOSE:
+        with _lock:
+            current = _links.get(tuple(addr))
+            if (
+                current is link
+                and current.state == CONNECTING
+                and current.conv == conv
+                and current.local_ephemeral is link.local_ephemeral
+            ):
+                _remember_pending_propose_locked(current, neg, time.monotonic())
     logger.debug("Sending link negotiation type=%s conv=%s to %s", ntype, conv, addr)
     _send_raw(struct.pack("!B", PACKET_NEGOTIATE) + neg.SerializeToString(), addr)
 
@@ -224,6 +293,7 @@ def _begin_connect_locked(link, now, preferred_conv=None):
     _release_conv_locked(link)
     link.local_ephemeral = None
     link.remote_ephemeral = None
+    link.pending_propose = None
     link.remote_node_id = ""
     link.secure_send = None
     link.secure_receive = None
@@ -286,6 +356,7 @@ def _establish_locked(link, conv, server_name, now, is_public):
     """置为已连接, 返回交给 _after_connected 在锁外执行的上下文"""
     global _cache_dirty
     _derive_secure_channels(link, conv)
+    link.pending_propose = None
     prev_name = link.server_name if link.state == CONNECTED else ""
     old_conv = _release_conv_locked(link)
     link.state = CONNECTED
@@ -389,6 +460,7 @@ def _disconnect(addr, reason):
         link.state = DISCONNECTED
         link.local_ephemeral = None
         link.remote_ephemeral = None
+        link.pending_propose = None
         link.remote_node_id = ""
         link.secure_send = None
         link.secure_receive = None
@@ -417,6 +489,27 @@ def _drop_remote_sessions(name):
         for session in list(session_list):
             if getattr(session, "remote", False) and getattr(session, "server_name", "") == name:
                 _remove_remote_session_locked(session)
+
+
+def _prune_seen_nonces_locked(now):
+    for nonce, expires_at in list(_seen_nonces.items()):
+        if expires_at <= now:
+            del _seen_nonces[nonce]
+
+
+def _remember_seen_nonce_locked(nonce, now):
+    expires_at = _seen_nonces.get(nonce)
+    if expires_at is not None:
+        if expires_at > now:
+            return False
+        del _seen_nonces[nonce]
+    if len(_seen_nonces) >= MAX_SEEN_MSGS:
+        _prune_seen_nonces_locked(now)
+    if len(_seen_nonces) >= MAX_SEEN_MSGS:
+        logger.warning("Link negotiation replay cache full; rejecting nonce %s", nonce)
+        return False
+    _seen_nonces[nonce] = now + Config.LINK_NEGOTIATION_MAX_SKEW_SEC * 2
+    return True
 
 
 def _on_negotiate(payload, addr):
@@ -448,17 +541,9 @@ def _on_negotiate(payload, addr):
         return
     now = time.monotonic()
     with _lock:
-        if neg.nonce in _seen_nonces:
-            logger.warning("Rejecting replayed link negotiation from %s", addr)
+        if not _remember_seen_nonce_locked(neg.nonce, now):
+            logger.warning("Rejecting duplicate or capacity-limited link negotiation from %s", addr)
             return
-        expiry = now + Config.LINK_NEGOTIATION_MAX_SKEW_SEC * 2
-        if len(_seen_nonces) >= MAX_SEEN_MSGS:
-            _seen_nonces.pop(next(iter(_seen_nonces)), None)
-        _seen_nonces[neg.nonce] = expiry
-        link = _links.get(addr)
-        if link is not None and link.state != CONNECTED:
-            link.remote_ephemeral = neg.ephemeral_public
-            link.remote_node_id = peer_node_id
 
     if neg.type == LinkNegotiate.PROPOSE:
         reply = None
@@ -496,7 +581,9 @@ def _on_negotiate(payload, addr):
                         reply = (LinkNegotiate.CONFLICT, link.conv)
                 elif link.state == CONNECTING and neg.conv < link.conv:
                     # 双方同时PROPOSE: 统一采用较大的conv, 对方会接受我们的提议
-                    pass
+                    if link.pending_propose is not None:
+                        link.pending_propose["peer_node_id"] = peer_node_id
+                        link.pending_propose["peer_ephemeral_public"] = neg.ephemeral_public
                 elif link.state == CONNECTING and neg.conv == link.conv:
                     reply = (LinkNegotiate.CONFLICT, neg.conv)
                 else:
@@ -508,7 +595,12 @@ def _on_negotiate(payload, addr):
                     )
                     reply = (LinkNegotiate.ACCEPT, neg.conv)
         if reply is not None:
-            _send_neg(addr, reply[0], reply[1])
+            _send_neg(
+                addr,
+                reply[0],
+                reply[1],
+                reply_to_nonce=neg.nonce if reply[0] == LinkNegotiate.ACCEPT else 0,
+            )
         if established is not None:
             _after_connected(established)
 
@@ -518,15 +610,25 @@ def _on_negotiate(payload, addr):
             link = _links.get(addr)
             if link is not None and link.state == CONNECTING:
                 other = _conv_to_addr.get(neg.conv)
-                logger.debug(
-                    "Accepting link conv=%s mapped=%s addr=%s",
-                    neg.conv,
-                    other,
-                    addr,
-                )
-                if other is None or other == addr:
+                if (
+                    other == addr
+                    and _accept_matches_pending_locked(link, neg, peer_node_id, now)
+                ):
+                    link.remote_ephemeral = neg.ephemeral_public
+                    link.remote_node_id = peer_node_id
+                    logger.debug(
+                        "Accepting link conv=%s mapped=%s addr=%s",
+                        neg.conv,
+                        other,
+                        addr,
+                    )
                     established = _establish_locked(
                         link, neg.conv, neg.server_name, now, neg.is_public
+                    )
+                else:
+                    logger.warning(
+                        "Rejecting link ACCEPT not bound to the pending PROPOSE from %s",
+                        addr,
                     )
             elif link is not None:
                 logger.debug(
@@ -601,17 +703,33 @@ def _unpack(data):
     return msg
 
 
+def _prune_seen_msgs_locked(now):
+    for msg_id, expires_at in list(_seen_msgs.items()):
+        if expires_at <= now:
+            del _seen_msgs[msg_id]
+
+
 def _remember_seen_locked(msg_id):
+    now = time.monotonic()
+    expires_at = _seen_msgs.get(msg_id)
+    if expires_at is not None:
+        if expires_at > now:
+            return False
+        del _seen_msgs[msg_id]
     if len(_seen_msgs) >= MAX_SEEN_MSGS:
-        # dict preserves insertion order; evict the oldest deduplication entry.
-        _seen_msgs.pop(next(iter(_seen_msgs)), None)
-    _seen_msgs[msg_id] = time.time()
+        _prune_seen_msgs_locked(now)
+    if len(_seen_msgs) >= MAX_SEEN_MSGS:
+        logger.warning("Link message replay cache full; rejecting message %s", msg_id)
+        return False
+    _seen_msgs[msg_id] = now + SEEN_MSG_TTL
+    return True
 
 
 def _make_msg(mtype):
     with _lock:
         msg = LinkMessage(id=uuid.uuid4().hex, origin=_name, type=mtype)
-        _remember_seen_locked(msg.id)
+        if not _remember_seen_locked(msg.id):
+            return None
     return msg
 
 
@@ -675,13 +793,15 @@ def _send_to(msg, addr):
 
 def _broadcast(msg, exclude=None):
     """控制面泛洪: 发给全部直连对端(SERVERS/PLAYER等低频消息用, 接收方会继续转发)"""
-    data = _pack(msg)
     with _lock:
         convs = [
             l.conv
             for l in _links.values()
             if l.state == CONNECTED and l.server_name != exclude
         ]
+    if not convs:
+        return
+    data = _pack(msg)
     for conv in convs:
         _send_packed(conv, data)
 
@@ -838,19 +958,47 @@ def _handle_data(origin, datas, mid, payload):
     elif mid == 1206:
         rsp = PlayerSceneSyncDataNotice()
         rsp.ParseFromString(payload)
-        for d in rsp.data:
-            d.player_id = _trans_id(origin, d.player_id)
-            if d.data:
-                with shared_projection.store.locked():
-                    shared_projection.store.update_from_recorder(
-                        d.player_id, datas[0], datas[1], d.data[0]
+        translated = [
+            (item, _trans_id(origin, item.player_id)) for item in rsp.data
+        ]
+        # 同一 origin 的位置报文串行接受，避免并发回包绕过版本检查。
+        with _lock:
+            authority_epoch = int(rsp.authority_epoch or 1)
+            previous_epoch = _remote_authority_epochs.get(origin, 0)
+            if authority_epoch < previous_epoch:
+                metrics_registry.metrics.inc(
+                    "ofps.link.stale_position_notices_total"
+                )
+                return
+            if authority_epoch > previous_epoch:
+                _remote_authority_epochs[origin] = authority_epoch
+                for key in tuple(_remote_position_versions):
+                    if key[0] == origin:
+                        _remote_position_versions.pop(key, None)
+            for item, player_id in translated:
+                source_player_id = int(item.player_id)
+                version = int(item.version or 0)
+                version_key = (origin, authority_epoch, source_player_id)
+                if version and version <= _remote_position_versions.get(version_key, 0):
+                    metrics_registry.metrics.inc(
+                        "ofps.link.stale_position_versions_total"
                     )
-                    up_recorder(datas[0], datas[1], d.player_id, d.data[0])
+                    continue
+                if version:
+                    _remote_position_versions[version_key] = version
+                if item.data:
+                    with shared_projection.store.locked():
+                        shared_projection.store.update_from_recorder(
+                            player_id, datas[0], datas[1], item.data[0]
+                        )
+                        up_recorder(datas[0], datas[1], player_id, item.data[0])
 
 
 def _share_servers(addr):
     addr = tuple(addr)
     msg = _make_msg(LinkMessage.SERVERS)
+    if msg is None:
+        return
     with _lock:
         for link in _links.values():
             # 只分享声明了公网可达的地址; NAT后的对端地址分享出去也连不上
@@ -865,6 +1013,8 @@ def _sync_players(addr):
     for s in get_session():
         if not is_remote_player_id(s.player_id):
             msg = _make_msg(LinkMessage.PLAYER)
+            if msg is None:
+                return
             msg.player_info.CopyFrom(
                 PlayerInfo(
                     player_id=s.player_id,
@@ -882,11 +1032,14 @@ def _sync_players(addr):
 
 def sync_subscriptions():
     msg, _ = _make_state_heartbeat()
-    _broadcast(msg)
+    if msg is not None:
+        _broadcast(msg)
 
 
 def sync_player(session):
     msg = _make_msg(LinkMessage.PLAYER)
+    if msg is None:
+        return
     msg.player_info.CopyFrom(
         PlayerInfo(
             player_id=session.player_id,
@@ -932,9 +1085,8 @@ def _process(data, addr):
         return
     now = time.monotonic()
     with _lock:
-        if msg.id in _seen_msgs:
+        if not _remember_seen_locked(msg.id):
             return
-        _remember_seen_locked(msg.id)
         my_name = _name
         # 能从该地址收到KCP数据即证明对端存活
         link = _links.get(addr)
@@ -948,7 +1100,9 @@ def _process(data, addr):
                     break
 
     if msg.origin == my_name:
-        _send_to(_make_msg(LinkMessage.NAME_CONFLICT), addr)
+        reply = _make_msg(LinkMessage.NAME_CONFLICT)
+        if reply is not None:
+            _send_to(reply, addr)
         return
 
     if msg.type == LinkMessage.HEARTBEAT:
@@ -968,7 +1122,9 @@ def _process(data, addr):
     elif msg.type == LinkMessage.NAME_CONFLICT:
         with _lock:
             _name += uuid.uuid4().hex[:8]
-        _send_to(_make_msg(LinkMessage.HEARTBEAT), addr)
+        reply = _make_msg(LinkMessage.HEARTBEAT)
+        if reply is not None:
+            _send_to(reply, addr)
 
     elif msg.type == LinkMessage.SERVERS:
         for sa in msg.addrs:
@@ -1058,6 +1214,8 @@ def _make_state_heartbeat():
     """携带直连列表+场景订阅的心跳"""
     subs = _local_subs()
     msg = _make_msg(LinkMessage.HEARTBEAT)
+    if msg is None:
+        return None, ()
     msg.has_state = True
     msg.subs.extend(subs)
     with _lock:
@@ -1087,6 +1245,7 @@ def _maintenance():
                             # 握手失败, 退避后重试
                             _release_conv_locked(link)
                             link.state = DISCONNECTED
+                            link.pending_propose = None
                             link.queued.clear()
                             link.queued_bytes = 0
                             link.next_try = now + link.reconnect_delay
@@ -1115,16 +1274,14 @@ def _maintenance():
             ):
                 last_heartbeat = now
                 msg, last_subs = _make_state_heartbeat()
-                _broadcast(msg)
+                if msg is not None:
+                    _broadcast(msg)
 
             if now - last_prune >= 10.0:
                 last_prune = now
-                t = time.time()
                 with _lock:
-                    for m in [
-                        k for k, ts in _seen_msgs.items() if t - ts > SEEN_MSG_TTL
-                    ]:
-                        del _seen_msgs[m]
+                    _prune_seen_msgs_locked(now)
+                    _prune_seen_nonces_locked(now)
 
             with _lock:
                 dirty = _cache_dirty
@@ -1190,6 +1347,8 @@ def _reset_link_state_locked():
     _server_ids.clear()
     _seen_msgs.clear()
     _seen_nonces.clear()
+    _remote_authority_epochs.clear()
+    _remote_position_versions.clear()
     _cache_dirty = False
 
 
@@ -1307,6 +1466,8 @@ def rsend(msg_id, proto_msg, datas=None):
     ):
         return
     msg = _make_msg(LinkMessage.DATA)
+    if msg is None:
+        return
     if datas:
         msg.datas.extend(datas)
     msg.msg_id = msg_id

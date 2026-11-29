@@ -31,6 +31,7 @@ class Handler(PacketHandler):
                         rsp.status = StatusCode.StatusCode_MP_CHARACTER_INVALID
                     else:
                         member["character_id"] = req.character_id
+                        mp_team._persist()
                         rsp.new_info.character.ParseFromString(blobs[0])
                         # 通知其他成员角色变化
                         mp_team.notify_members(team, exclude=session.player_id)  # 2458

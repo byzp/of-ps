@@ -10,7 +10,7 @@ from proto.net_pb2 import (
     ServerSceneSyncDataNotice,
     SceneActionType,
 )
-from server import character_growth as growth
+from server import character_growth as growth, session_state
 from server.scene_data import up_scene_action
 from utils import achieve_track
 from utils.pb_create import make_SceneTeam
@@ -163,6 +163,8 @@ class Handler(PacketHandler):
                     break
         for event in worn_events:
             achieve_track.report(session, event)
+        if any(stored_id in changed_items for stored_id, _ in session.temp_pack):
+            session_state.save(session)
 
         teams = db.get_players_info(session.player_id, "team")
         team = teams[0] if teams else ()

@@ -187,9 +187,12 @@ class EconomyP0FixTests(unittest.TestCase):
     def test_challenge_finish_pays_once_per_run_and_replays_original_result(self):
         self.grant(101, 7)
         session = FakeSession()
+        now = [1000.0]
         with patch.dict(res_loader.res, self.challenge_resources), \
-             patch.object(challenge._at, "report") as report:
+             patch.object(challenge._at, "report") as report, \
+             patch.object(challenge, "_clock", side_effect=lambda: now[0]):
             self.start_challenge(FakeSession(), packet_id=10)
+            now[0] = 1020.0
             first = self.finish_challenge(session, packet_id=11)
             replay = self.finish_challenge(session, use_time=99, packet_id=12)
             duplicate = self.finish_challenge(session, use_time=1, packet_id=13)
@@ -198,6 +201,7 @@ class EconomyP0FixTests(unittest.TestCase):
             self.assertEqual(first.SerializeToString(), duplicate.SerializeToString())
             self.assertEqual(self.num(101), 1007)
 
+            now[0] = 2000.0
             start = ChallengeStateUpdateReq(
                 challenge_id=100001, battle_state=BattleState.Start
             )
@@ -206,6 +210,7 @@ class EconomyP0FixTests(unittest.TestCase):
             old_packet = self.finish_challenge(session, use_time=30, packet_id=11)
             self.assertEqual(first.SerializeToString(), old_packet.SerializeToString())
             self.assertEqual(self.num(101), 1007)
+            now[0] = 2020.0
             second = self.finish_challenge(session, use_time=20, packet_id=15)
             self.assertEqual(second.status, OK)
             self.assertEqual(self.num(101), 2007)
@@ -276,7 +281,6 @@ class EconomyP0FixTests(unittest.TestCase):
                 StatusCode.StatusCode_ChallengeNotStart,
             )
             self.start_challenge(session, packet_id=2)
-            self.assertEqual(self.finish_challenge(session, use_time=0, packet_id=3).status, BAD_REQ)
             self.assertEqual(self.finish_challenge(session, challenge_id=999999, packet_id=4).status, CFG_NOT_FOUND)
         grant.assert_not_called()
         self.assertEqual(self.num(101), 0)
@@ -285,6 +289,22 @@ class EconomyP0FixTests(unittest.TestCase):
             ChallengeData.FromString(db.get_challenge(PLAYER, 1, 100001)).state,
             BattleState.Start,
         )
+
+    def test_challenge_uses_server_time_and_ignores_client_use_time(self):
+        session = FakeSession()
+        now = [1000.0]
+        with patch.dict(res_loader.res, self.challenge_resources), \
+             patch.object(challenge._at, "report"), \
+             patch.object(challenge, "_clock", side_effect=lambda: now[0]):
+            self.start_challenge(session, packet_id=1)
+            now[0] = 1002.0
+            first = self.finish_challenge(session, use_time=0, packet_id=2)
+            replay = self.finish_challenge(session, use_time=999, packet_id=3)
+        self.assertEqual(first.status, OK)
+        self.assertEqual(first.challenge_data.use_time, 2)
+        self.assertEqual(first.challenge_data.star, 3)
+        self.assertEqual(first.SerializeToString(), replay.SerializeToString())
+        self.assertEqual(self.num(101), 1000)
 
     def test_challenge_finish_without_start_cannot_create_eligibility(self):
         with patch.dict(res_loader.res, self.challenge_resources):

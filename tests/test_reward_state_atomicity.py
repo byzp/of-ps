@@ -9,6 +9,7 @@ import pytest
 import utils.db as db
 from config import Config
 from network.msg_id import MsgId
+from proto import net_pb2
 from proto.net_pb2 import (
     ActivitySandbagHitReq,
     ActivitySandbagRewardReq,
@@ -26,6 +27,7 @@ import handlers.ActivitySandbagReward as sandbag_reward
 import handlers.BattleEncounterStateUpdate as encounter
 import handlers.FlagBattleStateUpdate as flag_battle
 import handlers.RiddleStateUpdate as riddle
+from server import request_journal
 from utils import battle_rewards, flag_state, item_mgr, res_loader
 
 
@@ -40,13 +42,25 @@ REPEAT = StatusCode.StatusCode_REPEAT_GET_REWARD
 class FakeSession:
     def __init__(self, player_id=PLAYER, scene_id=9999):
         self.player_id = player_id
+        self.session_generation = 123
+        self.channel_id = 1
+        self.logged_in = True
         self.scene_id = scene_id
         self.sent = []
         self._send_lock = threading.Lock()
 
-    def send(self, message_id, message, packet_id=0):
-        saved = type(message)()
-        saved.CopyFrom(message)
+    def send(self, message_id, message, packet_id=0, is_bin=False):
+        if is_bin:
+            name = next(name for name, value in vars(MsgId).items() if value == message_id)
+            saved = getattr(net_pb2, name)()
+            saved.ParseFromString(bytes(message))
+        else:
+            saved = type(message)()
+            saved.CopyFrom(message)
+        if request_journal.capture_response(
+            self, message_id, saved.SerializeToString(), packet_id, is_bin
+        ):
+            return
         with self._send_lock:
             self.sent.append((message_id, saved, packet_id))
 
@@ -197,6 +211,18 @@ def sandbag_drop(session=None, packet_id=40):
         session,
         ActivitySandbagHitReq(activity_id=10001, npc_id=10301, hit_count=1),
         packet_id,
+    )
+    return session
+
+
+def sandbag_drop_journaled(session, packet_id=0):
+    request = ActivitySandbagHitReq(activity_id=10001, npc_id=10301, hit_count=1)
+    request_journal.execute(
+        session,
+        MsgId.ActivitySandbagHitReq,
+        request.SerializeToString(),
+        packet_id,
+        lambda: sandbag_hit.Handler().handle(session, request.SerializeToString(), packet_id),
     )
     return session
 
@@ -552,6 +578,17 @@ def test_restart_replays_sandbag_packet_and_new_packet_cannot_claim_twice():
     assert duplicate.response(MsgId.ActivitySandbagRewardRsp).status == REPEAT
     assert item_num() == REWARD_COUNT
     assert not duplicate.messages(MsgId.PackNotice)
+
+
+def test_zero_packet_id_sandbag_hit_replays_without_new_box():
+    session = FakeSession()
+    sandbag_drop_journaled(session)
+    sandbag_drop_journaled(session)
+    assert len(session.messages(MsgId.ActivitySandbagDropNotice)) == 1
+    state = pickle.loads(db.get_kv(PLAYER, "sandbag", "state"))
+    assert len(state["boxes"]) == 1
+    assert state["next_seq"] == 2
+    assert len(db.get_kv_keys(PLAYER, request_journal.NAMESPACE)) == 1
 
 
 def test_restart_preserves_unclaimed_sandbag_box_and_hit_idempotency():

@@ -16,6 +16,7 @@ from proto.net_pb2 import (
     TreasureBoxLocType_DUNGEON,
 )
 import utils.db as db
+from server import session_state
 from utils import item_mgr, dungeon_state
 from utils import treasure_box as tb_idx
 from utils.dungeon_reward import material_dungeon
@@ -156,6 +157,10 @@ class Handler(PacketHandler):
             tb.state = TreasureBoxState_Open
             db.set_treasure_box(
                 session.player_id, store_key, tb.SerializeToString()
+            )
+            session_state.save(
+                session,
+                temp_pack=list(session.temp_pack) + staged_temp_pack,
             )
             rsp.status = StatusCode.StatusCode_OK
 

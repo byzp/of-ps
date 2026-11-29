@@ -15,15 +15,18 @@ from proto.net_pb2 import (
 )
 
 import server.scene_data as scene_data
+from server import session_state
 from utils.pb_create import make_SceneDataNotice
 import utils.db as db
-from utils import dungeon_state
+from utils import dungeon_state, item_mgr
 
 
 @packet_handler(MsgId.DungeonExitReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
-        with dungeon_state.player_lock(session.player_id):
+        with item_mgr.player_lock(session.player_id), dungeon_state.player_lock(
+            session.player_id
+        ):
             self._handle(session, data, packet_id)
 
     def _handle(self, session, data: bytes, packet_id: int):
@@ -40,14 +43,24 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         rsp.scene_id = session.scene_id
 
-        dg_b = db.get_dungeon(session.player_id, session.dungeon[0])
-        if dg_b and not isinstance(dg_b, dict):
-            dg = DungeonData()
-            dg.ParseFromString(dg_b)
-            dg.exit_times += 1
-            db.set_dungeon(session.player_id, dg.dungeon_id, dg.SerializeToString())
+        clear_temp_pack = session.scene_id == 9999
+        with db.transaction():
+            dg_b = db.get_dungeon(session.player_id, session.dungeon[0])
+            if dg_b and not isinstance(dg_b, dict):
+                dg = DungeonData()
+                dg.ParseFromString(dg_b)
+                dg.exit_times += 1
+                db.set_dungeon(session.player_id, dg.dungeon_id, dg.SerializeToString())
+            session_state.save(
+                session,
+                dungeon=[0, 0, 0, -1],
+                dungeon_token="",
+                temp_pack=[] if clear_temp_pack else None,
+            )
         session.dungeon = [0, 0, 0, -1]
         session.dungeon_token = ""
+        if clear_temp_pack:
+            session.temp_pack.clear()
         session.send(MsgId.DungeonExitRsp, rsp, packet_id)
 
         cs = ChangeSceneChannelRsp()
@@ -62,12 +75,11 @@ class Handler(PacketHandler):
         session.send(MsgId.SceneDataNotice, rsp, 0)
 
         # 回花园时将临时背包物品更新到仓库
-        if session.scene_id == 9999:
+        if clear_temp_pack:
             rsp = PackNotice()
             rsp.status = StatusCode.StatusCode_OK
             rsp.is_clear_temp_pack = True
             session.send(MsgId.PackNotice, rsp, 0)
-            session.temp_pack.clear()
 
         # 广播加入消息
         notice = ServerSceneSyncDataNotice()

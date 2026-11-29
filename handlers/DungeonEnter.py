@@ -14,9 +14,10 @@ from proto.net_pb2 import (
     StatusCode,
 )
 import server.scene_data as scene_data
+from server import session_state
 import utils.db as db
 from utils import achieve_track as _at
-from utils import treasure_box, dungeon_state
+from utils import item_mgr, treasure_box, dungeon_state
 from utils.dungeon_reward import dungeon_config, prerequisite_finished
 from utils.pb_create import make_SceneTeam, make_scene_treasure_boxes
 from utils.res_loader import res
@@ -25,7 +26,9 @@ from utils.res_loader import res
 @packet_handler(MsgId.DungeonEnterReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
-        with dungeon_state.player_lock(session.player_id):
+        with item_mgr.player_lock(session.player_id), dungeon_state.player_lock(
+            session.player_id
+        ):
             self._handle(session, data, packet_id)
 
     def _handle(self, session, data: bytes, packet_id: int):
@@ -79,17 +82,8 @@ class Handler(PacketHandler):
         dg.last_enter_time = int(time.time())
         dg.pos.CopyFrom(req.pos)
         dg.rot.CopyFrom(req.rot)
-        if req.dungeon_id:
-            db.set_dungeon(session.player_id, req.dungeon_id, dg.SerializeToString())
-        rsp.dungeon_data.CopyFrom(dg)
-        rsp.dungeon_data.pos.CopyFrom(req.pos)
-        rsp.dungeon_data.rot.CopyFrom(req.rot)
         session.dungeon = [req.dungeon_id, time.time(), 0, -1]
         session.dungeon_token = uuid.uuid4().hex
-        if cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
-            treasure_box.reset_dungeon_boxes(session.player_id, req.dungeon_id)
-        rsp.treasure_boxes.extend(make_scene_treasure_boxes(session, include_dynamic=False))
-
         double_team = False
         for stage in res.get("Abyss", {}).get("abyss_stage", {}).get("datas", []):
             for info in stage.get("abyss_stage_group_info", ()) or ():
@@ -99,6 +93,21 @@ class Handler(PacketHandler):
                     break
             if double_team:
                 break
+        try:
+            with db.transaction():
+                if req.dungeon_id:
+                    db.set_dungeon(session.player_id, req.dungeon_id, dg.SerializeToString())
+                if cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
+                    treasure_box.reset_dungeon_boxes(session.player_id, req.dungeon_id)
+                session_state.save(session)
+        except Exception:
+            session.dungeon = [0, 0, 0, -1]
+            session.dungeon_token = ""
+            raise
+        rsp.dungeon_data.CopyFrom(dg)
+        rsp.dungeon_data.pos.CopyFrom(req.pos)
+        rsp.dungeon_data.rot.CopyFrom(req.rot)
+        rsp.treasure_boxes.extend(make_scene_treasure_boxes(session, include_dynamic=False))
         rsp.status = StatusCode.StatusCode_OK
         session.send(MsgId.DungeonEnterRsp, rsp, packet_id)
         _at.report(session, "scene_enter", match=req.dungeon_id)

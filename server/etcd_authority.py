@@ -32,6 +32,15 @@ def _unb64(data):
     return base64.b64decode(data)
 
 
+def _prefix_end(prefix):
+    data = bytearray(prefix.encode())
+    for index in range(len(data) - 1, -1, -1):
+        if data[index] < 0xFF:
+            data[index] += 1
+            return bytes(data[: index + 1])
+    return b"\xff"
+
+
 @dataclass(frozen=True)
 class AuthorityCredential:
     channel_id: str
@@ -121,6 +130,25 @@ class EtcdClient:
             "mod_revision": int(value.get("mod_revision", 0)),
         }
 
+    def range_prefix(self, prefix):
+        result = self._request(
+            "/v3/kv/range",
+            {
+                "key": _b64(prefix.encode()),
+                "range_end": _b64(_prefix_end(prefix)),
+            },
+        )
+        return [
+            {
+                "key": _unb64(value["key"]).decode("utf-8"),
+                "value": _unb64(value["value"]),
+                "version": int(value["version"]),
+                "lease": int(value.get("lease", 0)),
+                "mod_revision": int(value.get("mod_revision", 0)),
+            }
+            for value in result.get("kvs", [])
+        ]
+
     def grant_lease(self, seconds):
         response = self._request(
             "/v3/lease/grant", {"TTL": int(seconds), "ID": 0}
@@ -133,6 +161,7 @@ class EtcdClient:
         response = self._request(
             "/v3/lease/keepalive", {"ID": int(lease_id)}
         )
+        response = response.get("result", response)
         if "TTL" not in response or int(response["TTL"]) <= 0:
             raise NotLeaderError("authority lease has expired")
         return int(response["TTL"])
@@ -382,23 +411,47 @@ class ChannelAuthority:
         )
 
     def commit_noop(self, credential):
-        value = json.dumps(
-            {
-                "host_id": credential.host_id,
-                "app_term": credential.app_term,
-                "config_generation": credential.config_generation,
-                "committed_at": self._clock(),
-            },
-            separators=(",", ":"),
-        ).encode()
         key = f"{self.prefix}/{credential.channel_id}/noop/{credential.app_term}"
-        self.client.compare_and_put(
-            key,
-            0,
-            value,
-            0,
-            authority_compare=(credential.key, credential.key_revision),
-        )
+        current = self.client.range(credential.key)
+        if current is None:
+            raise NotLeaderError("channel authority key is gone")
+        host_id, term, generation = self._decode(current)
+        if (
+            host_id != credential.host_id
+            or term != credential.app_term
+            or generation != credential.config_generation
+            or current["mod_revision"] != credential.key_revision
+        ):
+            raise NotLeaderError("channel authority credential is stale")
+        existing = self.client.range(key)
+        if existing is not None:
+            try:
+                value = json.loads(existing["value"])
+                if (
+                    value["host_id"] != credential.host_id
+                    or int(value["app_term"]) != credential.app_term
+                    or int(value["config_generation"]) != credential.config_generation
+                ):
+                    raise NotLeaderError("channel noop record does not match")
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+                raise NotLeaderError("channel noop record is invalid") from error
+        else:
+            value = json.dumps(
+                {
+                    "host_id": credential.host_id,
+                    "app_term": credential.app_term,
+                    "config_generation": credential.config_generation,
+                    "committed_at": self._clock(),
+                },
+                separators=(",", ":"),
+            ).encode()
+            self.client.compare_and_put(
+                key,
+                0,
+                value,
+                0,
+                authority_compare=(credential.key, credential.key_revision),
+            )
         return AuthorityCredential(
             credential.channel_id,
             credential.host_id,
@@ -425,30 +478,16 @@ class ChannelAuthority:
             or current["lease"] != credential.lease_id
         ):
             raise NotLeaderError("channel authority credential is stale")
-        if self.client.time_to_live(credential.lease_id) <= 0:
+        if self.client.keepalive(credential.lease_id) <= 0:
             raise NotLeaderError("channel authority lease has expired")
-        lease_id, granted_ttl = self.client.grant_lease(self.lease_seconds)
-        if granted_ttl <= 0:
-            raise NotLeaderError("etcd did not grant a usable lease")
-        self.client.compare_and_put(
-            credential.key,
-            current["version"],
-            current["value"],
-            lease_id,
-        )
-        self.client.revoke(credential.lease_id)
-        renewed = self.client.range(credential.key)
-        return AuthorityCredential(
-            credential.channel_id,
-            credential.host_id,
-            credential.app_term,
-            credential.config_generation,
-            lease_id,
-            renewed["version"],
-            credential.key,
-            credential.noop_committed,
-            renewed["mod_revision"],
-        )
+        refreshed = self.client.range(credential.key)
+        if refreshed is None or (
+            refreshed["version"] != credential.key_version
+            or refreshed["mod_revision"] != credential.key_revision
+            or refreshed["lease"] != credential.lease_id
+        ):
+            raise NotLeaderError("channel authority changed during renewal")
+        return credential
 
     def verify(self, channel_id, host_id=None, app_term=None, config_generation=None):
         current = self.client.range(self._key(str(channel_id)))
@@ -537,6 +576,34 @@ class ChannelAuthority:
             return False, existing["value"]
         metrics_registry.metrics.inc("ofps.authority.event_commits_total")
         return True, value
+
+    def cleanup_events(self, credential, retain_applied):
+        if not credential.noop_committed:
+            raise NotLeaderError("new leader has not committed its no-op")
+        retain_applied = int(retain_applied)
+        if retain_applied < 0:
+            raise ValueError("retain_applied must be non-negative")
+        prefix = f"{self.prefix}/{credential.channel_id}/events/"
+        applied = []
+        for record in self.client.range_prefix(prefix):
+            try:
+                value = json.loads(record["value"])
+                is_applied = bool(value.get("applied", False))
+            except (TypeError, ValueError, json.JSONDecodeError) as error:
+                raise AuthorityError("stored event record is invalid") from error
+            if is_applied:
+                applied.append(record)
+        applied.sort(key=lambda item: item["mod_revision"])
+        remove_count = max(0, len(applied) - retain_applied)
+        for record in applied[:remove_count]:
+            self.client.compare_and_delete(
+                record["key"],
+                record["version"],
+                authority_compare=(credential.key, credential.key_revision),
+            )
+        if remove_count:
+            metrics_registry.metrics.inc("ofps.events.cleaned_total", remove_count)
+        return remove_count
 
     def release(self, credential):
         self.client.revoke(credential.lease_id)

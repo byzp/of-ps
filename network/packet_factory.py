@@ -9,6 +9,7 @@ from config import Config
 from network.msg_id import MsgId
 from network.packet_handler import PacketHandler
 from proto import net_pb2
+from server import request_journal
 from utils import event_trace, metrics as metrics_registry
 from utils.scanner import scan_handlers
 
@@ -152,9 +153,25 @@ class PacketFactory:
             )
         token = event_trace.activate(event_trace.new_trace(trace_id, produced_at_us))
         try:
-            if not session.running:
+            authority_guard = getattr(session, "authority_guard", None)
+            if (
+                not session.running
+                or (authority_guard is not None and not authority_guard())
+            ):
+                metrics_registry.metrics.inc("ofps.lobby.stale_queued_requests_total")
+                session.close()
                 return
-            handler.handle(session, data, packet_id)
+            request_journal.execute(
+                session,
+                msg_id,
+                data,
+                packet_id,
+                lambda: handler.handle(session, data, packet_id),
+            )
+        except request_journal.RequestRecoveryRequired as error:
+            logger.warning("Rejecting %s packet: %s", msg_id, error)
+            cls._log_unknown_packet(msg_id, data)
+            session.send(msg_id + 1, b"\x08\x02", packet_id, True)
         except Exception:
             exception_traceback = traceback.format_exc()
             logger.error("Error processing %s packet: \n%s", msg_id, exception_traceback)
