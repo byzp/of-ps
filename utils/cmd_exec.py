@@ -22,7 +22,7 @@ from server.scene_data import get_session, get_verified_sessions
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 import utils.db as db
-from utils import action_unlock, chat_expression, player_ability
+from utils import action_unlock, chat_expression, item_mgr, player_ability
 from utils.pb_create import make_item
 from utils.pb_create import make_SceneDataNotice
 from network.remote_link import get_connected_servers
@@ -101,6 +101,11 @@ def give(cmds: list):
                         tmp.main_item.item_id,
                         tmp.main_item.character,
                     )
+                elif tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Fashion:
+                    tmp.CopyFrom(item_mgr.grant_single_item(
+                        session.player_id, tmp.main_item.item_id,
+                        1 if len(cmds) < 4 else cmds[3],
+                    ))
                 else:
                     if tmp.main_item.item_tag not in [
                         EBagItemTag.EBagItemTag_Weapon,
@@ -180,6 +185,11 @@ def give(cmds: list):
                             tmp.main_item.item_id,
                             tmp.main_item.character,
                         )
+                    elif tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Fashion:
+                        tmp.CopyFrom(item_mgr.grant_single_item(
+                            session.player_id, tmp.main_item.item_id,
+                            1 if len(cmds) < 4 else cmds[3],
+                        ))
                     else:
                         if tmp.main_item.item_tag not in [
                             EBagItemTag.EBagItemTag_Weapon,

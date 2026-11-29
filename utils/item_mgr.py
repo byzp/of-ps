@@ -208,6 +208,19 @@ def _append_character_default_items(player_id, character, pack_notice, known_ite
         pack_notice.items.add().CopyFrom(detail)
 
 
+def _unlock_outfit_schemes(detail, count):
+    """每件重复时装解锁一个染色槽，保留已有方案并遵守槽位上限。"""
+    schemes = detail.main_item.outfit.dye_schemes
+    for scheme in schemes[:Config.MAX_DYE_SCHEME_NUM]:
+        if count <= 0:
+            return
+        if not scheme.is_un_lock:
+            scheme.is_un_lock = True
+            count -= 1
+    for _ in range(min(count, max(0, Config.MAX_DYE_SCHEME_NUM - len(schemes)))):
+        schemes.add(scheme_index=len(schemes), is_un_lock=True)
+
+
 def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=None):
     """礼包/商店等奖励的安全发放入口:
     可堆叠物品合并入背包; 实例类(武器/映像/防具等)新分配 instance_id 单独落库。"""
@@ -221,12 +234,17 @@ def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=Non
             # 可堆叠: 数量合并
             if detail.main_item.WhichOneof("item") == "base_item":
                 detail.main_item.base_item.num += num
+            elif detail.main_item.WhichOneof("item") == "outfit":
+                _unlock_outfit_schemes(detail, num)
             detail.main_item.is_new = gained_new
             db.set_item_detail(player_id, detail.SerializeToString(), item_id, None)
         else:
             pb_create.make_item(item_id, num, player_id, detail)
             detail.main_item.is_new = gained_new
             which = detail.main_item.WhichOneof("item")
+            if which == "outfit":
+                # 首件已包含默认槽位，同批多件中的其余件按重复获取处理。
+                _unlock_outfit_schemes(detail, num - 1)
             if which and _is_instance(detail):
                 db.set_item_detail(
                     player_id,
@@ -319,6 +337,14 @@ def grant_items(
                 rsp_items.add().CopyFrom(gain)
             if pack_notice is not None:
                 pack_notice.items.add().CopyFrom(det)
+            continue
+        if _tag_of(item_id) == EBagItemTag.EBagItemTag_Fashion:
+            totals.append(
+                grant_single_item(
+                    player_id, item_id, num,
+                    pack_notice=pack_notice, rsp_items=rsp_items,
+                )
+            )
             continue
         if _tag_of(item_id) in Config.ITEM_MGR_INSTANCE_TAGS:
             for _ in range(num):
