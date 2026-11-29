@@ -27,5 +27,4 @@ class DispatchHandler:
             "client_log_tcp_ip": Config.GAME_SERVER_GADGET_IP,
             "client_log_tcp_port": Config.GAME_SERVER_GADGET_PORT,
             "currentVersion": resources["currentVersion"],
-            "photo_share_cdn_url": resources["photo_share_cdn_url"],
         }

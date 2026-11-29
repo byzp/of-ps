@@ -6,6 +6,14 @@ class Config:
     HTTP_HOST = "0.0.0.0"
     HTTP_PORT = 21000
     CLIENT_VERSIONS_PATH = "resources/client_versions.json"
+    # 照片原始WebP数据的本地保存目录，与客户端按分享码读取的HTTP接口共用。
+    PHOTO_STORAGE_DIR = "data/photos"
+    # 照片墙沿用现有上传额度：基础30格，每次扩容5格，界面显示每日10次。
+    PHOTO_UPLOAD_MAX_BASE = 30
+    PHOTO_UPLOAD_GRID_INCREMENT = 5
+    PHOTO_TODAY_UPLOAD_LIMIT = 10
+    # 好友心愿单最多保存10件商品。
+    WISH_LIST_MAX = 10
     # 防具主、副属性按0–100随机参数下发，客户端结合等级配置计算实际数值。
     ARMOR_PROPERTY_ROLL_MAX = 100
     RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"

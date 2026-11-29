@@ -5,7 +5,6 @@ from proto.net_pb2 import WishListByShopIdReq, WishListByShopIdRsp, StatusCode
 
 import utils.db as db
 from utils.pb_create import make_PlayerBriefInfo
-import server.photo_share as ps
 
 
 @packet_handler(MsgId.WishListByShopIdReq)
@@ -18,11 +17,8 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         # 查询把该商品加入心愿单的好友
-        key = (req.shop_id, req.grid_id)
-        with ps.lock_wish:
-            ps.refresh_wish_week()
-            wisher_ids = [pid for pid, wish in ps.wish_lists.items() if key in wish]
-            rsp.week_send_count = ps.week_send_count.get(session.player_id, 0)
+        wisher_ids = db.get_wishers(req.shop_id, req.grid_id)
+        rsp.week_send_count = db.get_wish_weekly_count(session.player_id)
 
         for friend_info in db.get_friend_info(
             session.player_id,

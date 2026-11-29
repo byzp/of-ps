@@ -14,6 +14,7 @@ from http_server.client_versions import request_params
 from http_server.handlers.oauth_handler import OAuthHandler
 import utils.db as db
 from config import Config
+from utils.photo_share import photo_path
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,21 @@ async def get_image(version: str, filename: str, request: Request):
 
 @app.post("/dispatch/region_info")
 async def route_region_info(request: Request):
-    return JSONResponse(DispatchHandler.region_info(await request_params(request)))
+    result = DispatchHandler.region_info(await request_params(request))
+    # 客户端在HTTP服务地址后拼接此字段；完整URL会被拼成/http://...。
+    result["photo_share_cdn_url"] = "photos"
+    return JSONResponse(result)
+
+
+@app.get("/photos/{code}")
+@app.get("/photos/thumb/{code}")
+@app.get("/photos/{code}.webp")
+async def get_shared_photo(code: int):
+    target = photo_path(code)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Photo not found")
+    # 缩略图请求也直接返回已上传的WebP，由客户端按展示尺寸缩放。
+    return FileResponse(target, media_type="image/webp")
 
 
 @app.post("/dispatch/get_notice_url_list")

@@ -7,7 +7,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 
-import server.photo_share as ps
+from config import Config
 import utils.db as db
 
 
@@ -20,11 +20,7 @@ class Handler(PacketHandler):
         rsp = PhotoSharePaymentAddUploadGridRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        with ps.lock_photo:
-            ps.extra_upload_grid[session.player_id] = (
-                ps.extra_upload_grid.get(session.player_id, 0) + 5
-            )
-            db.set_photo_upload_grid(session.player_id, ps.extra_upload_grid[session.player_id])
+        db.add_photo_upload_grid(session.player_id, Config.PHOTO_UPLOAD_GRID_INCREMENT)
 
         session.send(
             MsgId.PhotoSharePaymentAddUploadGridRsp, rsp, packet_id

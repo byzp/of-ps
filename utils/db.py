@@ -3294,25 +3294,86 @@ def save_social_photo(record):
         _put_many(table, ("share_code", "player_id"), (), ((code, pid) for pid in record[field]))
 
 
+def next_photo_code():
+    """在upload组合操作内分配分享码，不依赖进程计数器或启动全表加载。"""
+    highest = db.execute("SELECT MAX(CAST(share_code AS INTEGER)) FROM photo_shares").fetchone()[0]
+    return max(time.time_ns() // 1000, (highest or 0) + 1)
+
+
+def _photo_select():
+    return (
+        "SELECT p.share_code,p.player_id,p.title,p.camera_param,p.create_time,p.player_name,p.head,"
+        "p.tag1,p.tag2,p.tag3,p.is_activity,p.activity_id,p.dye_download_total,p.character_id,p.weapon_id,"
+        "(SELECT COUNT(*) FROM photo_likes l WHERE l.share_code=p.share_code) AS likes_total,"
+        "(SELECT COUNT(*) FROM photo_favorites f WHERE f.share_code=p.share_code) AS favorite_total,"
+        "EXISTS(SELECT 1 FROM photo_likes l WHERE l.share_code=p.share_code AND l.player_id=?),"
+        "EXISTS(SELECT 1 FROM photo_favorites f WHERE f.share_code=p.share_code AND f.player_id=?) "
+        "FROM photo_shares p"
+    )
+
+
+def _photo_record(row):
+    columns = ("code", "player_id", "title", "camera_param", "upload_time", "player_name", "head",
+               "tag1", "tag2", "tag3", "is_activity", "activity_id", "dye_download_total",
+               "character_id", "weapon_id", "likes_total", "favorite_total", "likes_status", "favorite_status")
+    record = dict(zip(columns, row))
+    record["code"] = int(record["code"])
+    record["likes_status"] = bool(record["likes_status"])
+    record["favorite_status"] = bool(record["favorite_status"])
+    return record
+
+
+def get_photo_share(code, viewer_id):
+    row = db.execute(_photo_select() + " WHERE p.share_code=?",
+                     (viewer_id, viewer_id, str(code))).fetchone()
+    return _photo_record(row) if row else None
+
+
+def count_photo_shares(player_id):
+    return db.execute("SELECT COUNT(*) FROM photo_shares WHERE player_id=?", (player_id,)).fetchone()[0]
+
+
 @operation
-def load_social_photos():
-    columns = ("share_code", "player_id", "title", "camera_param", "create_time", "player_name", "head",
-               "tag1", "tag2", "tag3", "is_activity", "activity_id", "dye_download_total", "character_id", "weapon_id")
-    result = {}
-    for row in db.execute("SELECT " + ",".join(columns) + " FROM photo_shares").fetchall():
-        record = dict(zip(columns, row))
-        code = int(record.pop("share_code"))
-        record.update(code=code, camera_param=record["camera_param"] or b"",
-                      upload_time=record.pop("create_time"), likes=set(), favorites=set())
-        result[code] = record
-    for table, field in (("photo_likes", "likes"), ("photo_favorites", "favorites")):
-        for code, player_id in db.execute(f"SELECT share_code,player_id FROM {table}").fetchall():
-            result[int(code)][field].add(player_id)
-    return result
+def search_photo_shares(viewer_id, *, owner_id=None, favorite=False, code=None,
+                        text=None, activity=False, rank=False, start=0, end=0):
+    """筛选、排序、分页均在数据库完成；返回当前页记录及筛选后的总数。"""
+    conditions, params = [], []
+    if owner_id is not None:
+        conditions.append("p.player_id=?")
+        params.append(owner_id)
+    if favorite:
+        conditions.append("EXISTS(SELECT 1 FROM photo_favorites f WHERE f.share_code=p.share_code AND f.player_id=?)")
+        params.append(viewer_id)
+    if code is not None:
+        conditions.append("p.share_code=?")
+        params.append(str(code))
+    if text is not None:
+        conditions.append("(" + " OR ".join(f"instr(p.{field},?)>0" for field in
+                                            ("title", "tag1", "tag2", "tag3", "player_name")) + ")")
+        params.extend([text] * 5)
+        if not text:
+            conditions.append("0")
+    if activity:
+        conditions.append("p.is_activity=1")
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    total = db.execute("SELECT COUNT(*) FROM photo_shares p" + where, tuple(params)).fetchone()[0]
+    order = " ORDER BY " + ("likes_total DESC," if rank else "") + "p.create_time DESC,p.share_code DESC"
+    limit = max(0, end - start) if end else -1
+    rows = db.execute(_photo_select() + where + order + " LIMIT ? OFFSET ?",
+                      (viewer_id, viewer_id, *params, limit, start)).fetchall()
+    return [_photo_record(row) for row in rows], total
 
 
 def set_photo_upload_grid(player_id, count):
     _put("photo_settings", {"player_id": player_id}, {"extra_upload_grid": count})
+
+
+def get_photo_upload_grid(player_id):
+    return _value("photo_settings", "extra_upload_grid", {"player_id": player_id}, 0)
+
+
+def add_photo_upload_grid(player_id, count):
+    return _add("photo_settings", {"player_id": player_id}, "extra_upload_grid", count)
 
 
 @operation
@@ -3327,6 +3388,17 @@ def set_express_address(player_id, record):
 
 
 @operation
+def get_express_address(player_id):
+    rows = _rows("express_addresses", ("name", "phone", "address", "order_no"), {"player_id": player_id})
+    if not rows:
+        return None
+    record = dict(zip(("name", "phone", "address", "order_no"), rows[0]))
+    record["items"] = db.execute("SELECT item_id,num FROM express_items WHERE player_id=? ORDER BY position",
+                                 (player_id,)).fetchall()
+    return record
+
+
+@operation
 def set_wish_list(player_id, wish):
     _delete("wish_lists", {"player_id": player_id})
     _put_many(
@@ -3335,8 +3407,24 @@ def set_wish_list(player_id, wish):
     )
 
 
-def get_wish_weekly_counts(week):
-    return dict(_rows("wish_weekly_counts", ("player_id", "count"), {"week": week}))
+def get_wish_list(player_id):
+    columns = ("shop_id", "grid_id", "pool_id", "create_time")
+    return {(row[0], row[1]): dict(zip(columns, row))
+            for row in _rows("wish_lists", columns, {"player_id": player_id})}
+
+
+def get_wishers(shop_id, grid_id):
+    return {row[0] for row in _rows("wish_lists", ("player_id",), {"shop_id": shop_id, "grid_id": grid_id})}
+
+
+def get_wish_weekly_count(player_id):
+    return _value("wish_weekly_counts", "count", {"player_id": player_id, "week": time.strftime("%G-W%V")}, 0)
+
+
+@operation
+def complete_wish_purchase(buyer_id, target_id, shop_id, grid_id):
+    delete_wish_entry(target_id, shop_id, grid_id)
+    return _add("wish_weekly_counts", {"player_id": buyer_id, "week": time.strftime("%G-W%V")}, "count", 1)
 
 
 def set_wish_weekly_count(player_id, week, count):
@@ -3351,32 +3439,9 @@ def set_secondary_password(player_id, record):
     )
 
 
-@operation
-def load_social_accounts(week):
-    extra = dict(db.execute("SELECT player_id,extra_upload_grid FROM photo_settings").fetchall())
-    addresses = {}
-    for pid, name, phone, address, order_no in db.execute(
-        "SELECT player_id,name,phone,address,order_no FROM express_addresses"
-    ).fetchall():
-        addresses[pid] = {"name": name, "phone": phone, "address": address, "order_no": order_no, "items": []}
-    for pid, item, num in db.execute(
-        "SELECT player_id,item_id,num FROM express_items ORDER BY player_id,position"
-    ).fetchall():
-        addresses[pid]["items"].append((item, num))
-    wishes = {}
-    for pid, shop, grid, pool, created in db.execute(
-        "SELECT player_id,shop_id,grid_id,pool_id,create_time FROM wish_lists"
-    ).fetchall():
-        wishes.setdefault(pid, {})[shop, grid] = {
-            "shop_id": shop, "grid_id": grid, "pool_id": pool, "create_time": created,
-        }
-    passwords = {
-        pid: {"password": password, "open": bool(opened)}
-        for pid, password, opened in db.execute(
-            "SELECT player_id,password,is_open FROM secondary_passwords"
-        ).fetchall()
-    }
-    return extra, addresses, wishes, get_wish_weekly_counts(week), passwords
+def get_secondary_password(player_id):
+    rows = _rows("secondary_passwords", ("password", "is_open"), {"player_id": player_id})
+    return {"password": rows[0][0], "open": bool(rows[0][1])} if rows else {"password": "", "open": False}
 
 
 @operation

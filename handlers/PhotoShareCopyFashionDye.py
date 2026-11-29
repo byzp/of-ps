@@ -1,5 +1,3 @@
-import utils.db as _db
-
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -13,7 +11,6 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils.res_loader import res
-import server.photo_share as ps
 from utils import item_mgr
 
 
@@ -73,11 +70,7 @@ class Handler(PacketHandler):
         )
 
         # 分享记录的染色下载数 +1
-        with ps.lock_photo:
-            record = ps.photos.get(req.code)
-            if record:
-                record["dye_download_total"] += 1
-                db.add_photo_dye_download(req.code)
+        db.add_photo_dye_download(req.code)
 
         rsp.status = StatusCode.StatusCode_OK
         session.send(MsgId.PhotoShareCopyFashionDyeRsp, rsp, packet_id)  # 2561,2562

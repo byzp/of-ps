@@ -5,7 +5,7 @@ import time
 
 from proto.net_pb2 import UploadExpressAddressReq, UploadExpressAddressRsp, StatusCode
 
-import server.photo_share as ps
+from utils import db
 
 logger = logging.getLogger(__name__)
 
@@ -20,15 +20,13 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         order_no = f"{session.player_id}{int(time.time())}"
-        with ps.lock_express:
-            ps.express_address[session.player_id] = {
-                "name": req.name,
-                "phone": req.phone,
-                "address": req.address,
-                "items": [(item.item_id, item.num) for item in req.items],
-                "order_no": order_no,
-            }
-            ps.persist_address(session.player_id)
+        db.set_express_address(session.player_id, {
+            "name": req.name,
+            "phone": req.phone,
+            "address": req.address,
+            "items": [(item.item_id, item.num) for item in req.items],
+            "order_no": order_no,
+        })
         logger.info(
             "玩家上传收货地址 player=%s name=%s phone=%s address=%s order_no=%s",
             session.player_id,

@@ -3,7 +3,7 @@ from network.msg_id import MsgId
 
 from proto.net_pb2 import WishListByFriendIdReq, WishListByFriendIdRsp, StatusCode
 
-import server.photo_share as ps
+from utils import db
 
 
 @packet_handler(MsgId.WishListByFriendIdReq)
@@ -16,16 +16,12 @@ class Handler(PacketHandler):
         rsp = WishListByFriendIdRsp()
         rsp.status = StatusCode.StatusCode_OK
         rsp.player_id = req_player_id
-        # 返回该玩家心愿单(ps.wish_lists 已持久化)
-        with ps.lock_wish:
-            ps.refresh_wish_week()
-            wish = ps.wish_lists.get(req_player_id, {})
-            for entry in wish.values():
-                info = rsp.wish_list.add()
-                info.shop_id = entry["shop_id"]
-                info.grid_id = entry["grid_id"]
-                info.pool_id = entry["pool_id"]
-                info.create_time = entry["create_time"]
-            rsp.week_send_count = ps.week_send_count.get(req_player_id, 0)
+        for entry in db.get_wish_list(req_player_id).values():
+            info = rsp.wish_list.add()
+            info.shop_id = entry["shop_id"]
+            info.grid_id = entry["grid_id"]
+            info.pool_id = entry["pool_id"]
+            info.create_time = entry["create_time"]
+        rsp.week_send_count = db.get_wish_weekly_count(req_player_id)
 
         session.send(MsgId.WishListByFriendIdRsp, rsp, packet_id)  # 2685,2686

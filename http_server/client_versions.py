@@ -75,5 +75,4 @@ def resource_info(params=None):
         "currentVersion": selected,
         "hotOssUrl": profile.get("hotOssUrl", Config.RES_URL),
         "server": profile.get("server", "cn_prod_main"),
-        "photo_share_cdn_url": profile.get("photo_share_cdn_url", "https://cdn-photo-of.inutan.com/cn_prod_main"),
     }

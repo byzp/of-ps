@@ -16,7 +16,6 @@ from utils import item_mgr
 from utils.res_loader import res
 from utils.pb_create import make_item
 from server.scene_data import get_session
-import server.photo_share as ps
 
 
 @packet_handler(MsgId.WishListBuyReq)
@@ -135,15 +134,9 @@ class Handler(PacketHandler):
             target_notice.items.add().CopyFrom(gift)
 
         # 从好友心愿单移除该项, 并累计本周赠送次数
-        with ps.lock_wish:
-            ps.refresh_wish_week()
-            ps.wish_lists.get(target_player_id, {}).pop((shop_id, grid_id), None)
-            ps.week_send_count[session.player_id] = (
-                ps.week_send_count.get(session.player_id, 0) + 1
-            )
-            rsp.week_send_count = ps.week_send_count[session.player_id]
-            db.delete_wish_entry(target_player_id, shop_id, grid_id)
-            ps.persist_week_count(session.player_id)
+        rsp.week_send_count = db.complete_wish_purchase(
+            session.player_id, target_player_id, shop_id, grid_id
+        )
 
         rsp.status = StatusCode.StatusCode_OK
         session.send(MsgId.WishListBuyRsp, rsp, packet_id)  # 2689,2690
