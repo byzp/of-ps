@@ -166,10 +166,19 @@ class Handler(PacketHandler):
                 ing_count = ingredient.get("food_item_count", 0)
                 if ing_id and ing_count > 0:
                     refunds.append((ing_id, ing_count))
-            refunds.append((_DARK_FOOD_ID, 1))
+                    returned = result.skill_return_items.add()
+                    returned.item_id = ing_id
+                    returned.num = ing_count
             item_mgr.grant_items(
                 session.player_id,
                 refunds,
+                pack_notice=rsp1,
+                session=session,
+            )
+            # 客户端只取 result_items[0] 展示成品；食材返还用专用字段。
+            item_mgr.grant_items(
+                session.player_id,
+                [(_DARK_FOOD_ID, 1)],
                 rsp_items=result.result_items,
                 pack_notice=rsp1,
                 session=session,
