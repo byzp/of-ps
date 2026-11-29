@@ -14,7 +14,7 @@ from utils import item_mgr
 def _quick_cfg(item_id, player_level):
     """QuickObtaining.json quick_obtaining: 按物品 id 查速刷条目,
     quick_obtaining_item 按 player_level 分档, 取 <= 玩家等级的最高档。
-    返回 {"num": 单次获得数量, "need_vitality": 单次体力消耗} 或 None。"""
+    返回包含单次产量、体力消耗和星石消耗的配置，或 None。"""
     entries = None
     for e in (
         res.get("QuickObtaining", {})
@@ -70,23 +70,26 @@ class Handler(PacketHandler):
             return
         rounds = count // per_round
         gain = count
-        cost = cfg.get("need_vitality", 0) * rounds
-        gain_exp = cost * Config.EXP_PER_VITALITY
-
-        if not req.is_sweep:
-            # 预览: 只返回将要获得的物品, 不扣体力不入库
-            tmp = rsp.rewards.add()
-            tmp.main_item.item_id = req.item_id
-            tmp.main_item.base_item.item_id = req.item_id
-            tmp.main_item.base_item.num = gain
-            session.send(MsgId.ItemSweepRsp, rsp, packet_id)  # 1355,1356
+        # 客户端确认支付后才发请求；is_sweep 区分体力与星石，不表示预览。
+        cost_id = (
+            Config.VITALITY_ITEM_ID
+            if req.is_sweep
+            else Config.QUICK_OBTAINING_CURRENCY_ITEM_ID
+        )
+        cost_field = "need_vitality" if req.is_sweep else "need_specialcurrency"
+        per_cost = cfg.get(cost_field, 0)
+        if per_cost <= 0:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.ItemSweepRsp, rsp, packet_id)
             return
+        cost = per_cost * rounds
+        gain_exp = cost * Config.EXP_PER_VITALITY if req.is_sweep else 0
 
         notice = PackNotice()
         notice.status = StatusCode.StatusCode_OK
-        if cost and not item_mgr.consume_items(
+        if not item_mgr.consume_items(
             session.player_id,
-            [(Config.VITALITY_ITEM_ID, cost)],
+            [(cost_id, cost)],
             pack_notice=notice,
             session=session,
         ):
