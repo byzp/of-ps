@@ -6,6 +6,8 @@ class Config:
     HTTP_HOST = "0.0.0.0"
     HTTP_PORT = 21000
     CLIENT_VERSIONS_PATH = "resources/client_versions.json"
+    # 防具主、副属性按0–100随机参数下发，客户端结合等级配置计算实际数值。
+    ARMOR_PROPERTY_ROLL_MAX = 100
     RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"
 
     GAME_SERVER_GADGET_IP = "127.0.0.1"  # access

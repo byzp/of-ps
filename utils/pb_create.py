@@ -37,6 +37,7 @@ import server.notice_sync as notice_sync
 from utils import flag_config, flag_state, collection_state, weather, global_buff, garden_state, quest_track, abyss_rank
 from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids
+from utils.armor_roll import fill_random_properties
 
 
 def make_ScenePlayer(session):
@@ -568,24 +569,10 @@ def make_item(
                                     armor.main_property_type = random.choice(
                                         list(prop_group.keys())
                                     )
-                                    val = random.uniform(
-                                        group_s[
-                                            prop_group[armor.main_property_type][0]
-                                        ],
-                                        group_s[
-                                            prop_group[armor.main_property_type][1]
-                                        ],
+                                    armor.main_property_val = random.randint(
+                                        0, Config.ARMOR_PROPERTY_ROLL_MAX
                                     )
-                                    armor.main_property_val = (
-                                        int(val)
-                                        if armor.main_property_type
-                                        in [
-                                            EPropertyType.EPropertyType_ExtHp,
-                                            EPropertyType.EPropertyType_ExtAttack,
-                                            EPropertyType.EPropertyType_ExtDefense,
-                                        ]
-                                        else int(val * 100)
-                                    )
+                                    fill_random_properties(armor, group_s)
                                     armor.wearer_id = 0
                                     armor.level = (
                                         equipment_level
