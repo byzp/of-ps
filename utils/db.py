@@ -2994,6 +2994,14 @@ def get_interval(player_id):
     return state
 
 
+def get_friend_interval_owners(player_id):
+    return [row[0] for row in db.execute(
+        "SELECT friend_id FROM friend WHERE player_id=? AND friend_status=2 AND friend_id<>? "
+        "UNION SELECT player_id FROM interval_members WHERE member_id=? AND player_id<>?",
+        (player_id, player_id, player_id, player_id),
+    ).fetchall()]
+
+
 @operation
 def set_interval(player_id, state):
     _put(

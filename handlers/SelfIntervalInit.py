@@ -36,18 +36,7 @@ class Handler(PacketHandler):
                 return
             rsp.is_start = True
 
-            interval = rsp.interval
-            interval.interval_id = info["interval_id"]
-            interval.finish_time = info["finish_time"]
-            interval.player_id = session.player_id
-            interval.create_time = info["create_time"]
-            for m in info["member"]:
-                member = interval.member.add()
-                member.player_id = m["player_id"]
-                member.nick_name = m["nick_name"]
-                member.head = m["head"]
-                member.join_time = m["join_time"]
-                member.is_reward = m["is_reward"]
+            garden_state.fill_interval_info(rsp.interval, session.player_id, info)
         else:
             # 尚未在调查领奖时发现间隙。
             rsp.is_start = False

@@ -5,13 +5,11 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     IntervalJoinReq,
     IntervalJoinRsp,
-    IntervalChangeNotice,
     PackNotice,
     StatusCode,
 )
 import utils.garden_state as garden_state
 from utils import item_mgr
-from server.scene_data import get_session
 
 """
 # 加入好友的间隙帮忙加速 1835 1836 -> 1832
@@ -104,13 +102,4 @@ class Handler(PacketHandler):
         if pack.items:
             session.send(MsgId.PackNotice, pack, 0)
 
-        # 通知在线的间隙主人: 完成时间发生变化
-        for s in get_session():
-            if s.player_id == req.friend_id:
-                notice = IntervalChangeNotice()
-                notice.status = StatusCode.StatusCode_OK
-                notice.player_id = req.friend_id
-                notice.interval_id = info["interval_id"]
-                notice.finish_time = info["finish_time"]
-                s.send(MsgId.IntervalChangeNotice, notice, 0)  # 1832
-                break
+        garden_state.notify_interval_change(req.friend_id, info)

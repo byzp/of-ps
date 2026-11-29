@@ -3,7 +3,9 @@
 from config import Config
 from utils import item_mgr as items_util
 
-from proto.net_pb2 import ItemDetail
+from proto.net_pb2 import ItemDetail, IntervalChangeNotice, StatusCode
+from network.msg_id import MsgId
+from server.scene_data import get_session
 
 
 import random
@@ -164,6 +166,28 @@ def reset_interval(player_id):
 def set_interval(player_id, state):
     """持久化间隙状态"""
     db.set_interval(player_id, state)
+
+
+def fill_interval_info(target, owner_id, info):
+    target.interval_id = info["interval_id"]
+    target.finish_time = info["finish_time"]
+    target.player_id = owner_id
+    target.create_time = info["create_time"]
+    for member in info["member"]:
+        target.member.add(**member)
+
+
+def notify_interval_change(owner_id, info):
+    recipients = {pid for pid, status in db.get_friend_info(owner_id, None, "friend_id,friend_status")
+                  if status == 2}
+    recipients.update(member["player_id"] for member in info["member"])
+    notice = IntervalChangeNotice(
+        status=StatusCode.StatusCode_OK, player_id=owner_id,
+        interval_id=info["interval_id"], finish_time=info["finish_time"],
+    )
+    for other in get_session():
+        if other.player_id in recipients:
+            other.send(MsgId.IntervalChangeNotice, notice, 0)
 
 
 def interval_rewards():

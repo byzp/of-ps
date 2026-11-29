@@ -59,3 +59,4 @@ class Handler(PacketHandler):
         session.send(MsgId.IntervalQuickRsp, rsp, packet_id)  # 1837,1838
         if pack is not None:
             session.send(MsgId.PackNotice, pack, 0)  # 背包变化通知
+        garden_state.notify_interval_change(session.player_id, info)

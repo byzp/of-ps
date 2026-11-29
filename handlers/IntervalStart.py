@@ -72,3 +72,5 @@ class Handler(PacketHandler):
         session.send(MsgId.IntervalStartRsp, rsp, packet_id)  # 1833,1834
         if pack.items:
             session.send(MsgId.PackNotice, pack, 0)
+        if rsp.status == StatusCode.StatusCode_OK:
+            garden_state.notify_interval_change(session.player_id, info)
