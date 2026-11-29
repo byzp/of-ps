@@ -88,7 +88,7 @@ def migrate(database, *, dry_run=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=ROOT / "player.db", help="Database path (default: project player.db)")
+    parser.add_argument("--db", type=Path, default=ROOT / "data" / "player.db", help="Database path (default: data/player.db)")
     parser.add_argument("--dry-run", action="store_true", help="Inspect only; do not convert or create a backup")
     args = parser.parse_args()
     try:

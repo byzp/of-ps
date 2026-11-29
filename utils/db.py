@@ -174,6 +174,7 @@ def save():
 
 def init():
     # 初始化数据库连接,仅主线程调用,无需加锁
+    os.makedirs(os.path.dirname(os.path.abspath(Config.DB_PATH)), exist_ok=True)
     if not os.path.exists(Config.DB_PATH):
         logger.warning("database not exists!")
     global db, conn

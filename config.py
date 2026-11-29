@@ -61,7 +61,7 @@ class Config:
     LINK_POOL_CACHE = "./link_pool.json"
 
     # database
-    DB_PATH = "./player.db"
+    DB_PATH = "./data/player.db"
     IN_MEMORY = True  # False=文件库；True=内存库+save命令/退出快照
 
     # Package scanning
