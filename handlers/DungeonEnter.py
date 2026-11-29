@@ -18,7 +18,7 @@ from proto.net_pb2 import (
 import server.scene_data as scene_data
 import utils.db as db
 from utils import achieve_track as _at
-from utils import treasure_box, dungeon_state
+from utils import treasure_box, dungeon_state, gather_state
 from utils.dungeon_reward import dungeon_config, prerequisite_finished
 from utils.pb_create import make_SceneTeam, make_scene_treasure_boxes
 
@@ -73,6 +73,7 @@ class Handler(PacketHandler):
                 req.dungeon_id, 0, 0, dungeon_state.starting_phase(req.dungeon_id)
             ]
             session.abyss_bonus_type = None
+            gather_state.fill_dungeon(session, cfg, rsp)
             if cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
                 treasure_box.reset_dungeon_boxes(session.player_id, req.dungeon_id)
             rsp.treasure_boxes.extend(

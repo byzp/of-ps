@@ -1,6 +1,7 @@
 import random
 import time
 
+from config import Config
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 from proto.net_pb2 import (
@@ -17,6 +18,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils import achieve_track, action_unlock, global_buff
 from utils import item_mgr
+from utils.dungeon_reward import dungeon_config
 from utils.res_loader import res
 from server import scene_data
 
@@ -33,8 +35,19 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         rsp = ItemUseRsp()
-        rsp.dungeon_id = session.dungeon[0] if session.dungeon else 0
         rsp.status = StatusCode.StatusCode_OK
+
+        # 客户端以此ID请求DungeonView；当前所在副本不是钥匙的目标空间。
+        if req.item_id in Config.TELEPORT_KEY_DUNGEONS:
+            destinations = [
+                dungeon_id for dungeon_id in Config.TELEPORT_KEY_DUNGEONS[req.item_id]
+                if dungeon_config(dungeon_id)
+            ]
+            if not destinations:
+                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                session.send(MsgId.ItemUseRsp, rsp, packet_id)
+                return
+            rsp.dungeon_id = random.choice(destinations)
 
         item = db.get_item_detail(session.player_id, req.item_id)
         if not item:

@@ -337,6 +337,26 @@ class Config:
         4: (4,),
         5: (5,),
     }
+    # 采集钥匙对应的资源岛副本；TeleportKey表只提供场景解锁条件，
+    # 目标按六种钥匙及Dungeon资源岛的配置顺序对应，通用钥匙随机选择。
+    TELEPORT_KEY_DUNGEONS = {
+        700: (9710301, 9720301, 9730301, 9740301, 9750301, 9760301),
+        711: (9710301,),
+        712: (9720301,),
+        713: (9730301,),
+        714: (9740301,),
+        715: (9750301,),
+        716: (9760301,),
+    }
+    # Gather.new_weapon_type -> 客户端eGatherType、普通采集额度列、幸运采集额度列。
+    GATHER_LIMIT_FIELDS = {
+        4: (0, "flower_num", "lucky_finishflower_num"),
+        5: (1, "wood_num", "lucky_finishwood_num"),
+        6: (2, "stone_num", "lucky_finishstone_num"),
+        7: (3, "butterfly_num", "lucky_finishbutterfly_num"),
+        8: (4, "water_num", "lucky_finishwater_num"),
+        15: (5, "pick_num", "lucky_finishpick_num"),
+    }
     # 探索完成度包含的图鉴收集类型。
     EXPLORE_COLL_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     # 采集产出物 id 前缀 -> (基础类型, 星符聚合类型, 世界计数子类)
@@ -654,7 +674,6 @@ class Config:
 
     # 排行榜最多返回的条目数。
     MAX_RANK_ENTRIES = 50
-
     # 联合演算排名以万分比下发；凭证每日凌晨5点重置，赛季奖励使用邮件25。
     RANK_RATIO_SCALE = 10000
     BOSS_RUSH_TICKET_RESET_HOUR = 5
@@ -664,6 +683,7 @@ class Config:
     EMOTION_MOON_FIXED_SCENE_ID = 1003
     EMOTION_MOON_DAILY_COUNT = 6
     EMOTION_MOON_REGION_SCENES = {50: 1000, 51: 1001, 52: 1002, 53: 1003}
+
     # 每日结算的本地时间小时，范围为 0 至 23。
     DAY_RESET_HOUR = 4
 

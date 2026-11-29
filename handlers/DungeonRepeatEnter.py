@@ -9,7 +9,7 @@ from proto.net_pb2 import DungeonRepeatEnterReq, DungeonRepeatEnterRsp, StatusCo
 import utils.db as db
 from utils.pb_create import make_SceneTeam, make_scene_treasure_boxes
 from utils.dungeon_reward import dungeon_config, prerequisite_finished
-from utils import treasure_box, dungeon_state
+from utils import treasure_box, dungeon_state, gather_state
 
 
 @packet_handler(MsgId.DungeonRepeatEnterReq)
@@ -52,6 +52,7 @@ class Handler(PacketHandler):
         session.dungeon[2] = 0
         session.dungeon[3] = dungeon_state.starting_phase(dungeon_id)
         session.abyss_bonus_type = None
+        gather_state.fill_dungeon(session, cfg, rsp)
 
         if cfg and cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
             treasure_box.reset_dungeon_boxes(session.player_id, dungeon_id)

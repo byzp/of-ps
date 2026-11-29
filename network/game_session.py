@@ -77,6 +77,8 @@ class GameSession:
         "color_data",
         "fishing",
         "dungeon",
+        "dungeon_gather_group",
+        "dungeon_gather_counts",
         "abyss_bonus_type",
         "abyss_rank",
         "quests",
@@ -130,6 +132,8 @@ class GameSession:
         self.color_data = [None, None, PosColor()]
         self.fishing = False
         self.dungeon = [0, 0, 0, -1]
+        self.dungeon_gather_group = 0
+        self.dungeon_gather_counts = {}
         self.abyss_bonus_type = None
         self.abyss_rank = 0
         self.quests = {}
