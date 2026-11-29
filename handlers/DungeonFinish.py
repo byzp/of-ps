@@ -48,6 +48,12 @@ class Handler(PacketHandler):
             # 副本条件按 Dungeon.new_mission_type 分类；普通战斗本计116，
             # 资源获取本计117，指定副本条件仍按 dungeon_id 精确匹配。
             if first:
+                if dungeon_state.abyss_stage(dg.dungeon_id) is not None:
+                    teams = dungeon_state.abyss_teams(dg)
+                else:
+                    teams = [(dg.char1, dg.char2, dg.char3)]
+                for team in teams:
+                    achieve_track.report(session, "battle_finish", team=team)
                 achieve_track.report(
                     session,
                     "dungeon_finish",

@@ -888,17 +888,21 @@ def _report_ops(session, event, *, match=None, amount=1, **fields):
             add(session, 42, amount, match=(dungeon_id, fields["monster_id"]))
         return
     if event == "battle_finish":
-        row = db.get_players_info(session.player_id, "team")
-        if not row:
-            return
-        team = row[0]
+        team = fields.get("team")
+        if team is None:
+            row = db.get_players_info(session.player_id, "team")
+            if not row:
+                return
+            team = row[0]
         if not isinstance(team, (list, tuple)):
             return
-        team_ids = [character_id for character_id in team if character_id]
-        for character_id in team_ids:
-            add(session, 88, amount, match=character_id)
-        if team_ids:
-            add(session, 89, amount, match=team_ids[0])
+        # 同伴和领队共用一次结算；领队必须是原始第一位，不能从空位后递补。
+        with batch(session):
+            for character_id in dict.fromkeys(team):
+                if character_id:
+                    add(session, 88, amount, match=character_id)
+            if team and team[0]:
+                add(session, 89, amount, match=team[0])
         return
     ops = Config.ACHIEVE_TRACK_EVENTS.get(event)
     if ops is None:

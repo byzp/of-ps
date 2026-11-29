@@ -116,6 +116,8 @@ class Handler(PacketHandler):
 
         session.send(MsgId.DungeonSweepRsp, rsp, packet_id)  # 1353,1354
         session.send(MsgId.PackNotice, notice, 0)  # 1400
+        # 奖励倍率只影响奖励和消耗，每次扫荡仍是一场战斗。
+        achieve_track.report(session, "battle_finish")
         achieve_track.report(
             session,
             "dungeon_finish",

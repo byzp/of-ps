@@ -1,4 +1,4 @@
-from utils import achieve_track, battle_rewards
+from utils import achieve_track, battle_rewards, dungeon_state
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -24,6 +24,10 @@ from utils.res_loader import res
 @packet_handler(MsgId.BattleEncounterStateUpdateReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with dungeon_state.player_lock(session.player_id):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = BattleEncounterStateUpdateReq()
         req.ParseFromString(data)
 
@@ -48,18 +52,21 @@ class Handler(PacketHandler):
 
         # 成就: 完成遭遇战103(按世界/场景) / 遭遇战获胜5(区域)
 
-        if (
+        first = (
             req.battle_state == BattleState.Finish
             and previous.get(req.encounter_id, (0, 0))[0] != BattleState.Finish
-        ):
+        )
+        if first:
             battle_rewards.grant_character_exp(session, "encounter", req.encounter_id)
         session.send(MsgId.BattleEncounterStateUpdateRsp, rsp, packet_id)
-        if req.battle_state == BattleState.Finish:
+        if first:
             # 成就: 完成遭遇战(按世界/场景计数 + 获胜 + 指定坐标清除灰物,
             # 事件层归族; 主线任务条件由 achieve_track->quest_track 推进)
-            achieve_track.report(
-                session,
-                "encounter_done",
-                match=req.encounter_id,
-                scene=getattr(session, "scene_id", 0),
-            )
+            with achieve_track.batch(session):
+                achieve_track.report(session, "battle_finish")
+                achieve_track.report(
+                    session,
+                    "encounter_done",
+                    match=req.encounter_id,
+                    scene=getattr(session, "scene_id", 0),
+                )
