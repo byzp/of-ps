@@ -17,7 +17,7 @@ from proto.net_pb2 import (
 from network.msg_id import MsgId
 
 import utils.db as db
-from utils import achieve_track, chat_expression, player_ability
+from utils import achieve_track, action_unlock, chat_expression, player_ability
 from utils import pb_create
 from utils.res_loader import res
 
@@ -254,6 +254,8 @@ def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=Non
         chat_expression.notify_granted(player_id, [item_id])
     if num > 0 and _tag_of(item_id) == EBagItemTag.EBagItemTag_UnlockAbilityItem:
         player_ability.unlock_items(player_id, [item_id])
+    if num > 0:
+        action_unlock.notify_granted(player_id, [item_id])
     return detail
 
 
@@ -386,6 +388,9 @@ def grant_items(
                      if num > 0 and _tag_of(item_id) == EBagItemTag.EBagItemTag_UnlockAbilityItem]
     if ability_items:
         player_ability.unlock_items(player_id, ability_items, session)
+    action_unlock.notify_granted(
+        player_id, (item_id for item_id, num in reward_list if num > 0), session,
+    )
     return totals
 
 

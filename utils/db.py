@@ -2567,18 +2567,36 @@ def add_flags(player_id, kind, flag_ids):
     )
 
 
-def get_actions(player_id, now_ms=0):
+def get_actions(player_id):
+    """学习动作永久保留；旧列名 expire_time 仅保存学习时间，不判断过期。"""
     return dict(db.execute(
-        "SELECT action_id,expire_time FROM player_actions WHERE player_id=? AND expire_time>?",
-        (player_id, now_ms),
+        "SELECT action_id,expire_time FROM player_actions WHERE player_id=?",
+        (player_id,),
     ).fetchall())
 
 
-def learn_action(player_id, action_id, expire_time):
+@operation
+def learn_action(player_id, action_id):
+    """记录不可传授的学习动作；正式获取的动作不再添加学习标记。"""
+    if has_claimed(player_id, "action_unlock", action_id):
+        return None
+    learned_time = int(time.time() * 1000)
     db.execute(
-        "INSERT INTO player_actions VALUES(?,?,?) ON CONFLICT(player_id,action_id) DO UPDATE SET expire_time=MAX(expire_time,excluded.expire_time)",
-        (player_id, action_id, expire_time),
+        "INSERT INTO player_actions VALUES(?,?,?) ON CONFLICT(player_id,action_id) DO NOTHING",
+        (player_id, action_id, learned_time),
     )
+    return get_actions(player_id)[action_id]
+
+
+@operation
+def unlock_action(player_id, action_id):
+    """正式获取动作并清除学习标记，返回是否首次正式获取。"""
+    is_new = try_claim(player_id, "action_unlock", action_id)
+    db.execute(
+        "DELETE FROM player_actions WHERE player_id=? AND action_id=?",
+        (player_id, action_id),
+    )
+    return is_new
 
 
 def record_tutorial(player_id, tutorial_id):

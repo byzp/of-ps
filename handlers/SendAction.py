@@ -5,16 +5,14 @@ from network.msg_id import MsgId
 from proto.net_pb2 import SendActionReq, SendActionRsp, SendActionNotice, StatusCode
 from server.scene_data import up_action
 
-import time
-
 import utils.db as db
 from utils.res_loader import res
 from utils import achieve_track
 
 
 def _is_learned(player_id, action_id) -> bool:
-    """该动作是否在有效期内被学习过(player_actions 表)"""
-    return action_id in db.get_actions(player_id, int(time.time() * 1000))
+    """学习但尚未正式获取的动作不可继续传授。"""
+    return action_id in db.get_actions(player_id)
 
 
 @packet_handler(MsgId.SendActionReq)
@@ -40,7 +38,7 @@ class Handler(PacketHandler):
         tmp.action_id = req.action_id
         tmp.from_player_id = session.player_id
         tmp.from_player_name = session.player_name
-        # 已通过 ActionStudy 学习且未过期的动作标记为 is_study
+        # 学习动作永久保留，正式获取后由发奖流程清除学习标记。
         tmp.is_study = _is_learned(session.player_id, req.action_id)
 
         rsp.status = StatusCode.StatusCode_OK

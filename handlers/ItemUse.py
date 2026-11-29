@@ -15,7 +15,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 import utils.db as db
-from utils import achieve_track, global_buff
+from utils import achieve_track, action_unlock, global_buff
 from utils import item_mgr
 from utils.res_loader import res
 from server import scene_data
@@ -159,7 +159,7 @@ class Handler(PacketHandler):
                 achieve_track.report(session, "energy_restore", amount=req.num)
 
         # 互动道具(Expression.catcher: need_item_i_d -> action_i_d,
-        # new_bag_item_tag=55): 使用后解锁动作(24h, 与 ActionStudy 同存储)
+        # new_bag_item_tag=55): 使用后学习动作，与 ActionStudy 同存储。
         catcher = next(
             (
                 e
@@ -170,8 +170,7 @@ class Handler(PacketHandler):
         )
         if catcher:
 
-            expire_ms = int((time.time() + 24 * 3600) * 1000)
-            db.learn_action(session.player_id, catcher["action_i_d"], expire_ms)
+            action_unlock.learn_action(session, catcher["action_i_d"])
             achieve_track.report(session, "use_interact_item")
 
         for data in res.get("Reward", {}).get("reward_pool", {}).get("datas", []):

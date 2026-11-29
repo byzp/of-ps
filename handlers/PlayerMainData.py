@@ -31,7 +31,7 @@ from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer
 from utils import quest_track
-from utils import activity_state, chat_expression, global_buff, flag_state, abyss_rank
+from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
 from server.scene_data import up_scene_action
@@ -198,6 +198,7 @@ class Handler(PacketHandler):
         flag_state.unlock_world_level_challenges(session, notify=False)
         session.send(MsgId.SceneDataNotice, make_SceneDataNotice(session), 0)
         chat_expression.send_login_notice(session)
+        action_unlock.send_login_notice(session)
 
         rsp = ShopInitNotice()
         rsp.status = StatusCode.StatusCode_OK
