@@ -39,17 +39,23 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         current = db.get_players_info(session.player_id, "avatar_frame,pendant")
+        frame_changed = False
         for field, old_value in zip(("avatar_frame", "pendant"), current):
             value = getattr(req.appearance, field)
             if value and value != old_value:
                 db.set_players_info(session.player_id, field, value)
-                setattr(rsp.appearance, field, value)
+                if field == "avatar_frame":
+                    frame_changed = True
+            else:
+                value = old_value
+            # 客户端替换整份PlayerAppearance，回包必须保留另一项已佩戴装扮。
+            setattr(rsp.appearance, field, value or 0)
 
         session.send(
             MsgId.UpdatePlayerAppearanceRsp, rsp, packet_id
         )  # 更换头像框 挂件 2631 2632
 
-        if not rsp.appearance.avatar_frame:
+        if not frame_changed:
             return
 
         session.scene_player.avatar_frame = rsp.appearance.avatar_frame
