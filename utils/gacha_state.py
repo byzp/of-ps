@@ -242,6 +242,7 @@ def fill_info(player_id, gacha_id, info, target):
     target.gacha_times = db.get_total_gacha_num(player_id, gacha_id)
     target.guarantee = remaining(player_id, gacha_id, info)
     target.optional_up_item, target.choose_pool_id = selection(player_id, gacha_id)
+    target.optional_value = 0
     if info.get("new_u_i_gacha_type") == 5 and target.optional_up_item:
         misses = db.get_gacha_guarantee(player_id, counter_id(gacha_id, info))
         target.optional_value = round(fashion_wish_rate(misses) * 100)
@@ -286,7 +287,11 @@ def draw_item(player_id, gacha_id, current, fixed_item=0):
             )
         if item_id in pools[40004]:
             four = 0
-        if item_id == optional:
+        if optional and item_id == optional:
+            five = 0
+            db.set_gacha_optional(player_id, gacha_id, 0, 0)
+            current["optional"] = 0
+        elif not optional:
             five = 0
     else:
         big_items = pools[current["big_pool"]]
