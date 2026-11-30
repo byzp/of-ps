@@ -76,6 +76,7 @@ def players(cmds):
 
 
 def give(cmds: list):
+    """增发物品：材料累加，实例新增；已有角色和铭文保留养成，服装解锁染色槽。"""
     match = False
     target_session = []
     if len(cmds) < 3:
@@ -95,14 +96,106 @@ def give(cmds: list):
     if not match:
         logger.warning("No matching players found.")
         return
-    for session in target_session:
-        chrs = []
-        for i in res["Character"]["character"]["datas"]:
-            chrs.append(i["i_d"])
-        if cmds[2] == "all":
-            items = make_item(0, 0, session.player_id, None, True)
-            for tmp in items:
-                if tmp.main_item.item_id in chrs:
+    with db.player_scope(*(session.player_id for session in target_session)):
+        for session in target_session:
+            _give_to_player(session, cmds)
+
+
+def _give_to_player(session, cmds):
+    chrs = []
+    for i in res["Character"]["character"]["datas"]:
+        chrs.append(i["i_d"])
+    if cmds[2] == "all":
+        items = make_item(0, 0, session.player_id, None, True)
+        for tmp in items:
+            if tmp.main_item.item_id in chrs:
+                db.add_character(
+                    session.player_id,
+                    tmp.main_item.item_id,
+                    tmp.main_item.character,
+                )
+            elif tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Fashion:
+                tmp.CopyFrom(item_mgr.grant_single_item(
+                    session.player_id, tmp.main_item.item_id,
+                    1 if len(cmds) < 4 else cmds[3],
+                ))
+            else:
+                if tmp.main_item.item_tag not in [
+                    EBagItemTag.EBagItemTag_Weapon,
+                    EBagItemTag.EBagItemTag_Armor,
+                    EBagItemTag.EBagItemTag_Poster,
+                    EBagItemTag.EBagItemTag_Pet,
+                    EBagItemTag.EBagItemTag_TreasureMap,
+                ]:
+                    item_b = db.get_item_detail(
+                        session.player_id, tmp.main_item.item_id
+                    )
+                    if item_b:
+                        tmp.ParseFromString(item_b)
+                    if tmp.main_item.WhichOneof("item") == "base_item":
+                        tmp.main_item.base_item.num += (
+                            1 if len(cmds) < 4 else cmds[3]
+                        )
+                    db.set_item_detail(
+                        session.player_id,
+                        tmp.SerializeToString(),
+                        tmp.main_item.item_id,
+                    )
+                else:
+                    match tmp.main_item.item_tag:
+                        case EBagItemTag.EBagItemTag_Weapon:
+                            instance_id = tmp.main_item.weapon.instance_id
+                        case EBagItemTag.EBagItemTag_Armor:
+                            instance_id = tmp.main_item.armor.instance_id
+                        case EBagItemTag.EBagItemTag_Poster:
+                            instance_id = tmp.main_item.poster.instance_id
+                        case EBagItemTag.EBagItemTag_Pet:
+                            instance_id = tmp.main_item.pet.instance_id
+                        case EBagItemTag.EBagItemTag_TreasureMap:
+                            instance_id = tmp.main_item.treasure.instance_id
+                    db.set_item_detail(
+                        session.player_id,
+                        tmp.SerializeToString(),
+                        0,
+                        instance_id,
+                    )
+        items_by_tag = {}
+        for item in items:
+            item_tag = item.main_item.item_tag
+            if item_tag not in items_by_tag:
+                items_by_tag[item_tag] = []
+            items_by_tag[item_tag].append(item)
+        for item_tag, items_in_tag in items_by_tag.items():
+            rsp = PackNotice()
+            rsp.status = StatusCode.StatusCode_OK
+            for item in items_in_tag:
+                item = rsp.items.add().CopyFrom(item)
+            session.send(
+                MsgId.PackNotice, rsp, 0
+            )  # 按物品类型分组发送items物品数据
+        player_ability.unlock_items(session.player_id, (
+            item.main_item.item_id for item in items
+            if item.main_item.item_tag == EBagItemTag.EBagItemTag_UnlockAbilityItem
+            and item.main_item.base_item.num > 0
+        ), session)
+        chat_expression.notify_granted(session.player_id, (
+            item.main_item.item_id for item in items
+            if item.main_item.item_tag == EBagItemTag.EBagItemTag_Expression
+            and item.main_item.base_item.num > 0
+        ), session)
+        action_unlock.notify_granted(session.player_id, (
+            item.main_item.item_id for item in items
+            if item.main_item.WhichOneof("item") == "base_item"
+            and item.main_item.base_item.num > 0
+        ), session)
+    else:
+        for i in res["Item"]["item"]["datas"]:
+            if i["i_d"] == cmds[2]:
+                rsp = PackNotice()
+                rsp.status = StatusCode.StatusCode_OK
+                tmp = rsp.items.add()
+                make_item(i["i_d"], 0, session.player_id, tmp)
+                if i["i_d"] in chrs:
                     db.add_character(
                         session.player_id,
                         tmp.main_item.item_id,
@@ -119,20 +212,17 @@ def give(cmds: list):
                         EBagItemTag.EBagItemTag_Armor,
                         EBagItemTag.EBagItemTag_Poster,
                         EBagItemTag.EBagItemTag_Pet,
+                        EBagItemTag.EBagItemTag_TreasureMap,
                     ]:
-                        item_b = db.get_item_detail(
-                            session.player_id, tmp.main_item.item_id
-                        )
+                        item_b = db.get_item_detail(session.player_id, i["i_d"])
                         if item_b:
                             tmp.ParseFromString(item_b)
-                        if tmp.main_item.item_tag != EBagItemTag.EBagItemTag_Fashion:
+                        if tmp.main_item.WhichOneof("item") == "base_item":
                             tmp.main_item.base_item.num += (
                                 1 if len(cmds) < 4 else cmds[3]
                             )
                         db.set_item_detail(
-                            session.player_id,
-                            tmp.SerializeToString(),
-                            tmp.main_item.item_id,
+                            session.player_id, tmp.SerializeToString(), i["i_d"]
                         )
                     else:
                         match tmp.main_item.item_tag:
@@ -144,102 +234,25 @@ def give(cmds: list):
                                 instance_id = tmp.main_item.poster.instance_id
                             case EBagItemTag.EBagItemTag_Pet:
                                 instance_id = tmp.main_item.pet.instance_id
+                            case EBagItemTag.EBagItemTag_TreasureMap:
+                                instance_id = tmp.main_item.treasure.instance_id
                         db.set_item_detail(
                             session.player_id,
                             tmp.SerializeToString(),
                             0,
                             instance_id,
                         )
-            items_by_tag = {}
-            for item in items:
-                item_tag = item.main_item.item_tag
-                if item_tag not in items_by_tag:
-                    items_by_tag[item_tag] = []
-                items_by_tag[item_tag].append(item)
-            for item_tag, items_in_tag in items_by_tag.items():
-                rsp = PackNotice()
-                rsp.status = StatusCode.StatusCode_OK
-                for item in items_in_tag:
-                    item = rsp.items.add().CopyFrom(item)
-                session.send(
-                    MsgId.PackNotice, rsp, 0
-                )  # 按物品类型分组发送items物品数据
-            player_ability.unlock_items(session.player_id, (
-                item.main_item.item_id for item in items
-                if item.main_item.item_tag == EBagItemTag.EBagItemTag_UnlockAbilityItem
-                and item.main_item.base_item.num > 0
-            ), session)
-            chat_expression.notify_granted(session.player_id, (
-                item.main_item.item_id for item in items
-                if item.main_item.item_tag == EBagItemTag.EBagItemTag_Expression
-                and item.main_item.base_item.num > 0
-            ), session)
-            action_unlock.notify_granted(session.player_id, (
-                item.main_item.item_id for item in items
-                if item.main_item.WhichOneof("item") == "base_item"
-                and item.main_item.base_item.num > 0
-            ), session)
-        else:
-            for i in res["Item"]["item"]["datas"]:
-                if i["i_d"] == cmds[2]:
-                    rsp = PackNotice()
-                    rsp.status = StatusCode.StatusCode_OK
-                    tmp = rsp.items.add()
-                    make_item(i["i_d"], 0, session.player_id, tmp)
-                    if i["i_d"] in chrs:
-                        db.add_character(
-                            session.player_id,
-                            tmp.main_item.item_id,
-                            tmp.main_item.character,
-                        )
-                    elif tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Fashion:
-                        tmp.CopyFrom(item_mgr.grant_single_item(
-                            session.player_id, tmp.main_item.item_id,
-                            1 if len(cmds) < 4 else cmds[3],
-                        ))
-                    else:
-                        if tmp.main_item.item_tag not in [
-                            EBagItemTag.EBagItemTag_Weapon,
-                            EBagItemTag.EBagItemTag_Armor,
-                            EBagItemTag.EBagItemTag_Poster,
-                            EBagItemTag.EBagItemTag_Pet,
-                        ]:
-                            item_b = db.get_item_detail(session.player_id, i["i_d"])
-                            if item_b:
-                                tmp.ParseFromString(item_b)
-                            tmp.main_item.base_item.num += (
-                                1 if len(cmds) < 4 else cmds[3]
-                            )
-                            db.set_item_detail(
-                                session.player_id, tmp.SerializeToString(), i["i_d"]
-                            )
-                        else:
-                            match tmp.main_item.item_tag:
-                                case EBagItemTag.EBagItemTag_Weapon:
-                                    instance_id = tmp.main_item.weapon.instance_id
-                                case EBagItemTag.EBagItemTag_Armor:
-                                    instance_id = tmp.main_item.armor.instance_id
-                                case EBagItemTag.EBagItemTag_Poster:
-                                    instance_id = tmp.main_item.poster.instance_id
-                                case EBagItemTag.EBagItemTag_Pet:
-                                    instance_id = tmp.main_item.pet.instance_id
-                            db.set_item_detail(
-                                session.player_id,
-                                tmp.SerializeToString(),
-                                0,
-                                instance_id,
-                            )
-                    session.send(MsgId.PackNotice, rsp, 0)
-                    if (tmp.main_item.WhichOneof("item") == "base_item"
-                            and tmp.main_item.base_item.num > 0):
-                        action_unlock.notify_granted(session.player_id, [tmp.main_item.item_id], session)
-                    if (tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Expression
-                            and tmp.main_item.base_item.num > 0):
-                        chat_expression.notify_granted(session.player_id, [tmp.main_item.item_id], session)
-                    if (tmp.main_item.item_tag == EBagItemTag.EBagItemTag_UnlockAbilityItem
-                            and tmp.main_item.base_item.num > 0):
-                        player_ability.unlock_items(session.player_id, [tmp.main_item.item_id], session)
-                    break
+                session.send(MsgId.PackNotice, rsp, 0)
+                if (tmp.main_item.WhichOneof("item") == "base_item"
+                        and tmp.main_item.base_item.num > 0):
+                    action_unlock.notify_granted(session.player_id, [tmp.main_item.item_id], session)
+                if (tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Expression
+                        and tmp.main_item.base_item.num > 0):
+                    chat_expression.notify_granted(session.player_id, [tmp.main_item.item_id], session)
+                if (tmp.main_item.item_tag == EBagItemTag.EBagItemTag_UnlockAbilityItem
+                        and tmp.main_item.base_item.num > 0):
+                    player_ability.unlock_items(session.player_id, [tmp.main_item.item_id], session)
+                break
 
 
 def firework(cmds):
