@@ -4,7 +4,7 @@ from network.msg_id import MsgId
 
 from proto.net_pb2 import PlayerSceneRecordReq
 
-from server.scene_data import up_recorder
+from server.scene_data import scene_lock, up_recorder
 
 
 @packet_handler(MsgId.PlayerSceneRecordReq)
@@ -13,6 +13,12 @@ class Handler(PacketHandler):
         req = PlayerSceneRecordReq()
         req.ParseFromString(data)
 
+        # 周围玩家的场景快照也会读取这个 protobuf；位置写入与快照复制
+        # 共用场景锁，避免自由线程下复制到正在变化的字段集合。
+        with scene_lock(session):
+            self._record(session, req)
+
+    def _record(self, session, req):
         if session.dungeon[0]:
             return
 
