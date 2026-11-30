@@ -885,7 +885,7 @@ def make_scene_treasure_boxes(session, include_dynamic=True):
         tbd.index = index
         tbd.box_id = box_id
         tbd.type = tb_types.get(box_id, 1)
-        blob, used_legacy = tb_idx.load_record(session.player_id, store_key, index)
+        blob, used_legacy = tb_idx.load_record(session.player_id, store_key, box_id, index)
         if not blob:
             # 副本Enter/RepeatEnter初始化本轮箱，教学初始化30001/30002。
             # 普通世界仍省略无记录点位；初始化不写数据库占位记录。

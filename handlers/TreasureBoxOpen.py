@@ -80,7 +80,7 @@ class Handler(PacketHandler):
 
         tb = TreasureBoxData()
         tb_b, used_legacy = tb_idx.load_record(
-            session.player_id, store_key, req.treasure_box_index
+            session.player_id, store_key, cfg_id, req.treasure_box_index
         )
         refresh = False
         opened_now = not tb_b

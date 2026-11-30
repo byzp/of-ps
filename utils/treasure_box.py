@@ -80,8 +80,8 @@ def static_store_key(session, index, loc_type=0):
     return f"scene:{getattr(session, 'scene_id', 0)}:{int(index)}"
 
 
-def load_record(player_id, store_key, legacy_index=None):
-    """读取宝箱状态，并兼容旧版本按裸点位序号保存的记录。"""
+def load_record(player_id, store_key, box_id, legacy_index=None):
+    """读取对应配置的状态；裸序号旧记录不得串用到其他地图的宝箱。"""
     blob = db.get_treasure_box(player_id, store_key)
     used_legacy = False
     if (
@@ -92,6 +92,11 @@ def load_record(player_id, store_key, legacy_index=None):
     ):
         blob = db.get_treasure_box(player_id, legacy_index)
         used_legacy = bool(blob)
+    if blob:
+        saved = TreasureBoxData()
+        saved.ParseFromString(blob)
+        if saved.box_id != box_id:
+            return None, False
     return blob, used_legacy
 
 

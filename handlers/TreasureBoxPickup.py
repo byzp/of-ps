@@ -35,7 +35,7 @@ class Handler(PacketHandler):
         resolved = tb_idx.resolve(session, req.box_type, req.box_index, req.loc_type)
         store_key = resolved[0] if resolved is not None else None
         tb_b, _used_legacy = (
-            tb_idx.load_record(session.player_id, store_key, req.box_index)
+            tb_idx.load_record(session.player_id, store_key, resolved[1], req.box_index)
             if store_key is not None
             else (None, False)
         )
