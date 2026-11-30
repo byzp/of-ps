@@ -1,13 +1,14 @@
 from network.msg_id import MsgId
 import code
 import logging
+import sys
 import time
+import traceback
 
 from proto.net_pb2 import (
     FireworksStartNotice,
     StatusCode,
     PackNotice,
-    FireworksStartNotice,
     ServerSceneSyncDataNotice,
     SceneActionType,
     PlayerOfflineRsp,
@@ -29,6 +30,22 @@ from utils.pb_create import make_SceneDataNotice
 from network.remote_link import get_connected_servers
 
 logger = logging.getLogger(__name__)
+
+
+class _PythonConsole(code.InteractiveConsole):
+    """交互输入的错误只显示在控制台，不调用会停止服务的全局异常钩子。"""
+
+    def showtraceback(self):
+        error = sys.exception()
+        self.write("".join(traceback.format_exception(
+            type(error), error, error.__traceback__.tb_next,
+        )))
+
+    def showsyntaxerror(self, filename=None, **kwargs):
+        error = sys.exception()
+        if filename is not None and isinstance(error, SyntaxError):
+            error.filename = filename
+        self.write("".join(traceback.format_exception_only(error)))
 
 
 def cmd_exec(cmd: str, readfunc=None):
@@ -55,10 +72,12 @@ def cmd_exec(cmd: str, readfunc=None):
         case "save":
             db.save()
         case "py":
-            code.interact(
+            console = _PythonConsole(locals=globals().copy(), local_exit=True)
+            if readfunc is not None:
+                console.raw_input = readfunc
+            console.interact(
                 banner="Python console. Use exit() or quit() to return to game commands.",
-                readfunc=readfunc, local=globals().copy(),
-                exitmsg="Returned to game commands.", local_exit=True,
+                exitmsg="Returned to game commands.",
             )
         case _:
             logger.warning("Unknow command.")
