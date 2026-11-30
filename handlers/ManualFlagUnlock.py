@@ -12,6 +12,7 @@ from proto.net_pb2 import (
 )
 
 from utils import achieve_track, flag_state
+import utils.db as db
 
 """
 # 手册旗帜解锁 1863 1864
@@ -54,5 +55,9 @@ class Handler(PacketHandler):
             achieve_track.scenic(session, req.flag_id)
 
         rsp.flag.flag_id = req.flag_id
-        rsp.flag.status = RewardStatus.NotReward  # 刚解锁, 尚未领奖
+        rsp.flag.status = (
+            RewardStatus.Reward
+            if str(req.flag_id) in db.get_claimed(session.player_id, "manual_flag")
+            else RewardStatus.NotReward
+        )
         session.send(MsgId.ManualFlagUnlockRsp, rsp, packet_id)

@@ -29,7 +29,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from config import Config
 from utils.res_loader import res
-from utils.pb_create import make_SceneDataNotice, make_ScenePlayer
+from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
 from utils.item_config import has_client_config
 from utils import quest_track
 from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
@@ -97,6 +97,28 @@ class Handler(PacketHandler):
             tmp.ParseFromString(quest)
             if tmp.status == QuestStatus.QuestStatus_InProgress:
                 session.quests[tmp.quest_id] = tmp
+        if Config.SKIP_QUESTS:
+            # DLC地图与手册的可见性由Scene.para1任务控制；跳过模式也必须
+            # 下发完整条件完成数据，不能只开放传送而让客户端仍判定地图锁定。
+            gates = {row["para1"] for row in res["Scene"]["scene"]["datas"]
+                     if row.get("new_scene_unlock_type") in (4, 5) and row.get("para1")}
+            targets = {row["i_d"]: row.get("count_param", 1)
+                       for row in res["Achieve"]["achieve"]["datas"] if row.get("i_d")}
+            for quest_id in sorted(gates):
+                quest = next((q for q in rsp.quest_detail.quests if q.quest_id == quest_id), None)
+                if quest is None:
+                    quest = make_Quest(player_id, quest_id)
+                    if quest is None:
+                        continue
+                    rsp.quest_detail.quests.add().CopyFrom(quest)
+                    quest = rsp.quest_detail.quests[-1]
+                quest.status = QuestStatus.QuestStatus_Finish
+                quest.complete_count = max(1, quest.complete_count)
+                quest.bonus_times = max(1, quest.bonus_times)
+                for condition in quest.conditions:
+                    condition.status = QuestStatus.QuestStatus_Finish
+                    condition.progress = targets[condition.condition_id]
+                session.quests.pop(quest_id, None)
         # 无 quest_id 的任务追踪条目
         rsp.quest_detail.quests.extend(activity_state.quest_trackers(player_id))
 
