@@ -136,6 +136,7 @@ async def get_config():
 
 
 @app.get("/onlineHeartbeat")
+@app.get("/userCenter/onlineHeartbeat")
 async def online_heartbeat():
     return JSONResponse(
         {"status": True, "data": {"needLogout": 0, "needLogoutTip": 0}, "message": ""}
