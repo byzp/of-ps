@@ -95,6 +95,7 @@ class Handler(PacketHandler):
                                 item_t["item_i_d"],
                                 None,
                             )
+                            db.add_life_craft_count(session.player_id, 6, item_t["item_i_d"], item_t["count"])
                             session.send(MsgId.GatherRsp, rsp, packet_id)
                             make_Achieve(session, item_t["item_i_d"])
                             achieve_track.report(

@@ -4,7 +4,6 @@ from network.msg_id import MsgId
 
 import random
 import threading
-import time
 
 from proto.net_pb2 import (
     FishingReq,
@@ -131,36 +130,21 @@ class Handler(PacketHandler):
         # 等待上钩时间不阻塞包处理队列(否则心跳/其他请求被饿死):
         # FishingRsp 已即时返回, 结果通知按 cost_time 延迟下发
         def _finish():
-            time.sleep(rsp.fishing_event_result.cost_time)
-            if not session.fishing or session.running is False:
-                return
-            result = FishingResultNotice()
-
-            # 发放钓到的鱼
-            grant_list = []
-            if has_fish:
-                grant_list.append((fish_id, 1))
-
-            # 扣除精力
-            cost_list = [(cost_item_id, cost_count)]
-
-            # 先扣后发, 统一走 items 模块
-            item_mgr.consume_items(
-                session.player_id,
-                cost_list,
-                pack_notice=result,
-                session=session,
-            )
-            if grant_list:
-                item_mgr.grant_items(
-                    session.player_id,
-                    grant_list,
-                    pack_notice=result,
-                    session=session,
-                )
-
-            result.status = StatusCode.StatusCode_OK
-            session.send(MsgId.FishingResultNotice, result, 0)
+            with db.player_scope(session.player_id):
+                if not session.fishing or session.running is False:
+                    return
+                result = FishingResultNotice()
+                if not item_mgr.consume_items(session.player_id, [(cost_item_id, cost_count)],
+                        pack_notice=result, session=session):
+                    result.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                    session.send(MsgId.FishingResultNotice, result, 0)
+                    return
+                if has_fish:
+                    item_mgr.grant_items(session.player_id, [(fish_id, 1)],
+                        pack_notice=result, session=session)
+                    db.add_life_craft_count(session.player_id, LifeType.LIFE_TYPE_Fishing, fish_id, 1)
+                result.status = StatusCode.StatusCode_OK
+                session.send(MsgId.FishingResultNotice, result, 0)
 
         _timer = threading.Timer(rsp.fishing_event_result.cost_time, _finish)
         _timer.daemon = True  # 结果通知为装饰性推送, 不应拖延进程退出/落盘
