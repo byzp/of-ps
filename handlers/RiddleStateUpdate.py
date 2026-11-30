@@ -75,6 +75,7 @@ class Handler(PacketHandler):
             cfg.get("reward_pool_i_d") if first else cfg.get("repeat_reward_pool_i_d")
         )
         db.mark_riddle_complete(session.player_id, req.riddle_id)
+        _at.refresh_degree(session)
         if not pool_id:
             return
 

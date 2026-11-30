@@ -20,7 +20,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from utils import quest_track as _quest_track
-from utils import activity_state, flag_state
+from utils import activity_state, flag_state, scene_progress
 from utils.refresh import day_index
 from utils.res_loader import res
 
@@ -593,55 +593,12 @@ def scenic(session, flag_id):
 
 
 _SCENE_TOTALS = None
-_POINT_OWNER = {}
 
 
 def _attainable_index():
-    """懒构建点位所属场景索引，探索分母始终读取Scene.scene_progress。"""
-    global _SCENE_TOTALS, _POINT_OWNER
+    """探索分母始终读取Scene.scene_progress。"""
+    global _SCENE_TOTALS
     if _SCENE_TOTALS is None:
-        totals = {}
-        owners = {}
-        ctb_ids = {
-            e.get("i_d")
-            for e in res.get("TreasureBox", {})
-            .get("collection_treasure_box", {})
-            .get("datas", ())
-            if isinstance(e, dict) and tuple(e.get("refresh_time") or ()) == (0,)
-        }
-        ci_ids = {
-            r.get("i_d")
-            for r in res.get("CollectionItem", {})
-            .get("collection_item", {})
-            .get("datas", ())
-            if isinstance(r, dict)
-        }
-        flag_points = {}
-        for m in res.get("Manual", {}).get("manual_dungeon", {}).get("datas", ()):
-            for it in m.get("manual_dungeon_items", ()) or ():
-                fid = it.get("flag_i_d")
-                if fid and it.get("transfer_scene_i_d"):
-                    flag_points[fid] = it["transfer_scene_i_d"]
-        for sc in res.get("ScenesConfigAsset", {}).get("Scenes", ()):
-            if not isinstance(sc, dict):
-                continue
-            att = set()
-            for c in sc.get("CollectionTreasureInfos") or ():
-                pid = c.get("ID") if isinstance(c, dict) else None
-                if not pid:
-                    continue
-                if pid in ctb_ids or int(f"10{pid}") in ci_ids:
-                    att.add(pid)
-            if att:
-                totals[sc["ID"]] = len(att)
-                for p in att:
-                    owners.setdefault(p, sc["ID"])
-        # 秘境发现点: 归属 transfer_scene_i_d 所在块
-        # (若与既有收集点位重合则不重复计入分母)
-        for fid, blk in flag_points.items():
-            if fid not in owners:
-                owners[fid] = blk
-                totals[blk] = totals.get(blk, 0) + 1
         _SCENE_TOTALS = {
             row["i_d"]: sum(
                 entry.get("total", 0) for entry in row.get("scene_progress_info") or ()
@@ -649,7 +606,6 @@ def _attainable_index():
             for row in res["Scene"]["scene_progress"]["datas"]
             if isinstance(row, dict) and row.get("i_d")
         }
-        _POINT_OWNER = owners
     return _SCENE_TOTALS
 
 
@@ -658,72 +614,13 @@ def _scene_totals():
     return _attainable_index()
 
 
-def explore_flag(session, flag_id):
-    """秘境**首次发现解锁**(ManualFlagUnlock)计入所属场景探索度;
-    通关/进入副本不计数, efp:<flag> 幂等去重。"""
-    with batch(session):
-        _explore_flag_impl(session, flag_id)
-
-
-def _explore_flag_impl(session, flag_id):
-
-    _attainable_index()
-    block = _POINT_OWNER.get(flag_id)
-    if not block:
-        return
-    if db.has_explored_flag(session.player_id, flag_id):
-        return
-    db.mark_explored_flag(session.player_id, flag_id)
-    scene = block
-    cur = int(db.get_scene_exploration(session.player_id, scene) or 0)
-    if cur < _SCENE_TOTALS.get(block, 0):
-        db.set_scene_exploration(session.player_id, scene, cur + 1)
-    _refresh_degree(session)
-
-
 def explore_box_open(session, box_id=None):
-    """一次性收集宝箱开启: 与 Collecting 同口径计入场景探索度。
-
-    box_id 命中本场景不可再生点位(TreasureBox.collection_treasure_box
-    refresh_time==[0] 或 ScenesConfigAsset.CollectionTreasureInfos)时计数。"""
-    with batch(session):
-        _explore_box_open_impl(session, box_id)
-
-
-def _explore_box_open_impl(session, box_id=None):
-
-    scene = getattr(session, "scene_id", 0) or 0
-    totals = _scene_totals()
-    if scene not in totals:
-        return
-    if box_id is not None and not _is_scene_point(scene, box_id):
-        return
-    cur = int(db.get_scene_exploration(session.player_id, scene) or 0)
-    if cur < totals[scene]:
-        db.set_scene_exploration(session.player_id, scene, cur + 1)
-    _refresh_degree(session)
-
-
-_SCENE_POINTS = None
-
-
-def _is_scene_point(scene, box_id):
-    """box_id 是否为该场景的收集点位(一次性宝箱)"""
-    global _SCENE_POINTS
-    if _SCENE_POINTS is None:
-        pts = {}
-        for sc in res.get("ScenesConfigAsset", {}).get("Scenes", ()):
-            if not isinstance(sc, dict):
-                continue
-            for c in sc.get("CollectionTreasureInfos") or ():
-                if isinstance(c, dict) and c.get("ID"):
-                    pts.setdefault(c["ID"], sc["ID"])
-        _SCENE_POINTS = pts
-    return _SCENE_POINTS.get(box_id) == scene or _POINT_OWNER.get(box_id) == scene
+    """开箱后仅刷新真实探索记录；宝箱不额外虚增探索点。"""
+    refresh_degree(session)
 
 
 def explore_collect(session, coll_type=None):
-    """Collecting 成功后调用: 不可再生收集品计数并刷新探索度。"""
+    """收藏、区域装置、景点状态落库后重新判定探索度。"""
     with batch(session):
         _explore_collect_impl(session, coll_type)
 
@@ -736,9 +633,6 @@ def _explore_collect_impl(session, coll_type=None):
         return
     if coll_type is not None and coll_type not in Config.EXPLORE_COLL_TYPES:
         return
-    cur = int(db.get_scene_exploration(session.player_id, scene) or 0)
-    if cur < totals[scene]:
-        db.set_scene_exploration(session.player_id, scene, cur + 1)
     _refresh_degree(session)
 
 
@@ -752,7 +646,7 @@ def _degree(player_id, scene_ids):
         if not t:
             continue
         tot += t
-        got += min(int(db.get_scene_exploration(player_id, sc) or 0), t)
+        got += min(scene_progress.completed(player_id, sc), t)
     if not tot:
         return 0
     return min(10000, got * 10000 // tot)
@@ -779,6 +673,12 @@ def _refresh_degree(session):
             _write(session, pid, aid, value)
             if value >= target:
                 _finish_once(session, pid, aid)
+
+
+def refresh_degree(session):
+    """已保存挑战、解谜等状态后重新判定探索成就。"""
+    with batch(session):
+        _refresh_degree(session)
 
 
 def daily_login(session):

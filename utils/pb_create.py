@@ -40,6 +40,7 @@ from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
 from utils.item_config import has_client_config
+from utils import scene_progress
 
 
 def make_ScenePlayer(session):
@@ -1042,6 +1043,9 @@ def make_SceneDataNotice(session):
         collection_state.fill_progress(collection, session.scene_id, len(items))
     for i in db.get_challenge(session.player_id, session.scene_id):
         data.challenges.add().ParseFromString(i)
+    for riddle_id in sorted(scene_progress.riddle_ids(session.scene_id)):
+        if db.has_riddle_complete(session.player_id, riddle_id):
+            data.riddles.add(riddle_id=riddle_id, state=BattleState.Finish, is_win=True)
     for furniture in db.get_furniture(
         session.scene_id, session.channel_id
     ):  # (scene_id, channel_id, player_id, furniture_id,furniture_detail_blob)

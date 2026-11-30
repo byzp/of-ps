@@ -77,6 +77,7 @@ class Handler(PacketHandler):
                 req.challenge_id,
                 rsp.challenge_data.SerializeToString(),
             )
+            _at.refresh_degree(session)
         else:
             rsp.challenge_data.challenge_id = req.challenge_id
             rsp.challenge_data.state = req.battle_state
