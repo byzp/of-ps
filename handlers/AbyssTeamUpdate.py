@@ -30,7 +30,9 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_BAD_REQ
             session.send(MsgId.AbyssTeamUpdateRsp, rsp, packet_id)
             return
-        characters = [req.abyss_team.char1, req.abyss_team.char2, req.abyss_team.char3]
+        characters = dungeon_state.abyss_active_team(
+            (req.abyss_team.char1, req.abyss_team.char2, req.abyss_team.char3)
+        )
         if any(char_id and not db.get_characters(session.player_id, char_id)
                for char_id in characters):
             rsp.status = StatusCode.StatusCode_CharNotExist

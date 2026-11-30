@@ -50,6 +50,7 @@ class Handler(PacketHandler):
         make_SceneTeam(
             session.player_id, char_ids, rsp.team, dungeon_id=session.dungeon[0]
         )
+        dungeon_state.apply_abyss_team(session, rsp.team)
         # DungeonOperate uses this phase to distinguish the first team from the lower half.
         session.dungeon[3] = 1
         session.abyss_start_ready_at = (

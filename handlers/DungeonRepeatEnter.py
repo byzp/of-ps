@@ -43,6 +43,8 @@ class Handler(PacketHandler):
         dg.enter_times += 1
         char_ids = dungeon_state.set_enter_team(dg, char_ids)
         make_SceneTeam(session.player_id, char_ids, rsp.team, dungeon_id=dungeon_id)
+        if dungeon_state.abyss_stage(dungeon_id) is not None:
+            dungeon_state.apply_abyss_team(session, rsp.team)
         dg.last_enter_time = int(time.time())
         if dungeon_id:
             db.set_dungeon(session.player_id, dungeon_id, dg.SerializeToString())

@@ -2,7 +2,8 @@
 
 import threading
 
-from proto.net_pb2 import DungeonData
+from proto.net_pb2 import DungeonData, SceneTeam
+from server import scene_data
 from utils import achieve_track, db
 from utils.res_loader import res
 from utils.algo import char_pack, char_unpack
@@ -47,7 +48,35 @@ def abyss_teams(data):
         (value, 0) if value in character_ids else char_unpack(value)
         for value in (data.char1, data.char2, data.char3)
     ]
-    return [[pair[index] for pair in pairs] for index in (0, 1)]
+    return [abyss_active_team(pair[index] for pair in pairs) for index in (0, 1)]
+
+
+def abyss_active_team(character_ids):
+    """空位不作为队长：保持角色顺序，将有效成员前移并补齐三个槽位。"""
+    members = [character_id for character_id in character_ids if character_id]
+    return (members + [0, 0, 0])[:3]
+
+
+def apply_abyss_team(session, team):
+    """切换本次深渊的实际队伍；保存大场景队伍以便离开时恢复。"""
+    player = getattr(session, "scene_player", None)
+    if player is None:
+        return
+    with scene_data.scene_lock(session):
+        if getattr(session, "abyss_return_team", None) is None:
+            previous = SceneTeam()
+            previous.CopyFrom(player.team)
+            session.abyss_return_team = previous
+        player.team.CopyFrom(team)
+
+
+def restore_abyss_team(session):
+    previous = getattr(session, "abyss_return_team", None)
+    if previous is None:
+        return
+    with scene_data.scene_lock(session):
+        session.scene_player.team.CopyFrom(previous)
+        session.abyss_return_team = None
 
 
 def set_enter_team(data, character_ids):
@@ -55,7 +84,7 @@ def set_enter_team(data, character_ids):
     if abyss_stage(data.dungeon_id) is not None:
         upper, lower = abyss_teams(data)
         if any(character_ids):
-            upper = character_ids
+            upper = abyss_active_team(character_ids)
         for index in range(3):
             setattr(data, f"char{index + 1}", char_pack(upper[index], lower[index]))
         return upper

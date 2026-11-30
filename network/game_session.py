@@ -80,6 +80,7 @@ class GameSession:
         "dungeon_gather_group",
         "dungeon_gather_counts",
         "abyss_bonus_type",
+        "abyss_return_team",
         "abyss_start_ready_at",
         "abyss_pending_start",
         "abyss_rank",
@@ -137,6 +138,7 @@ class GameSession:
         self.dungeon_gather_group = 0
         self.dungeon_gather_counts = {}
         self.abyss_bonus_type = None
+        self.abyss_return_team = None
         self.abyss_start_ready_at = 0
         self.abyss_pending_start = None
         self.abyss_rank = 0

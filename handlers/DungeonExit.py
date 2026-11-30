@@ -52,6 +52,7 @@ class Handler(PacketHandler):
         cs.channel_id = session.channel_id
         cs.channel_label = session.channel_id
         with scene_data.scene_lock(session):
+            dungeon_state.restore_abyss_team(session)
             session.dungeon = [0, 0, 0, -1]
             session.abyss_start_ready_at = 0
             session.abyss_pending_start = None

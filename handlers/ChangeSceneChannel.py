@@ -18,7 +18,7 @@ import server.scene_data as scene_data
 from server import furniture_state
 import utils.db as db
 from utils.res_loader import table_rows
-from utils import mail_rewards
+from utils import dungeon_state, mail_rewards
 from utils.pb_create import make_SceneDataNotice
 from utils import achieve_track
 
@@ -100,6 +100,7 @@ class Handler(PacketHandler):
         if target_sid is not None:
             rsp.target_player_id = target_sid.player_id
         with scene_data.scene_lock(session):
+            dungeon_state.restore_abyss_team(session)
             session.scene_id, session.channel_id = scene_id, channel_id
             session.dungeon = [0, 0, 0, -1]
             if target_sid is not None:
