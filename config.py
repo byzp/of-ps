@@ -18,6 +18,11 @@ class Config:
     ARMOR_PROPERTY_ROLL_MAX = 100
     # 武器副属性同样下发0–100插值参数，不是属性的最终数值。
     WEAPON_PROPERTY_ROLL_MAX = 100
+    # 生活技能剩余学习时间每分钟1星石，不足一分钟向上取整。
+    LIFE_SKILL_SPEEDUP_ITEM_ID = 102
+    LIFE_SKILL_SPEEDUP_SECONDS_PER_ITEM = 60
+    # 间隙剩余时间每分钟10星石，不足一分钟向上取整。
+    INTERVAL_SPEEDUP_ITEMS_PER_MINUTE = 10
     # 随机掉落与指定等级生成的武器、防具等级上限。
     EQUIPMENT_MAX_LEVEL = 100
     # 官服使用徽章5000表示未佩戴，0不表示空徽章。

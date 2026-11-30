@@ -64,87 +64,69 @@ class Handler(PacketHandler):
 
         lv, start_time = db.get_life_skill(session.player_id, req.life_type, req.skill_id)
 
-        cfg = None
-        if levels is not None:
-            if not levels:
+        if not levels:
+            fail(StatusCode.StatusCode_PlayerLifeSkillNotExist)
+            return
+        previous = next((entry for entry in levels if entry.get("level") == lv), None)
+        if req.is_force_study:
+            if previous is None:
                 fail(StatusCode.StatusCode_PlayerLifeSkillNotExist)
                 return
-            max_lv = max(e.get("level", 0) for e in levels)
-            if lv >= max_lv:
-                fail(StatusCode.StatusCode_LifeSkillMaxLv)
-                return
-            for e in levels:
-                if e.get("level") == lv + 1:
-                    cfg = e
-                    break
-            if cfg is None:
-                fail(StatusCode.StatusCode_CFG_NOT_FOUND)
-                return
-            # 生活等级需求(need_cook_level 等)
-            if cfg.get(lv_key, 0) > _life_level(session.player_id, req.life_type):
-                fail(StatusCode.StatusCode_LifeLvNotEnough)
-                return
-            # 上一级仍在学习中(start_study_time + 上一级 need_time 未到)时,
-            # 非强制学习不可继续
-            if lv >= 1 and not req.is_force_study:
-                prev_time = 0
-                for e in levels:
-                    if e.get("level") == lv:
-                        prev_time = e.get("need_time", 0)
-                        break
-                if start_time and now < start_time + prev_time:
-                    fail(StatusCode.StatusCode_SkillAlreadyStudy)
-                    return
-            # 汇总消耗: need_currency + *_need_item 材料(原子扣除)
-            needs = {}
-            if cfg.get("need_currency_i_d"):
-                needs[cfg["need_currency_i_d"]] = cfg.get("need_currency_count", 0)
-            if need_key:
-                for m in cfg.get(need_key, ()):
-                    if m.get("need_item_i_d"):
-                        needs[m["need_item_i_d"]] = needs.get(
-                            m["need_item_i_d"], 0
-                        ) + m.get("need_item_count", 0)
-            if needs:
-                # 先校验(避免无意义的空扣除)
-                for iid, cnt in needs.items():
-                    if items_util.get_num(session.player_id, iid) < cnt:
-                        fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH)
-                        return
-                pack = PackNotice()
-                pack.status = StatusCode.StatusCode_OK
-                if not items_util.consume_items(
-                    session.player_id,
-                    list(needs.items()),
-                    pack_notice=pack,
-                    session=session,
-                ):
+            remaining = max(0, start_time + previous.get("need_time", 0) - now) if start_time else 0
+            if remaining:
+                seconds_per_item = Config.LIFE_SKILL_SPEEDUP_SECONDS_PER_ITEM
+                cost = (remaining + seconds_per_item - 1) // seconds_per_item
+                pack = PackNotice(status=StatusCode.StatusCode_OK)
+                if not items_util.consume_items(session.player_id,
+                        [(Config.LIFE_SKILL_SPEEDUP_ITEM_ID, cost)], pack_notice=pack, session=session):
                     fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH)
                     return
-                for it in pack.items:
-                    rsp.items.add().CopyFrom(it)
+                rsp.items.extend(pack.items)
                 session.send(MsgId.PackNotice, pack, 0)
+                start_time = now - previous.get("need_time", 0)
+                db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, start_time)
+            self._send_skill(session, req, rsp, packet_id, lv, start_time)
+            return
+        if previous is not None and start_time and now < start_time + previous.get("need_time", 0):
+            fail(StatusCode.StatusCode_SkillAlreadyStudy)
+            return
+        max_lv = max(entry.get("level", 0) for entry in levels)
+        if lv >= max_lv:
+            fail(StatusCode.StatusCode_LifeSkillMaxLv)
+            return
+        cfg = next((entry for entry in levels if entry.get("level") == lv + 1), None)
+        if cfg is None:
+            fail(StatusCode.StatusCode_CFG_NOT_FOUND)
+            return
+        if cfg.get(lv_key, 0) > _life_level(session.player_id, req.life_type):
+            fail(StatusCode.StatusCode_LifeLvNotEnough)
+            return
+        needs = {}
+        if cfg.get("need_currency_i_d"):
+            needs[cfg["need_currency_i_d"]] = cfg.get("need_currency_count", 0)
+        for item in cfg.get(need_key, ()) if need_key else ():
+            if item.get("need_item_i_d"):
+                identity = item["need_item_i_d"]
+                needs[identity] = needs.get(identity, 0) + item.get("need_item_count", 0)
+        if needs:
+            pack = PackNotice(status=StatusCode.StatusCode_OK)
+            if not items_util.consume_items(session.player_id, list(needs.items()),
+                    pack_notice=pack, session=session):
+                fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH)
+                return
+            rsp.items.extend(pack.items)
+            session.send(MsgId.PackNotice, pack, 0)
 
         lv += 1
         db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, now)
 
-        rsp.life_skills.life_type = req.life_type
-        skill = rsp.life_skills.life_skill_info.add()
-        skill.skill_id = req.skill_id
-        skill.lv = lv
-        skill.start_study_time = now
-        # 成就: 学习生活技能(类型由事件层按 life_type 归族)
         achieve_track.report(session, "learn_life_skill", life_type=req.life_type)
-        session.send(MsgId.LifeSkillLevelUpRsp, rsp, packet_id)  # 1393,1394
+        self._send_skill(session, req, rsp, packet_id, lv, now)
 
-        # 生活技能升级推送
-
-        _n = LifeSkillLevelUpNotice()
-        _n.status = StatusCode.StatusCode_OK
-        _ls = _n.life_skills
-        _ls.life_type = req.life_type
-        _sk = _ls.life_skill_info.add()
-        _sk.skill_id = req.skill_id
-        _sk.lv = lv
-        _sk.start_study_time = now
-        session.send(MsgId.LifeSkillLevelUpNotice, _n, 0)
+    def _send_skill(self, session, req, rsp, packet_id, level, start_time):
+        rsp.life_skills.life_type = req.life_type
+        rsp.life_skills.life_skill_info.add(skill_id=req.skill_id, lv=level, start_study_time=start_time)
+        session.send(MsgId.LifeSkillLevelUpRsp, rsp, packet_id)
+        notice = LifeSkillLevelUpNotice(status=StatusCode.StatusCode_OK)
+        notice.life_skills.add().CopyFrom(rsp.life_skills)
+        session.send(MsgId.LifeSkillLevelUpNotice, notice, 0)
