@@ -242,16 +242,25 @@ class GameSession:
             del self._recv_buf[:pos]
 
     def send(self, msg_id: int, message: Message, packet_id: int, is_bin: bool = False):
-        if msg_id not in Config.DEBUG_PACKET_PASS:
-            logger.debug("Sending message: %s", id_to_name.get(msg_id))
         if not self.running:
             return
+        data, flag = self.prepare_packet(message, is_bin)
+        self.send_encoded(msg_id, data, packet_id, flag)
 
-        data = message if is_bin else message.SerializeToString()
+    @staticmethod
+    def prepare_packet(message, is_bin=False):
+        """共享的广播数据体只序列化/压缩一次，返回不可变 bytes 和压缩标记。"""
+        data = bytes(message) if is_bin else message.SerializeToString()
         flag = 0
         if len(data) > _COMPRESS_THRESHOLD:
-            data = snappy.compress_raw(data)
+            data = bytes(snappy.compress_raw(data))
             flag = 1
+        return data, flag
+
+    def send_encoded(self, msg_id: int, data: bytes, packet_id: int, flag: int):
+        """入队已编码的数据体；包头和发送序号仍由每个连接单独生成。"""
+        if msg_id not in Config.DEBUG_PACKET_PASS:
+            logger.debug("Sending message: %s", id_to_name.get(msg_id))
         task = SendTask(msg_id, data, packet_id, flag)
 
         with self._close_lock:
@@ -312,6 +321,8 @@ class GameSession:
                         out_buf[body_start : body_start + body_len] = task.data
                         current_offset += total_len
 
+                    if not self.running or self.writer.is_closing():
+                        return
                     self.writer.write(memoryview(out_buf)[:current_offset])
                     await self.writer.drain()
         except asyncio.CancelledError:
