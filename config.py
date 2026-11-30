@@ -54,7 +54,7 @@ class Config:
 
     VERIFY_TOKEN = False
     REJECT_PAYMENT = False  # CreatePayOrderReq
-    SKIP_QUESTS = True
+    SKIP_QUESTS = True  # 同时跳过客户端的新手引导。
 
     # 活动秘境仅在窗口内显示。
     EVENT_DUNGEON_WINDOWS = {}
