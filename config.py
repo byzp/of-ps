@@ -815,8 +815,10 @@ class Config:
     NORMAL_BOX_MATERIAL_CHANCE = 0.5
     # 旗帜战结算生成的动态宝箱模板。
     BATTLE_TREASURE_BOX_ID = 300000
-    # 收藏ID的地区段：00教学空间、99花园，其余直接对应世界场景。
-    COLLECTION_REGION_SCENES = {0: 100, 99: 9999}
+    # 收藏ID的地区段：00教学、50舞台、51水晶球、52鸳鸯锅、53学园、99花园。
+    COLLECTION_REGION_SCENES = {
+        0: 100, 50: 1000, 51: 1001, 52: 1002, 53: 1003, 99: 9999,
+    }
     # 这些条件仍使用通用计数，但通过Quest tracker展示，不发永久成就通知。
     ACHIEVE_TRACKER_FUNCTIONS = (3, 5, 10, 12, 14, 18, 19, 25, 32)
     # 本区服没有展示的通用事件tracker。
