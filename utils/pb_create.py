@@ -39,6 +39,7 @@ from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
+from utils.item_config import has_client_config
 
 
 def make_ScenePlayer(session):
@@ -452,6 +453,9 @@ def make_item(
         item_detail = ItemDetail()
     for i in res["Item"]["item"]["datas"]:
         if is_all or i["i_d"] == item_id:
+            # Item表保留了已移除的功能/能力道具，全物品发放不能把它们带进背包。
+            if is_all and not has_client_config(i["i_d"], i["new_bag_item_tag"]):
+                continue
             item_detail.extra_quality = i.get("quality", 0)
             match i["new_bag_item_tag"]:
                 case EBagItemTag.EBagItemTag_Weapon:  # 武器 tag:2

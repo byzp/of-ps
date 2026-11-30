@@ -27,6 +27,7 @@ import utils.db as db
 from utils import action_unlock, chat_expression, item_mgr, player_ability
 from utils.pb_create import make_item
 from utils.pb_create import make_SceneDataNotice
+from utils.item_config import has_client_config
 from network.remote_link import get_connected_servers
 
 logger = logging.getLogger(__name__)
@@ -210,6 +211,9 @@ def _give_to_player(session, cmds):
     else:
         for i in res["Item"]["item"]["datas"]:
             if i["i_d"] == cmds[2]:
+                if not has_client_config(i["i_d"], i["new_bag_item_tag"]):
+                    logger.warning("Item %s has no client unlock/ability configuration.", i["i_d"])
+                    return
                 rsp = PackNotice()
                 rsp.status = StatusCode.StatusCode_OK
                 tmp = rsp.items.add()
