@@ -474,11 +474,11 @@ def make_item(
                                     group_s = prop["weapon_property_group_info"][
                                         weapon.property_index - 1
                                     ]
-                                    if not group_s.get("min_attack"):
+                                    if "max_attack" not in group_s:
                                         continue
                                     weapon.attack = int(
                                         random.uniform(
-                                            group_s["min_attack"], group_s["max_attack"]
+                                            group_s.get("min_attack", 0), group_s["max_attack"]
                                         )
                                     )
                                     weapon.damage_balance = int(
@@ -504,6 +504,7 @@ def make_item(
                                         )
                                     )
                                     weapon.star = 1
+                                    fill_random_properties(weapon, group_s, "Weapon")
                                     f = False
                                     break
                             if f:
