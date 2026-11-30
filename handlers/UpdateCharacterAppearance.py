@@ -7,7 +7,6 @@ import logging
 from proto.net_pb2 import (
     Character,
     CharacterAppearance,
-    CharacterAppearanceUpdateNotice,
     UpdateCharacterAppearanceReq,
     UpdateCharacterAppearanceRsp,
     ServerSceneSyncDataNotice,
@@ -109,11 +108,8 @@ class Handler(PacketHandler):
         rsp.appearance.CopyFrom(changed)
         session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
 
-        # 此通知没有玩家 ID，只能发给本人，不能用于场景广播。
-        notice = CharacterAppearanceUpdateNotice()
-        notice.status = StatusCode.StatusCode_OK
-        notice.appearance.CopyFrom(changed)
-        session.send(MsgId.CharacterAppearanceUpdateNotice, notice, 0)
+        # CharacterAppearanceUpdateNotice 会修改客户端的所有角色；
+        # 角色装扮仅通过带 char_id 的回包及下方的场景队伍增量同步。
 
         # 只更新当前场景队伍中对应角色的外观，保留位置和副本队伍状态。
         team = session.scene_player.team
