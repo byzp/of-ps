@@ -815,6 +815,8 @@ class Config:
     NORMAL_BOX_MATERIAL_CHANCE = 0.5
     # 旗帜战结算生成的动态宝箱模板。
     BATTLE_TREASURE_BOX_ID = 300000
+    # 限时挑战奖励复用通用动态宝箱模板与掉落，结算后由玩家开箱领取。
+    CHALLENGE_TREASURE_BOX_ID = 300000
     # 收藏ID的地区段：00教学、50舞台、51水晶球、52鸳鸯锅、53学园、99花园。
     COLLECTION_REGION_SCENES = {
         0: 100, 50: 1000, 51: 1001, 52: 1002, 53: 1003, 99: 9999,

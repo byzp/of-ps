@@ -2,6 +2,7 @@ from utils import achieve_track as _at
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
+from config import Config
 
 from proto.net_pb2 import (
     ChallengeStateUpdateReq,
@@ -12,7 +13,6 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils.res_loader import res
-from utils import item_mgr
 
 
 @packet_handler(MsgId.ChallengeStateUpdateReq)
@@ -39,14 +39,12 @@ class Handler(PacketHandler):
                 rsp.challenge_data.challenge_id = req.challenge_id
                 rsp.challenge_data.use_time = req.use_time
             rsp.challenge_data.state = BattleState.Finish
-            star = 0
             asset = ""
             challenge_scene = None
             for i in res["Challenge"]["challenge"]["datas"]:
                 if i["i_d"] == req.challenge_id:
                     asset = i.get("asset_full_name", "")
                     challenge_scene = i.get("scene_i_d")
-                    star_rewards = {3: 1000, 2: 600, 1: 300}
                     # 协议用时为毫秒，配置的星级门槛为秒。
                     rsp.challenge_data.star = 0
                     if 0 < rsp.challenge_data.use_time <= i["star_timer3"] * 1000:
@@ -55,14 +53,15 @@ class Handler(PacketHandler):
                         rsp.challenge_data.star = 2
                     elif 0 < rsp.challenge_data.use_time <= i["star_timer1"] * 1000:
                         rsp.challenge_data.star = 1
-                    star = rsp.challenge_data.star
+                    # 挑战配置的奖励形式为宝箱；客户端收到动态箱信息才会生成奖励箱。
+                    # 与玩法、遭遇战共用索引，奖励由通用开箱/拾取流程发放。
+                    index = db.next_dynamic_chest_index(session.player_id)
+                    db.set_dynamic_chest(
+                        session.player_id, index, Config.CHALLENGE_TREASURE_BOX_ID
+                    )
+                    rsp.dynamic_treasure_box_base_info.box_id = Config.CHALLENGE_TREASURE_BOX_ID
+                    rsp.dynamic_treasure_box_base_info.index = index
                     break
-            if star:
-                item_mgr.grant_items(
-                    session.player_id,
-                    [(101, star_rewards[star])],
-                    session=session,
-                )
             # 成就: 完成竞速挑战101(TimeSpeed/TimeStar/TimeRun 竞速族) /
             # 完成世界挑战102(其余玩法), 按当前世界/场景计数
 
