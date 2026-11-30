@@ -46,9 +46,9 @@ def fill_abyss_season_info(player_id, season_id, season_info):
 
 
 def challenge_best_times(player_id, scene_id):
-    """该场景全部挑战的排名用时；未完成的项目按一星最大通过时间计入。"""
+    """排名用时统一为毫秒；未完成的项目按一星最大通过时间计入。"""
     out = {
-        row["i_d"]: row["star_timer1"]
+        row["i_d"]: row["star_timer1"] * 1000
         for row in table_rows("Challenge", "challenge")
         if isinstance(row, dict) and row.get("scene_i_d") == scene_id
         and row.get("i_d") and row.get("star_timer1", 0) > 0

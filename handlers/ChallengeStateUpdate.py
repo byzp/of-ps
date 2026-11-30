@@ -29,7 +29,11 @@ class Handler(PacketHandler):
             )
             if challenge_b:
                 rsp.challenge_data.ParseFromString(challenge_b)
-                if req.use_time < rsp.challenge_data.use_time:
+                if req.use_time > 0 and (
+                    rsp.challenge_data.state != BattleState.Finish
+                    or rsp.challenge_data.use_time == 0
+                    or req.use_time < rsp.challenge_data.use_time
+                ):
                     rsp.challenge_data.use_time = req.use_time
             else:
                 rsp.challenge_data.challenge_id = req.challenge_id
@@ -43,11 +47,13 @@ class Handler(PacketHandler):
                     asset = i.get("asset_full_name", "")
                     challenge_scene = i.get("scene_i_d")
                     star_rewards = {3: 1000, 2: 600, 1: 300}
-                    if rsp.challenge_data.use_time <= i["star_timer3"]:
+                    # 协议用时为毫秒，配置的星级门槛为秒。
+                    rsp.challenge_data.star = 0
+                    if 0 < rsp.challenge_data.use_time <= i["star_timer3"] * 1000:
                         rsp.challenge_data.star = 3
-                    elif rsp.challenge_data.use_time <= i["star_timer2"]:
+                    elif 0 < rsp.challenge_data.use_time <= i["star_timer2"] * 1000:
                         rsp.challenge_data.star = 2
-                    elif rsp.challenge_data.use_time <= i["star_timer1"]:
+                    elif 0 < rsp.challenge_data.use_time <= i["star_timer1"] * 1000:
                         rsp.challenge_data.star = 1
                     star = rsp.challenge_data.star
                     break
