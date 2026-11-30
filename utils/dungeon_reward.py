@@ -10,10 +10,11 @@ from config import Config
 from proto.net_pb2 import TreasureBoxLocType_DUNGEON, DungeonData
 import utils.db as db
 from utils import item_mgr, boss_rush_state
-from utils.pb_create import make_item
+from utils.pb_create import make_item, _box_equipment_level
 from utils.res_loader import res
 from utils.reward_resolver import resolve_reward, resolve_world_reward
-from utils.equipment_pool import random_equipment_ids
+from utils.equipment_pool import random_equipment_ids, choose_weapon
+from utils import world_level
 
 
 def dungeon_config(dungeon_id):
@@ -68,11 +69,11 @@ def sync_multiplier(player_id, req, rsp):
     return True
 
 
-def make_dungeon_rewards(player_id, cfg, multiple=1):
+def make_dungeon_rewards(player_id, cfg, multiple=1, team=None):
     """按副本难度生成 ItemDetail 列表，宝箱和扫荡共用。
 
     客户端仅包含奖励展示池，没有特训实际掉落池。保留配置种类/品质，
-    缺少的数量使用Config中明确标注的本地规则；不以玩家等级扩充掉落池。
+    缺少的数量使用Config中的本地规则；暗箱的等级和队伍偏好走世界规则。
     """
     chain = [cfg]
     seen = {cfg["i_d"]}
@@ -89,7 +90,7 @@ def make_dungeon_rewards(player_id, cfg, multiple=1):
         (
             shows[c["show_reward_i_d"]]
             for c in chain
-            if c.get("show_reward_i_d") in shows
+            if c.get("show_reward_i_d") in shows and c.get("show_reward_i_d") != Config.NONE_REWARD
         ),
         None,
     )
@@ -100,6 +101,15 @@ def make_dungeon_rewards(player_id, cfg, multiple=1):
     equipment = [
         r["item_i_d"] for r in entries if r.get("item_i_d") in random_equipment_ids()
     ]
+    weapon_dungeon = Config.WEAPON_DUNGEON_ROOT_ID in seen
+    if weapon_dungeon:
+        # 暗箱只由展示池限定品质；型号、队伍偏好与等级沿用世界战利品。
+        qualities = {row["i_d"]: row.get("quality", 0) for row in res["Item"]["item"]["datas"]}
+        allowed_qualities = {qualities[iid] for iid in equipment if tags.get(iid) == 2}
+        equipment = [iid for iid in random_equipment_ids() if tags.get(iid) == 2
+                     and qualities[iid] in allowed_qualities]
+        player_level, current_world = db.get_players_info(player_id, "level,world_level")
+        level_cap = world_level.equipment_level_cap(current_world, player_level)
     result = []
     for row in entries:
         iid = row.get("item_i_d")
@@ -113,12 +123,16 @@ def make_dungeon_rewards(player_id, cfg, multiple=1):
         if num > 0:
             result.append(make_item(iid, num, player_id))
     for _ in range(count * multiple if equipment else 0):
+        candidates = world_level.equipment_candidates(equipment, current_world) if weapon_dungeon else equipment
+        selected = (choose_weapon(candidates, player_id, team) if weapon_dungeon
+                    else random.choice(candidates))
         result.append(
             make_item(
-                random.choice(equipment),
+                selected,
                 1,
                 player_id,
-                equipment_level=max(1, cfg.get("monster_lv", 1)),
+                equipment_level=(_box_equipment_level(selected, level_cap) if weapon_dungeon
+                                 else max(1, cfg.get("monster_lv", 1))),
             )
         )
     return result

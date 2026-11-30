@@ -29,6 +29,7 @@ from utils.pb_create import (
     make_collection_box_reward,
 )
 from utils.res_loader import res
+from utils.equipment_pool import active_team
 
 
 @packet_handler(MsgId.TreasureBoxOpenReq)
@@ -124,7 +125,7 @@ class Handler(PacketHandler):
             if material_cfg:
                 multiple = reward_multiplier(session.player_id, material_cfg["i_d"])
                 box_items = make_dungeon_rewards(
-                    session.player_id, material_cfg, multiple
+                    session.player_id, material_cfg, multiple, team=active_team(session.player_id, session)
                 )
                 db.set_dungeon_chest_multiple(session.player_id, session.dungeon[0], req.treasure_box_index, multiple)
             elif tutorial:
@@ -151,6 +152,7 @@ class Handler(PacketHandler):
                     db.get_players_info(session.player_id, "world_level")[0],
                     scene_id=getattr(session, "scene_id", None),
                     box_id=cfg_id,
+                    team=active_team(session.player_id, session),
                 )
                 if (
                     is_dungeon

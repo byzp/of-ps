@@ -23,6 +23,14 @@ class Config:
     LIFE_SKILL_SPEEDUP_SECONDS_PER_ITEM = 60
     # 间隙剩余时间每分钟10星石，不足一分钟向上取整。
     INTERVAL_SPEEDUP_ITEMS_PER_MINUTE = 10
+    TEAM_WEAPON_DROP_RATE = 0.4
+    # 菲在40%队伍分支中的份额回归完全随机武器。
+    UNIVERSAL_WEAPON_CHARACTER_ID = 101001
+    # String_Simplified.string_world_level，索引对应内部世界等级0–5。
+    WORLD_EQUIPMENT_LEVEL_CAPS = (39, 49, 59, 79, 89, 100)
+    WORLD_EQUIPMENT_HIGH_QUALITY_BONUS = (0, 0.19, 0.36, 0.52, 0.67, 0.80)
+    WORLD_TEAM_LEVEL_REQUIREMENTS = ((0, 0), (40, 35), (50, 40), (60, 50), (70, 55), (80, 65))
+    WEAPON_DUNGEON_ROOT_ID = 220501
     # 随机掉落与指定等级生成的武器、防具等级上限。
     EQUIPMENT_MAX_LEVEL = 100
     # 官服使用徽章5000表示未佩戴，0不表示空徽章。

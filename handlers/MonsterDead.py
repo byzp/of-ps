@@ -17,6 +17,7 @@ from utils.res_loader import res
 from utils.reward_resolver import resolve_drop, resolve_reward
 from utils import achieve_track, item_mgr
 from utils import monster_loot
+from utils.equipment_pool import active_team
 from utils import dungeon_state
 from config import Config
 
@@ -68,7 +69,7 @@ class Handler(PacketHandler):
             and _scene_types().get(session.scene_id) != Config.INSTANCE_SCENE_TYPE
         )
         if not reward_id and world_drops:
-            drops = monster_loot.roll(session.player_id, player_level, world_level)
+            drops = monster_loot.roll(session.player_id, player_level, world_level, active_team(session.player_id, session))
 
         with achieve_track.batch(session):
             dungeon_state.record_monster(

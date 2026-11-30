@@ -20,6 +20,7 @@ from utils.dungeon_reward import (
 )
 from config import Config
 from utils.reward_resolver import resolve_drop
+from utils.equipment_pool import active_team
 
 
 @packet_handler(MsgId.DungeonSweepReq)
@@ -72,7 +73,7 @@ class Handler(PacketHandler):
             world_level = db.get_players_info(session.player_id, "world_level")[0]
             items = resolve_drop(cfg["reward_i_d"], world_level, player_level)
         else:
-            details = make_dungeon_rewards(session.player_id, cfg, multiple)
+            details = make_dungeon_rewards(session.player_id, cfg, multiple, team=active_team(session.player_id, session))
         if not items and not details:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.DungeonSweepRsp, rsp, packet_id)

@@ -7,7 +7,7 @@ from functools import lru_cache
 from config import Config
 from proto.net_pb2 import EBagItemTag
 from utils import db
-from utils.equipment_pool import random_equipment_ids
+from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils.res_loader import find_row, table_rows
 
 _locks = {}
@@ -283,7 +283,8 @@ def draw_item(player_id, gacha_id, current, fixed_item=0):
             item_id = (
                 _fashion_other_item(pools[pool_id], optional)
                 if optional in pools[pool_id]
-                else random.choice(pools[pool_id])
+                else (choose_weapon(pools[pool_id], player_id) if pool_id in (40002, 40003)
+                      else random.choice(pools[pool_id]))
             )
         if item_id in pools[40004]:
             four = 0

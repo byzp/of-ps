@@ -36,7 +36,8 @@ import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 from utils import flag_config, flag_state, collection_state, weather, global_buff, garden_state, quest_track, abyss_rank
 from utils import treasure_box as tb_idx
-from utils.equipment_pool import random_equipment_ids
+from utils.equipment_pool import random_equipment_ids, choose_weapon
+from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
 
 
@@ -751,6 +752,7 @@ def make_treasure_box_item(
     num=0,
     scene_id=None,
     box_id=None,
+    team=None,
 ) -> list:
     """普通箱基础金币加随机装备/材料；缺失的服务端掉落参数见Config。"""
     if (
@@ -759,15 +761,7 @@ def make_treasure_box_item(
     ):
         return []
     player_level = db.get_players_info(player_id, "level")[0]
-    world = next(
-        (
-            row
-            for row in res["Level"]["world_level"]["datas"]
-            if row.get("level", 0) == world_level
-        ),
-        {},
-    )
-    max_level = max(1, min(player_level, world.get("monster_level", player_level)))
+    max_level = world_rules.equipment_level_cap(world_level, player_level)
     equipment = random_equipment_ids()
     pools = {tag: [] for tag in (2, 3)}
     for row in res["Item"]["item"]["datas"]:
@@ -775,15 +769,16 @@ def make_treasure_box_item(
         if (
             tag in pools
             and iid in equipment
-            and row.get("quality", 0) <= max(1, world_level)
         ):
             pools[tag].append(iid)
-    items = _make_box_extra(*Config.NORMAL_BOX_CURRENCY, player_id)
+    currency_id, currency_count = Config.NORMAL_BOX_CURRENCY
+    items = _make_box_extra(currency_id, world_rules.box_currency_count(currency_count, world_level), player_id)
     kinds = [tag for tag in pools if pools[tag]]
     count = num or random.randint(*Config.NORMAL_BOX_EQUIPMENT_COUNT)
     for _ in range(count if kinds else 0):
         tag = random.choice(kinds)
-        item_id = random.choice(pools[tag])
+        candidates = world_rules.equipment_candidates(pools[tag], world_level)
+        item_id = choose_weapon(candidates, player_id, team) if tag == 2 else random.choice(candidates)
         item = make_item(
             item_id,
             1,
