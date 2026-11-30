@@ -2,6 +2,7 @@ from utils import achieve_track, battle_rewards, dungeon_state
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
+from config import Config
 
 
 from proto.net_pb2 import (
@@ -12,7 +13,6 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils.res_loader import res
 
 """
 # 战斗遭遇状态更新 1327 1328
@@ -57,6 +57,11 @@ class Handler(PacketHandler):
             and previous.get(req.encounter_id, (0, 0))[0] != BattleState.Finish
         )
         if first:
+            # 客户端用结算返回的动态索引开箱；必须先登记，与玩法/旗帜战共用序号。
+            index = db.next_dynamic_chest_index(session.player_id)
+            db.set_dynamic_chest(session.player_id, index, Config.BATTLE_TREASURE_BOX_ID)
+            rsp.dynamic_treasure_box_base_info.box_id = Config.BATTLE_TREASURE_BOX_ID
+            rsp.dynamic_treasure_box_base_info.index = index
             battle_rewards.grant_character_exp(session, "encounter", req.encounter_id)
         session.send(MsgId.BattleEncounterStateUpdateRsp, rsp, packet_id)
         if first:
