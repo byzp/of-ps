@@ -47,10 +47,12 @@ class Handler(PacketHandler):
         tb.ParseFromString(tb_b)
         if req.pick_index == -1:
             picks = list(tb.rewards)
-        elif 1 <= req.pick_index <= len(tb.rewards):
-            picks = [tb.rewards[req.pick_index - 1]]
+        elif 0 <= req.pick_index < len(tb.rewards):
+            picks = [tb.rewards[req.pick_index]]
         else:
-            picks = []
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.TreasureBoxPickupRsp, rsp, packet_id)
+            return
         inst_n = sum(item_mgr.needs_temp_pack(item) for item in picks)
         if len(session.temp_pack) + inst_n > Config.TEMP_PACK_MAX:
             rsp.status = StatusCode.StatusCode_Temp_Pack_Is_Full
@@ -88,8 +90,8 @@ class Handler(PacketHandler):
             item_mgr.pickup_rewards(session, picks, rsp.items, rsp1)
             if req.pick_index == -1:
                 tb.ClearField("rewards")
-            elif 1 <= req.pick_index <= len(tb.rewards):
-                del tb.rewards[req.pick_index - 1]
+            else:
+                del tb.rewards[req.pick_index]
             tb.state = TreasureBoxState_Open
             db.set_treasure_box(session.player_id, store_key, tb.SerializeToString())
             session.send(MsgId.TreasureBoxPickupRsp, rsp, packet_id)

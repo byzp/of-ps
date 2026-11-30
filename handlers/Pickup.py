@@ -35,10 +35,12 @@ class Handler(PacketHandler):
         remaining = session.drop_items[req.drop_item_index]
         if req.pick_index == -1:
             indices = list(range(len(remaining)))
-        elif 1 <= req.pick_index <= len(remaining):
-            indices = [req.pick_index - 1]
+        elif 0 <= req.pick_index < len(remaining):
+            indices = [req.pick_index]
         else:
-            indices = []
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.PickupRsp, rsp, packet_id)
+            return
         picks = []
         for index in indices:
             item = ItemDetail()
