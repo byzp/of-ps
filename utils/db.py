@@ -40,6 +40,194 @@ conn = None
 db = None
 
 
+class _PlayerLockState:
+    __slots__ = ("readers", "writer", "depth", "waiting_writers")
+
+    def __init__(self):
+        self.readers = {}
+        self.writer = None
+        self.depth = 0
+        self.waiting_writers = 0
+
+
+class _PlayerLockWaiter:
+    """等待期间登记写者；异常退出也清理登记，不吞异常。"""
+
+    def __init__(self, manager, states=None):
+        self.manager = manager
+        self.states = states
+
+    def __enter__(self):
+        if self.states is None:
+            self.manager.waiting_saves += 1
+        else:
+            for state in self.states:
+                state.waiting_writers += 1
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if self.states is None:
+            self.manager.waiting_saves -= 1
+        else:
+            for state in self.states:
+                state.waiting_writers -= 1
+        self.manager.condition.notify_all()
+
+
+class _PlayerLockScope:
+    def __init__(self, manager, player_ids, read_only=False):
+        self.manager = manager
+        self.player_ids = player_ids
+        self.read_only = read_only
+
+    def __enter__(self):
+        self.manager.acquire(self.player_ids, self.read_only)
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.manager.release(self.player_ids, self.read_only)
+
+
+class _AllPlayerLockScope:
+    def __init__(self, manager):
+        self.manager = manager
+
+    def __enter__(self):
+        self.manager.acquire_all()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.manager.release_all()
+
+
+class _PlayerLockManager:
+    """按玩家可重入读写锁；多玩家一次取得，保存独占全部已登记及后续玩家。"""
+
+    def __init__(self):
+        self.condition = threading.Condition(threading.RLock())
+        self.states = {}
+        self.held = {}
+        self.waiting_saves = 0
+        self.saving_owner = None
+        self.saving_depth = 0
+
+    def scope(self, player_ids, read_only=False):
+        ids = tuple(sorted({pid for pid in player_ids if pid > 0}))
+        return _PlayerLockScope(self, ids, read_only)
+
+    def all(self):
+        return _AllPlayerLockScope(self)
+
+    def acquire(self, player_ids, read_only):
+        if not player_ids:
+            return
+        owner = threading.get_ident()
+        with self.condition:
+            held = self.held.get(owner, {})
+            if held and any(pid not in held for pid in player_ids):
+                raise RuntimeError("declare all target players in the outer player scope")
+            if not read_only and any(
+                pid in held and not held[pid][1] for pid in player_ids
+            ):
+                raise RuntimeError("player read locks cannot be upgraded to write locks")
+            states = []
+            for pid in player_ids:
+                state = self.states.get(pid)
+                if state is None:
+                    state = self.states[pid] = _PlayerLockState()
+                states.append(state)
+            with _PlayerLockWaiter(self, [] if read_only else states):
+                while (
+                    (self.saving_owner is not None and self.saving_owner != owner)
+                    or (self.waiting_saves and not held and self.saving_owner != owner)
+                    or any(
+                        (state.writer is not None and state.writer != owner)
+                        or (not read_only and any(reader != owner for reader in state.readers))
+                        or (read_only and state.waiting_writers and pid not in held)
+                        for pid, state in zip(player_ids, states)
+                    )
+                ):
+                    self.condition.wait()
+                held = self.held.setdefault(owner, {})
+                for pid, state in zip(player_ids, states):
+                    counts = held.setdefault(pid, [0, 0])
+                    counts[0 if read_only else 1] += 1
+                    if read_only:
+                        state.readers[owner] = state.readers.get(owner, 0) + 1
+                    else:
+                        state.writer = owner
+                        state.depth += 1
+
+    def release(self, player_ids, read_only):
+        if not player_ids:
+            return
+        owner = threading.get_ident()
+        with self.condition:
+            held = self.held[owner]
+            for pid in reversed(player_ids):
+                state = self.states[pid]
+                counts = held[pid]
+                counts[0 if read_only else 1] -= 1
+                if read_only:
+                    state.readers[owner] -= 1
+                    if not state.readers[owner]:
+                        del state.readers[owner]
+                else:
+                    state.depth -= 1
+                    if not state.depth:
+                        state.writer = None
+                if not any(counts):
+                    del held[pid]
+            if not held:
+                del self.held[owner]
+            self.condition.notify_all()
+
+    def acquire_all(self):
+        owner = threading.get_ident()
+        with self.condition:
+            if self.saving_owner == owner:
+                self.saving_depth += 1
+                return
+            if owner in self.held:
+                raise RuntimeError("save must run outside a player operation")
+            with _PlayerLockWaiter(self):
+                # 保存等待现有操作完整退出；期间允许它们重入自己的锁，
+                # 但不启动新的操作，故不会漏掉保存快照期间创建的新玩家。
+                while self.saving_owner is not None or self.held:
+                    self.condition.wait()
+                self.saving_owner = owner
+                self.saving_depth = 1
+                for state in self.states.values():
+                    state.writer = owner
+                    state.depth = 1
+
+    def release_all(self):
+        with self.condition:
+            self.saving_depth -= 1
+            if not self.saving_depth:
+                for state in self.states.values():
+                    state.writer = None
+                    state.depth = 0
+                self.saving_owner = None
+                self.condition.notify_all()
+
+
+_player_locks = _PlayerLockManager()
+
+
+def player_scope(*player_ids, read_only=False):
+    """业务锁先于领域锁和数据库锁取得；所有目标在最外层一次声明。"""
+    return _player_locks.scope(player_ids, read_only)
+
+
+def player_operation(callback):
+    """完整执行以 player_id 为首参数的操作，包括其通知入队。"""
+    @wraps(callback)
+    def execute(player_id, *args, **kwargs):
+        with player_scope(player_id):
+            return callback(player_id, *args, **kwargs)
+    return execute
+
+
 def operation(callback):
     """组合操作统一交给当前 db_warp 执行；装饰时不绑定连接。"""
 
@@ -133,8 +321,8 @@ class db_warp:
             return db_result(result, affected)
 
     def save(self):
-        """仅由显式save或退出调用，统一锁库保存。"""
-        with self._rw_lock:
+        """仅由显式save或退出调用，先独占全部玩家，再锁库保存。"""
+        with _player_locks.all(), self._rw_lock:
             if self._conn is None:
                 return
             self._conn.commit()
@@ -145,7 +333,7 @@ class db_warp:
                 disk.close()
 
     def close(self):
-        with self._rw_lock:
+        with _player_locks.all(), self._rw_lock:
             if self._conn is None:
                 return
             self.save()
@@ -206,6 +394,7 @@ def _quest_trackers(player_id):
     ]
 
 
+@player_operation
 def init_player(player_id):
     """初始化新用户数据"""
     cur_time = int(time.time())
@@ -389,6 +578,11 @@ def get_user_id(sdk_id):
 
 
 def get_player_id(user_id):
+    with player_scope(user_id):
+        return _get_player_id(user_id)
+
+
+def _get_player_id(user_id):
     cur = db.execute("SELECT player_id FROM players WHERE player_id=?;", (user_id,))
     row = cur.fetchone()
 

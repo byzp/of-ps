@@ -104,6 +104,11 @@ def untrack_location(session, scene_id, channel_id):
 
 def reclaim(session):
     """离开频道时归还临时家具和从场景拿起后尚未放回的家具。"""
+    with db.player_scope(session.player_id):
+        _reclaim(session)
+
+
+def _reclaim(session):
     lock = getattr(session, "temp_furniture_lock", None)
     pack = PackNotice(status=StatusCode.StatusCode_OK)
     removed = []

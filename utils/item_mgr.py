@@ -3,7 +3,6 @@
 from config import Config
 
 import logging
-import threading
 
 from proto.net_pb2 import (
     Character,
@@ -23,12 +22,10 @@ from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
 
-_locks = {}  # player_id -> threading.Lock
-
 
 def player_lock(player_id):
-    """该玩家的物品读改写锁; 特殊收支(如封顶发放)自行 with 后直读 db"""
-    return _locks.setdefault(player_id, threading.Lock())
+    """共用顶层数据库管理的玩家写锁，可在完整处理器内重入。"""
+    return db.player_scope(player_id)
 
 
 def _load(player_id, item_id):
@@ -59,6 +56,11 @@ def get_num(player_id, item_id):
 def grant_character(player_id, char_id, item, pack_notice=None, repeat_num=1) -> bool:
     """获得角色: 未拥有则入库并填入 item(角色分支), 返回 False;
     已拥有则按 Character.repeat_item_i_d 发 repeat_num 份碎片填入 item，返回 True。"""
+    with db.player_scope(player_id):
+        return _grant_character(player_id, char_id, item, pack_notice, repeat_num)
+
+
+def _grant_character(player_id, char_id, item, pack_notice, repeat_num):
     _mark_got(player_id, char_id)
     owned = False
     for blob in db.get_characters(player_id):
@@ -224,6 +226,11 @@ def _unlock_outfit_schemes(detail, count):
 def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=None):
     """礼包/商店等奖励的安全发放入口:
     可堆叠物品合并入背包; 实例类(武器/映像/防具等)新分配 instance_id 单独落库。"""
+    with db.player_scope(player_id):
+        return _grant_single_item(player_id, item_id, num, pack_notice, rsp_items)
+
+
+def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items):
     detail = ItemDetail()
     with player_lock(player_id):
         raw = db.get_item_detail(player_id, item_id)
@@ -299,6 +306,12 @@ def grant_items(
                          奖励中同时存在“道具已发放但功能不新增”的条目)
     返回 [叠加后的 ItemDetail, ...]
     """
+    with db.player_scope(player_id):
+        return _grant_items(player_id, reward_list, rsp_items, pack_notice,
+                            session, unlock_function_ids)
+
+
+def _grant_items(player_id, reward_list, rsp_items, pack_notice, session, unlock_function_ids):
     totals = []
     if not reward_list:
         return totals
@@ -314,8 +327,7 @@ def grant_items(
         auto_notice = PackNotice()
         auto_notice.status = StatusCode.StatusCode_OK
         pack_notice = auto_notice
-    # 不可叠加条目先在锁外路由(grant_single_item 自带同把玩家锁,
-    # 不可重入, 禁止在锁内调用): 角色走角色表, 实例分配 instance_id。
+    # 角色走角色表，实例分配 instance_id；嵌套发放共用可重入玩家锁。
     stackables = []
     for item_id, num in reward_list:
         if not item_id or num <= 0:
@@ -387,7 +399,7 @@ def grant_items(
         session.send(MsgId.PlayerLevelExpNotice, notice, 0)
         # 成就: 玩家等级达到X级(事件层状态判定, 35/36 由 achieve_track 归族)
         achieve_track.report(session, "player_level", level=level_exp[0])
-    # 物品已落库且玩家物品锁已释放后再推进任务, 避免任务即时奖励重入该锁。
+    # 物品先落库再推进任务；即时奖励可重入同一玩家锁，完整操作保持串行。
     if session is not None:
         for item_id, num in reward_list:
             achieve_track.report(session, "gain_item", match=item_id, amount=num)
@@ -485,6 +497,11 @@ def consume_items(player_id, cost_list, pack_notice=None, session=None):
     同种物品多条会先合并。足够则扣除并返回 True(pack_notice 填扣除后总量);
     任一不足返回 False 且不产生任何扣除。
     """
+    with db.player_scope(player_id):
+        return _consume_items(player_id, cost_list, pack_notice, session)
+
+
+def _consume_items(player_id, cost_list, pack_notice, session):
     merged = {}
     for item_id, num in cost_list:
         if not item_id or num <= 0:

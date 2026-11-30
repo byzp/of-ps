@@ -48,7 +48,7 @@ def _write_mail(player_id, rewards, model_id, overdue_day):
 
 
 def recover_drops(session):
-    with session.drop_lock:
+    with db.player_scope(session.player_id), session.drop_lock:
         _recover_drops(session)
 
 
