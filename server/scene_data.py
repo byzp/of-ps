@@ -30,6 +30,21 @@ lock_scene_action = threading.Lock()
 lock_chat_msg = threading.Lock()
 lock_session = threading.Lock()
 lock_rec_list = threading.Lock()
+lock_chair = threading.RLock()
+
+
+def chair_occupied(scene_id, channel_id, chair_id, seat_id, exclude=None):
+    """调用方持座位锁；只检查同场景频道中仍在线的玩家。"""
+    seat = (scene_id, channel_id, chair_id, seat_id)
+    return any(
+        session.player_id != exclude and getattr(session, "seated_chair", None) == seat
+        for session in get_scene_sessions(scene_id, channel_id)
+    )
+
+
+def release_chair(session):
+    with lock_chair:
+        session.seated_chair = None
 
 
 def get_session():

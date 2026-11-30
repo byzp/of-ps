@@ -75,6 +75,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = GardenPlaceCharacterReq()
         req.ParseFromString(data)
+        with scene_data.lock_chair:
+            self._place(session, req, packet_id)
+
+    def _place(self, session, req, packet_id):
 
         rsp = GardenPlaceCharacterRsp()
         rsp.status = StatusCode.StatusCode_OK
@@ -137,6 +141,12 @@ class Handler(PacketHandler):
                     rsp.status = StatusCode.StatusCode_CHARACTER_PLACED
                     session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
                     return
+            if scene_data.chair_occupied(
+                session.scene_id, session.channel_id, req.furniture_id, req.seat_id,
+            ):
+                rsp.status = StatusCode.StatusCode_FURNITURE_OCCUPY
+                session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
+                return
             # 座位已被其他角色占用
             occupant = placements.get(seat_key)
             if occupant and int(occupant) != req.character_id:

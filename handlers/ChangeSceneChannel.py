@@ -78,6 +78,7 @@ class Handler(PacketHandler):
             target_pos.CopyFrom(target_sid.scene_player.team.char1.pos)
             target_rot.CopyFrom(target_sid.scene_player.team.char1.rot)
 
+        scene_data.release_chair(session)
         # 向其他玩家广播离开事件
         notice = ServerSceneSyncDataNotice()
         notice.status = StatusCode.StatusCode_OK

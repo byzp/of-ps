@@ -68,6 +68,7 @@ class Handler(PacketHandler):
         rsp.dungeon_data.CopyFrom(dg)
         rsp.dungeon_data.pos.CopyFrom(req.pos)
         rsp.dungeon_data.rot.CopyFrom(req.rot)
+        scene_data.release_chair(session)
         with scene_data.scene_lock(session):
             if dungeon_state.abyss_stage(req.dungeon_id) is not None:
                 dungeon_state.apply_abyss_team(session, rsp.team)

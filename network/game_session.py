@@ -67,6 +67,7 @@ class GameSession:
         "avatar_id",
         "badge_id",
         "scene_player",
+        "seated_chair",
         "temp_pack",
         "pos",
         "drop_items",
@@ -125,6 +126,7 @@ class GameSession:
         self.avatar_id = 41101
         self.badge_id = Config.DEFAULT_BADGE_ID
         self.scene_player = ScenePlayer()
+        self.seated_chair = None
         self.temp_pack = []
         self.pos = {}
         self.drop_items = {}
