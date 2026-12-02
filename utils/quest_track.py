@@ -14,7 +14,7 @@ from proto.net_pb2 import (
     QuestStatus,
     StatusCode,
 )
-from utils import achieve_track, flag_state, item_mgr, refresh, activity_state
+from utils import achieve_track, flag_state, item_mgr, refresh, activity_state, event_quests
 from utils import pb_create
 from utils.res_loader import res
 from utils.reward_resolver import resolve_reward
@@ -25,13 +25,13 @@ _DAILY_CONDITIONS = None
 
 
 def event_condition_active(player_id, achieve_id):
-    """日常条件仅在当天任务已接受时计数，其他通用成就保持历史累计。"""
+    """祈愿和地图事件条件仅在对应任务进行中计数。"""
     global _DAILY_CONDITIONS
     if _DAILY_CONDITIONS is None:
         daily_ids = {
             row["i_d"]
             for row in res["Quest"]["quest"]["datas"]
-            if row.get("new_type") == 7
+            if row.get("new_type") in (2, 7)
         }
         _DAILY_CONDITIONS = {
             aid: tuple(qid for qid, _ in entries if qid in daily_ids)
@@ -274,8 +274,8 @@ def _advance_into(session, achieve_id, notice, pack_notice, pending):
             achieve_track.report(session, "quest_complete", match=qid)
             if qid == Config.DAILY_TASK_UNLOCK_QUEST_ID:
                 start_daily_tasks(session, notice, pending)
-            for new_id in Config.QUEST_COMPLETION_START_QUESTS.get(qid, ()):
-                _start_into(session, new_id, notice, pending)
+            if not event_quests.is_event(qid):
+                event_quests.refresh_tasks(session, force=True)
         else:
             quests[qid] = q
     return touched

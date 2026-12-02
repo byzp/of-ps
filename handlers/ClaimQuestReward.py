@@ -15,7 +15,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils.res_loader import res
-from utils import achieve_track, item_mgr
+from utils import achieve_track, event_quests, item_mgr
 from utils.reward_resolver import resolve_reward
 
 
@@ -200,11 +200,28 @@ class Handler(PacketHandler):
             session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
             return
 
+        map_event = event_quests.is_event(req.quest_id)
+        task_service = event_quests if map_event else None
+        if task_service is not None:
+            task_service.refresh_tasks(session, force=True)
+
         quest = Quest()
         quest_b = db.get_quest(session.player_id, req.quest_id)
         if quest_b:
             quest.ParseFromString(quest_b)
         quest.quest_id = req.quest_id
+
+        if task_service is not None:
+            if not task_service.is_active(session.player_id, req.quest_id):
+                rsp.status = (StatusCode.StatusCode_REPEAT_GET_REWARD if quest.complete_count else
+                              StatusCode.StatusCode_BAD_REQ)
+                session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
+                return
+            if quest.status != QuestStatus.QuestStatus_Completed:
+                rsp.status = StatusCode.StatusCode_Quest_Not_Finish
+                rsp.quest.CopyFrom(quest)
+                session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
+                return
 
         # ---- 支线开启门禁(extra_chapter): 需前置任务 quest_unlock 已完成,
         # 且玩家等级 >= lv_unlock, 否则不允许领取/完成 ----
@@ -223,7 +240,7 @@ class Handler(PacketHandler):
                 return
 
         limit = quest_cfg.get("limit_num", 0)
-        if limit and quest.complete_count >= limit:
+        if task_service is None and limit and quest.complete_count >= limit:
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
             rsp.quest.CopyFrom(quest)
             session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
@@ -236,6 +253,9 @@ class Handler(PacketHandler):
                 quest_cfg.get("first_reward"), level
             )
         quest.complete_count += 1
+        if task_service is not None:
+            quest.status = QuestStatus.QuestStatus_Finish
+            session.quests.pop(req.quest_id, None)
         db.set_quest(session.player_id, req.quest_id, quest.SerializeToString())
 
         rsp.status = StatusCode.StatusCode_OK
@@ -261,3 +281,5 @@ class Handler(PacketHandler):
             session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)  # 1725,1726
             if len(notice.items):
                 session.send(MsgId.PackNotice, notice, 0)
+        if task_service is not None:
+            task_service.refresh_tasks(session, force=True)

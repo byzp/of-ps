@@ -483,6 +483,8 @@ def init_player(player_id):
     # 跳过任务
     if Config.SKIP_QUESTS:
         for quest in res["Quest"]["quest"]["datas"]:
+            if quest.get("new_type") == 2:
+                continue  # 地图事件由持久化名额生成。
             tmp = Quest()
             tmp.quest_id = quest["i_d"]
             if quest.get("condition_set_group_i_d", 0):
@@ -3060,6 +3062,22 @@ def get_daily_tasks(player_id, day):
     if not rows:
         return None
     return [row[0] for row in rows if row[0] is not None]
+
+
+def get_map_event_quests(player_id):
+    return db.execute(
+        "SELECT scene_id,slot,quest_id,day FROM map_event_quests WHERE player_id=? ORDER BY scene_id,slot",
+        (player_id,),
+    ).fetchall()
+
+
+def set_map_event_quest(player_id, scene_id, slot, quest_id, day):
+    _put("map_event_quests", {"player_id": player_id, "scene_id": scene_id, "slot": slot},
+         {"quest_id": quest_id, "day": day})
+
+
+def delete_map_event_quest(player_id, scene_id, slot):
+    _delete("map_event_quests", {"player_id": player_id, "scene_id": scene_id, "slot": slot})
 
 
 @operation

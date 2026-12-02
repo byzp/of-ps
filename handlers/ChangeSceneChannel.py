@@ -18,7 +18,7 @@ import server.scene_data as scene_data
 from server import furniture_state
 import utils.db as db
 from utils.res_loader import table_rows
-from utils import dungeon_state, mail_rewards
+from utils import dungeon_state, event_quests, mail_rewards
 from utils.pb_create import make_SceneDataNotice
 from utils import achieve_track
 
@@ -109,6 +109,7 @@ class Handler(PacketHandler):
                 session.scene_player.team.char1.rot.CopyFrom(target_rot)
             session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
         sync_player(session)
+        event_quests.refresh_tasks(session, force=True)
         achieve_track.report(session, "scene_enter", match=scene_id)
         achieve_track.report(session, "channel_switch")
 

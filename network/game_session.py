@@ -86,6 +86,7 @@ class GameSession:
         "abyss_pending_start",
         "abyss_rank",
         "quests",
+        "event_quest_day",
         "running",
         "verified",
         "logged_in",
@@ -145,6 +146,7 @@ class GameSession:
         self.abyss_pending_start = None
         self.abyss_rank = 0
         self.quests = {}
+        self.event_quest_day = None
 
         self.running = True
         self.verified = False

@@ -16,7 +16,7 @@ import utils.db as db
 from utils import achieve_track, item_mgr
 from utils.reward_resolver import resolve_drop
 from utils.res_loader import res
-from utils import flag_state, battle_rewards
+from utils import flag_state, battle_rewards, event_quests
 
 """
 # 旗帜战斗状态更新 1325 1326(官方抓包 pack/pack0 实锤)
@@ -50,6 +50,7 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = FlagBattleStateUpdateReq()
         req.ParseFromString(data)
+        event_quests.refresh_tasks(session)
 
         rsp = FlagBattleStateUpdateRsp()
         rsp.status = StatusCode.StatusCode_OK
