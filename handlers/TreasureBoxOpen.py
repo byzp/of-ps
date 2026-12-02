@@ -162,6 +162,7 @@ class Handler(PacketHandler):
                     scene_id=getattr(session, "scene_id", None),
                     box_id=cfg_id,
                     team=active_team(session.player_id, session),
+                    random_coins=refreshable and not is_dungeon,
                 )
                 if (
                     is_dungeon

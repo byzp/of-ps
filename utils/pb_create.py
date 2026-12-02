@@ -754,6 +754,7 @@ def make_treasure_box_item(
     scene_id=None,
     box_id=None,
     team=None,
+    random_coins=False,
 ) -> list:
     """普通箱基础金币加随机装备/材料；缺失的服务端掉落参数见Config。"""
     if (
@@ -773,6 +774,8 @@ def make_treasure_box_item(
         ):
             pools[tag].append(iid)
     currency_id, currency_count = Config.NORMAL_BOX_CURRENCY
+    if random_coins:
+        currency_count = random.randint(*Config.NORMAL_BOX_COIN_COUNT)
     items = _make_box_extra(currency_id, world_rules.box_currency_count(currency_count, world_level), player_id)
     kinds = [tag for tag in pools if pools[tag]]
     count = num or random.randint(*Config.NORMAL_BOX_EQUIPMENT_COUNT)
