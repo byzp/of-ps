@@ -54,9 +54,9 @@ def main():
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, _graceful_exit)
 
-    stop_event = cmd.start()
     res_loader.init()
     db.init()
+    stop_event = cmd.start()
 
     http_thread = threading.Thread(target=http_server.start, daemon=True)
     http_thread.start()

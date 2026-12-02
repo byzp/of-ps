@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from functools import wraps
 
 from config import Config
@@ -262,10 +263,12 @@ class db_result:
 
 
 class db_warp:
-    __slots__ = ("_conn", "_rw_lock", "_executor")
+    __slots__ = ("_conn", "_rw_lock", "_executor", "_ready")
 
     def __init__(self, conn, max_workers=16):
         self._conn = conn
+        # 完整载入、建表及内存态恢复成功后才允许保存。
+        self._ready = False
         # SIGTERM可能打断同线程数据库操作，组合操作也会调用execute，必须可重入。
         self._rw_lock = threading.RLock()
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
@@ -323,7 +326,7 @@ class db_warp:
     def save(self):
         """仅由显式save或退出调用，先独占全部玩家，再锁库保存。"""
         with _player_locks.all(), self._rw_lock:
-            if self._conn is None:
+            if self._conn is None or not self._ready:
                 return
             self._conn.commit()
             if Config.IN_MEMORY:
@@ -339,6 +342,7 @@ class db_warp:
             self.save()
             self._conn.close()
             self._conn = None
+            self._ready = False
 
     def execute_async(self, *args, **kwargs):
         return self._executor.submit(self.execute, *args, **kwargs)
@@ -363,28 +367,36 @@ def save():
 
 def init():
     # 初始化数据库连接,仅主线程调用,无需加锁
+    global db, conn
+    if db is not None:
+        raise RuntimeError("database is already initialized")
     os.makedirs(os.path.dirname(os.path.abspath(Config.DB_PATH)), exist_ok=True)
     if not os.path.exists(Config.DB_PATH):
         logger.warning("database not exists!")
-    global db, conn
-    if Config.IN_MEMORY:
-        disk = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
-        conn = sqlite3.connect(":memory:", check_same_thread=False)
-        disk.backup(conn)
-        disk.close()
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = OFF;")
-        conn.commit()
-    else:
-        conn = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.commit()
+    # 清理只关闭尚未就绪的连接，不保存；加载或恢复异常继续向上传播。
+    with ExitStack() as cleanup:
+        if Config.IN_MEMORY:
+            with closing(sqlite3.connect(Config.DB_PATH, check_same_thread=False)) as disk:
+                loaded = sqlite3.connect(":memory:", check_same_thread=False)
+                cleanup.callback(loaded.close)
+                disk.backup(loaded)
+            loaded.execute("PRAGMA journal_mode = WAL;")
+            loaded.execute("PRAGMA synchronous = OFF;")
+            loaded.commit()
+        else:
+            loaded = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
+            cleanup.callback(loaded.close)
+            loaded.execute("PRAGMA journal_mode = WAL;")
+            loaded.commit()
 
-    conn.execute("PRAGMA foreign_keys = ON;")
-    db = db_warp(conn)
-
-    conn.executescript(SCHEMA)
-    mp_team._restore()
+        loaded.execute("PRAGMA foreign_keys = ON;")
+        loaded.executescript(SCHEMA)
+        current = db_warp(loaded)
+        cleanup.callback(exit)
+        conn, db = loaded, current
+        mp_team._restore()
+        current._ready = True
+        cleanup.pop_all()
 
 
 def _quest_trackers(player_id):
