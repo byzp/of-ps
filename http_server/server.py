@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from http_server.handlers.dispatch_handler import DispatchHandler
 from http_server.client_versions import request_params
 from http_server.handlers.oauth_handler import OAuthHandler
+from http_server import quick_sdk
 import utils.db as db
 from config import Config
 from utils.photo_share import photo_path
@@ -67,6 +68,26 @@ async def log_requests(request: Request, call_next):
 @app.get("/", response_class=PlainTextResponse)
 async def hello_world():
     return "hello, World"
+
+
+@app.post("/v1/system/init")
+async def system_init():
+    return JSONResponse({"result":True,"data":{"payTypes":[{"payTypeId":"226","sort":"0","backupGid":"0","payName":"","rebate":{"rate":1,"rateval":"","rateConfig":[]}},{"payTypeId":"1","sort":"1","backupGid":"0","payName":"","rebate":{"rate":1,"rateval":"","rateConfig":[]}}],"version":{"versionName":"empty","versionNo":0,"versionUrl":"empty","updateTime":"empty","isMust":"empty","updateTips":"empty"},"realNameNode":"2","productConfig":{"useServiceCenter":"2","logo":"","useSms":"1","useBBS":"","gift":"","isShowFloat":"0","autoOpenAgreement":"1","mainLoginType":"3","ucentUrl":"http:sdkapi-of.inutan.comuserCenterplay","useCpLogin":"0","floatLogo":"","fcmTips":{"noAdultLogoutTip":"","guestLoginTip":"","minorLoginTip":"","guestTimeTip":"","minorTimeTip":"","holidayTimeTip":"","less8PayTip":"","ageLimitTip":"","ageMaxLimitTip":"","noAdultCommonTip":"","shiMingTip8":"","shiMingTip8_16":"","shiMingTip16_18":""},"theme":"FF7E0C","useAppAuth":"0","switchWxAppPlug":"1","idverifyTipTit":"","banshuSwitch":"0","rmAccountLg":"0","regVerifyCode":"1","joinQQGroup":{"groupNum":"","groupKey":""},"disFastReg":"1","noPassWallet":"0","hideMyFunc":{"hideRegBtn":1,"custAdReport":0,"normalUserBindPhone":0,"enableEvt":0},"title":"","skinStyle":"0","serviceInfo":"","rmGuestLg":0},"useEWallet":"0","appAuthInfo":{"appLogo":"","appPackage":"","theme":"FF7E0C","defaultAvatar":""},"ucentUrl":"","subUserRole":0,"origPwd":0,"clientIp":"127.0.0.1"},"error":{"id":0,"message":""}})
+
+
+@app.post("/v1/user/loginByName")
+async def login_by_name(request: Request):
+    return JSONResponse(await quick_sdk.login_by_name(request))
+
+
+@app.post("/v1/user/loginByPhone")
+async def login_by_phone(request: Request):
+    return JSONResponse(await quick_sdk.login_by_phone(request))
+
+
+@app.post("/v1/user/autoLogin")
+async def auto_login(request: Request):
+    return JSONResponse(await quick_sdk.auto_login(request))
 
 
 @app.post("/dispatch/client_hot_update")
@@ -173,7 +194,7 @@ async def api_login(login: LoginRequest):
     user = db.get_sdk_user_info(login.username, login.password)
     if not user:
         return JSONResponse(
-            {"success": False, "msg": "Incorrect password."}, status_code=200
+            {"success": False, "msg": "Invalid account or password. Try your UID if player names are duplicated."}, status_code=200
         )
 
     uid = str(user["id"])

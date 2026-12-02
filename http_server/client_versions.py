@@ -21,7 +21,7 @@ def _load(path):
     return data
 
 
-async def request_params(request: Request):
+async def request_params(request: Request, *, strip_values=True):
     params = dict(request.query_params)
     body = await request.body()
     if body:
@@ -38,7 +38,7 @@ async def request_params(request: Request):
             params.update(await request.form())
         else:
             params.update(parse_qsl(body.decode("utf-8"), keep_blank_values=True))
-    return {str(key).lower(): str(value).strip() for key, value in params.items()
+    return {str(key).lower(): str(value).strip() if strip_values else str(value) for key, value in params.items()
             if isinstance(value, (str, int))}
 
 

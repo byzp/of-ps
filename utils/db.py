@@ -1,6 +1,7 @@
 """数据库封装和全部访问接口；表及索引定义见 db_schema。"""
 
 import datetime
+import hashlib
 import logging
 import os
 import pickle
@@ -546,6 +547,8 @@ def init_player(player_id):
 
 
 def verify_sdk_user_info(user_id, login_token):
+    if not login_token:
+        return False
     cur = db.execute(
         "SELECT id, username, user_token FROM users WHERE id = ? AND user_token = ?",
         (
@@ -559,30 +562,113 @@ def verify_sdk_user_info(user_id, login_token):
     return False
 
 
-def get_sdk_user_info(username, password):
+def _sdk_login_targets(account, *, players_only=False):
+    """UID 优先，其次登录账号，最后唯一昵称；多条结果代表昵称有歧义。"""
+    columns = "p.player_id,COALESCE(u.username,p.player_name),u.password,u.user_token"
+    if account.isascii() and account.isdecimal():
+        # 超出 SQLite 整数范围的输入仍可能是普通账号名。
+        digits = account.lstrip("0") or "0"
+        if len(digits) < 19 or (len(digits) == 19 and digits <= "9223372036854775807"):
+            rows = db.execute(
+                f"SELECT {columns} FROM players p LEFT JOIN users u ON u.id=p.player_id "
+                "WHERE p.player_id=?", (int(digits),),
+            ).fetchall()
+            if rows:
+                return rows
+    join = "JOIN players p ON p.player_id=u.id" if players_only else ""
+    rows = db.execute(
+        f"SELECT u.id,u.username,u.password,u.user_token FROM users u {join} WHERE u.username=?",
+        (account,),
+    ).fetchall()
+    if rows:
+        return rows
+    return db.execute(
+        f"SELECT {columns} FROM players p LEFT JOIN users u ON u.id=p.player_id "
+        "WHERE p.player_name=? ORDER BY p.player_id LIMIT 2", (account,),
+    ).fetchall()
 
-    cur = db.execute(
-        "SELECT id, password, user_token FROM users WHERE username = ?",
-        (username,),
-    )
-    row = cur.fetchone()
-    if row:
-        if row[1] == password:
-            return {"id": row[0], "username": username, "user_token": row[2]}
-        else:
-            return None
-    else:
 
-        auth_token = secrets.token_hex(16)
-        cur = db.execute(
-            "INSERT INTO users (username, password, user_token) VALUES (?, ?, ?)",
-            (username, password, auth_token),
+def _available_sdk_username(name, user_id):
+    name = name or str(user_id)
+    if db.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
+        name = f"{name}#{user_id}"
+    while db.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
+        name += "#"
+    return name
+
+
+def _authenticate_sdk_target(targets, password):
+    """首次认领空密码；已有密码 MD5 须匹配；成功后令牌非空且保持稳定。"""
+    if len(targets) != 1 or not password:
+        return None
+    user_id, username, stored_password, token = targets[0]
+    if stored_password and stored_password != password:
+        return None
+    token = token or secrets.token_hex(16)
+    if stored_password is None:
+        username = _available_sdk_username(username, user_id)
+        db.execute(
+            "INSERT INTO users(id,username,password,user_token) VALUES(?,?,?,?)",
+            (user_id, username, password, token),
         )
-        return {
-            "id": get_sdk_user_info(username, password)["id"],
-            "username": username,
-            "user_token": auth_token,
-        }
+    else:
+        db.execute("UPDATE users SET password=?,user_token=? WHERE id=?",
+                   (password, token, user_id))
+    return {"id": user_id, "username": username, "user_token": token, "is_new": False}
+
+
+@operation
+def get_sdk_user_info(username, password, *, password_is_md5=False):
+    """按 UID/账号/昵称登录或注册；统一存储 SDK 密码 MD5，空密码可认领。"""
+    if not username or not password:
+        return None
+    if not password_is_md5:
+        password = hashlib.md5(password.encode("utf-8")).hexdigest()
+    targets = _sdk_login_targets(username)
+    if targets:
+        return _authenticate_sdk_target(targets, password)
+    auth_token = secrets.token_hex(16)
+    user_id = db.execute(
+        "SELECT MAX(COALESCE((SELECT MAX(id) FROM users),1000000),"
+        "COALESCE((SELECT MAX(player_id) FROM players),1000000))+1"
+    ).fetchone()[0]
+    db.execute("INSERT INTO users(id,username,password,user_token) VALUES(?,?,?,?)",
+               (user_id, username, password, auth_token))
+    return {"id": user_id, "username": username, "user_token": auth_token, "is_new": True}
+
+
+@operation
+def get_phone_sdk_user_info(phone, password):
+    """UID/昵称按密码登录；未命中玩家的手机号沿用独立测试账号。"""
+    if not phone or not password:
+        return None
+    targets = _sdk_login_targets(phone, players_only=True)
+    if targets:
+        return _authenticate_sdk_target(targets, hashlib.md5(password.encode("utf-8")).hexdigest())
+    if len(phone) != 11 or not phone.isascii() or not phone.isdecimal():
+        return None
+    username = f"phone:{phone}"
+    created = db.execute(
+        "INSERT INTO users (username,password,user_token) VALUES (?,?,?) "
+        "ON CONFLICT(username) DO NOTHING",
+        (username, secrets.token_hex(32), secrets.token_hex(16)),
+    ).rowcount
+    row = db.execute(
+        "SELECT id,user_token FROM users WHERE username=?", (username,),
+    ).fetchone()
+    return {"id": row[0], "username": username, "user_token": row[1], "is_new": bool(created)}
+
+
+def get_sdk_user_info_by_token(auth_token):
+    """按非空 SDK 令牌查询现有账号；无匹配返回 None，不创建或更新用户。"""
+    if not auth_token:
+        return None
+    row = db.execute(
+        "SELECT id,username,user_token FROM users WHERE user_token=?", (auth_token,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {"id": row[0], "username": row[1], "user_token": row[2], "is_new": False}
 
 
 def get_user_id(sdk_id):
