@@ -8,10 +8,11 @@ from proto.net_pb2 import (
     ItemDetail,
     PackNotice,
     EBagItemTag,
+    Character,
 )
 
 import utils.db as db
-from utils import achieve_track
+from utils import achieve_track, character_equipment
 from utils.res_loader import res
 
 
@@ -74,6 +75,14 @@ class Handler(PacketHandler):
             return
 
         remaining = max_star - cur_star
+        characters = [Character.FromString(blob) for blob in db.get_characters(session.player_id)]
+        equipped = {
+            slot.poster_id
+            for character in characters
+            for preset in character.equipment_presets
+            if preset.preset_index == character.in_use_equipment_preset_index
+            for slot in preset.posters if slot.poster_id
+        }
         valid_ids = []
         seen_ids = set()
         materials = db.get_instance_items(session.player_id, req.cost_poster_instance_id)
@@ -93,7 +102,7 @@ class Handler(PacketHandler):
                 != poster.main_item.poster.poster_id
             ):
                 continue
-            if cost_item.main_item.poster.wearer_id:
+            if cost_item.main_item.poster.wearer_id or cost_id in equipped:
                 continue
             valid_ids.append(cost_id)
             if len(valid_ids) == remaining:
@@ -117,11 +126,20 @@ class Handler(PacketHandler):
         rsp.cost_poster_instance_id.extend(valid_ids)  # 只回填真正被消耗的材料
         rsp.star = poster.main_item.poster.star
 
+        # 材料可能被未启用的方案引用；消耗后清空引用并保留三个栏位。
+        for character in characters:
+            changed = False
+            for cost_id in valid_ids:
+                changed = character_equipment.clear_reference(character, "poster", cost_id) or changed
+            if changed:
+                db.set_character(session.player_id, character.character_id, character.SerializeToString())
+                rsp.character.add().CopyFrom(character)
+
         # 若映像已被角色佩戴, 一并返回该角色
         wearer_id = poster.main_item.poster.wearer_id
         if wearer_id:
             chr_b = db.get_characters(session.player_id, wearer_id)
-            if chr_b:
+            if chr_b and not any(c.character_id == wearer_id for c in rsp.character):
                 rsp.character.add().ParseFromString(chr_b[0])
 
         rsp1 = PackNotice()

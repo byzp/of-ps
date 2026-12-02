@@ -492,25 +492,11 @@ def make_item(
                                     ]
                                     if "max_attack" not in group_s:
                                         continue
-                                    weapon.attack = int(
-                                        random.uniform(
-                                            group_s.get("min_attack", 0), group_s["max_attack"]
-                                        )
-                                    )
-                                    weapon.damage_balance = int(
-                                        random.uniform(
-                                            group_s["min_damage_balance"],
-                                            group_s["max_damage_balance"],
-                                        )
-                                        * 100
-                                    )
-                                    weapon.critical_ratio = int(
-                                        random.uniform(
-                                            group_s["min_critical_ratio"],
-                                            group_s["max_critical_ratio"],
-                                        )
-                                        * 100
-                                    )
+                                    # 三项均为0–100插值参数；客户端先按等级求基础值，
+                                    # 再在min_float_value/max_float_value之间浮动。
+                                    weapon.attack = random.randint(0, Config.WEAPON_PROPERTY_ROLL_MAX)
+                                    weapon.damage_balance = random.randint(0, Config.WEAPON_PROPERTY_ROLL_MAX)
+                                    weapon.critical_ratio = random.randint(0, Config.WEAPON_PROPERTY_ROLL_MAX)
                                     weapon.level = (
                                         equipment_level
                                         if equipment_level is not None

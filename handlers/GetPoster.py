@@ -29,6 +29,8 @@ class Handler(PacketHandler):
             if tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Poster:
                 posters.append(tmp.main_item.poster)
         start = max(0, req.start_index)
+        # 升星更新不能通过数据库物理行顺序改变分页位置；每张实例独立返回。
+        posters.sort(key=lambda poster: poster.instance_id)
         end = req.end_index or len(posters)
         rsp.posters.extend(posters[start:end])
         rsp.total_num = len(posters)
