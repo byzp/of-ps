@@ -18,15 +18,17 @@ def friend_ids(player_id):
 
 
 def abyss_season_summary(player_id, season_id):
-    """普通难度(通关数, 总用时)，未参与关卡按最长时间计入。"""
+    """普通难度(通关数, 总用时)；无成绩返回(0,0)，部分通关补齐剩余用时。"""
     ids = abyss_rank.dungeon_ids(season_id, BONUS_100)
     maximum = abyss_rank.maximum_times(ids)
     records = db.get_abyss_best_times(player_id, ids, BONUS_100)
+    if not records:
+        return 0, 0
     return len(records), sum(min(records.get(did, limit), limit) for did, limit in maximum.items())
 
 
 def fill_abyss_season_info(player_id, season_id, season_info):
-    """三种难度分别读取实际最短用时，缺失项目也明确下发最长时间。"""
+    """只填有成绩的难度；部分通关补齐剩余用时，返回是否有有效成绩。"""
     season_info.season_id = season_id
     groups = abyss_rank.stage_groups(season_id)
     maximum = abyss_rank.maximum_times(g["dungeon_i_d"] for g in groups)
@@ -37,12 +39,17 @@ def fill_abyss_season_info(player_id, season_id, season_info):
         records = db.get_abyss_best_times(player_id, ids, bonus)
         challenge_ids = abyss_rank.dungeon_ids(season_id, CHALLENGE) if bonus == BONUS_0 else ()
         challenge_records = db.get_abyss_best_times(player_id, challenge_ids, CHALLENGE)
-        for dungeon_id in (*ids, *challenge_ids):
-            entry = target[dungeon_id]
-            entry.dungeon_id = dungeon_id
-            entry.is_challenge = dungeon_id in challenge_ids
-            times = challenge_records if entry.is_challenge else records
-            entry.finish_time = min(times.get(dungeon_id, maximum[dungeon_id]), maximum[dungeon_id])
+        for expected, times, is_challenge in (
+            (ids, records, False), (challenge_ids, challenge_records, True),
+        ):
+            if not times:
+                continue
+            for dungeon_id in expected:
+                entry = target[dungeon_id]
+                entry.dungeon_id = dungeon_id
+                entry.is_challenge = is_challenge
+                entry.finish_time = min(times.get(dungeon_id, maximum[dungeon_id]), maximum[dungeon_id])
+    return bool(season_info.dungeon_info or season_info.dungeon_info50 or season_info.dungeon_info0)
 
 
 def challenge_best_times(player_id, scene_id):

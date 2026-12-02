@@ -42,9 +42,12 @@ class Handler(PacketHandler):
                 continue
             br = BossRushInfo()
             br.ParseFromString(blob)
+            score = boss_rush_state.best_score(br)
+            if score <= 0:
+                continue
             detail = rsp.details.add()
             detail.season_id = season_id
-            detail.score = boss_rush_state.best_score(br)
+            detail.score = score
             detail.rank_ratio = boss_rush_state.rank_ratios(season_id).get(target_id, 0)
             for si in br.stage_infos:
                 st = detail.stage.add()
