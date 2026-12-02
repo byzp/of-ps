@@ -76,6 +76,16 @@ def _disassemble_row(equip, kind):
     )
 
 
+def _roll_reward(rewards):
+    """分解条目是候选材料；每件装备按相对权重抽一种，再随机数量。"""
+    reward = random.choices(
+        rewards, weights=[float(entry.get("item_rate", 1)) for entry in rewards], k=1,
+    )[0]
+    low = int(reward.get("item_min_count", 1))
+    high = int(reward.get("item_max_count", low))
+    return int(reward["item_i_d"]), random.randint(low, high)
+
+
 @packet_handler(MsgId.EquipDisassembleReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
@@ -113,13 +123,7 @@ class Handler(PacketHandler):
                     not isinstance(it, dict) or not it.get("item_i_d") for it in rewards
                 ):
                     continue
-                for it in rewards:
-                    rate = float(it.get("item_rate", 1))
-                    lo = int(it.get("item_min_count", 1))
-                    hi = int(it.get("item_max_count", lo))
-                    item_id = int(it["item_i_d"])
-                    if random.random() < rate:
-                        grant_list.append((item_id, random.randint(lo, hi)))
+                grant_list.append(_roll_reward(rewards))
                 removed.add(instance_id)
                 pending.append(instance_id)
                 rsp_ids.append(instance_id)
