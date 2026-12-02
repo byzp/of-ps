@@ -1007,33 +1007,6 @@ def make_SceneDataNotice(session):
                 rot.y = int(i["Born"][0]["Rotation"]["y"] * 100)
                 break
     data.players.add().CopyFrom(session.scene_player)
-    if session.scene_id == 9999 and session.channel_id != session.player_id:
-        owner_session = next(
-            (
-                other
-                for other in scene_data.get_scene_sessions(session.scene_id, session.channel_id)
-                if other.player_id == session.channel_id
-                and other.scene_id == session.scene_id
-                and other.channel_id == session.channel_id
-            ),
-            None,
-        )
-        if owner_session and not any(
-            player.player_id == owner_session.scene_player.player_id
-            for player in data.players
-        ):
-            data.players.add().CopyFrom(owner_session.scene_player)
-        elif owner_session is None:
-            owner_info = db.get_players_info(session.channel_id, "player_name,team")
-            if owner_info:
-                owner = ScenePlayer(
-                    player_id=session.channel_id, player_name=owner_info[0]
-                )
-                owner.team.CopyFrom(make_SceneTeam(session.channel_id, owner_info[1]))
-                rank = abyss_rank.title_ranks().get(session.channel_id, 0)
-                hide_value = db.get_players_info(session.channel_id, "hide_value")[0]
-                owner.abyss_rank = abyss_rank.visible_rank(rank, hide_value)
-                data.players.add().CopyFrom(owner)
     for collection_type, items in collection_state.scene_items(
         session.player_id, session.scene_id
     ).items():
