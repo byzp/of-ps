@@ -3064,6 +3064,26 @@ def get_daily_tasks(player_id, day):
     return [row[0] for row in rows if row[0] is not None]
 
 
+def get_drop_counts(player_id, day):
+    row = db.execute(
+        "SELECT kill_count,treasure_count FROM player_drop_counts WHERE player_id=? AND day=?",
+        (player_id, day),
+    ).fetchone()
+    return row if row else (0, 0)
+
+
+def add_drop_counts(player_id, day, *, kills=0, treasures=0):
+    """新游戏日同时重置两种计数，再原子增加本次次数并返回计数。"""
+    return db.execute(
+        "INSERT INTO player_drop_counts(player_id,day,kill_count,treasure_count) VALUES(?,?,?,?) "
+        "ON CONFLICT(player_id) DO UPDATE SET day=excluded.day,"
+        "kill_count=CASE WHEN day=excluded.day THEN kill_count ELSE 0 END+excluded.kill_count,"
+        "treasure_count=CASE WHEN day=excluded.day THEN treasure_count ELSE 0 END+excluded.treasure_count "
+        "RETURNING kill_count,treasure_count",
+        (player_id, day, kills, treasures),
+    ).fetchone()
+
+
 def get_map_event_quests(player_id):
     return db.execute(
         "SELECT scene_id,slot,quest_id,day FROM map_event_quests WHERE player_id=? ORDER BY scene_id,slot",

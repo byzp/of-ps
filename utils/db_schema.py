@@ -631,6 +631,14 @@ CREATE TABLE IF NOT EXISTS daily_task_groups (
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS player_drop_counts (
+    player_id INTEGER PRIMARY KEY NOT NULL,
+    day INTEGER NOT NULL,
+    kill_count INTEGER NOT NULL DEFAULT 0,
+    treasure_count INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS map_event_quests (
     player_id INTEGER NOT NULL,
     scene_id INTEGER NOT NULL,

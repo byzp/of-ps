@@ -15,7 +15,7 @@ import utils.db as db
 from utils.pb_create import make_item, _scene_types
 from utils.res_loader import res
 from utils.reward_resolver import resolve_drop, resolve_reward
-from utils import achieve_track, item_mgr
+from utils import achieve_track, drop_rates, item_mgr
 from utils import monster_loot
 from utils.equipment_pool import active_team
 from utils import dungeon_state
@@ -52,6 +52,7 @@ class Handler(PacketHandler):
         rsp = MonsterDeadRsp()
         rsp.status = StatusCode.StatusCode_OK
         rsp.monster_index = req.monster_index
+        rates = drop_rates.record_kill(session.player_id)
 
         reward_id = _monster_reward_id(req.monster_id)
         world_level = db.get_players_info(session.player_id, "world_level")[0]
@@ -70,6 +71,7 @@ class Handler(PacketHandler):
         )
         if not reward_id and world_drops:
             drops = monster_loot.roll(session.player_id, player_level, world_level, active_team(session.player_id, session))
+        drops = drop_rates.filter_items(drops, rates[0])
 
         with achieve_track.batch(session):
             dungeon_state.record_monster(
@@ -94,12 +96,13 @@ class Handler(PacketHandler):
                         item.SerializeToString() for item in rsp.drop_item.items
                     ]
             session.send(MsgId.MonsterDeadRsp, rsp, packet_id)
+            drop_rates.sync(session, rates)
             if (
                 world_drops
                 and db.has_unlock_function(
                     session.player_id, Config.DAILY_TASK_UNLOCK_FUNCTION_ID
                 )
-                and random.random() < Config.MOON_KILL_REWARD_CHANCE
+                and random.random() < Config.MOON_KILL_REWARD_CHANCE * rates[0] / Config.DROP_RATE_DEFAULT
             ):
                 # 直接入包的祈愿碎片与等待拾取的装备掉落彼此独立。
                 notice = MoonQuestGamePlayRewardNotice(

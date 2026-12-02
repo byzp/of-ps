@@ -30,7 +30,7 @@ import utils.db as db
 from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
-from utils import quest_track, event_quests, part_time_quests
+from utils import quest_track, event_quests, drop_rates, part_time_quests
 from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
@@ -132,13 +132,7 @@ class Handler(PacketHandler):
             buff.buff_id = buff_id
             buff.end_time = end_time
         rsp.un_save_outfit_dye_scheme.CopyFrom(UnSaveOutfitDyeScheme())
-        if Config.SKIP_QUESTS:
-            # 跳过任务模式: 全解锁 + 高倍掉落
-            rsp.player_drop_rate_info.kill_drop_rate = 1000
-            rsp.player_drop_rate_info.treasure_drop_rate = 1000
-        else:
-            rsp.player_drop_rate_info.kill_drop_rate = 100
-            rsp.player_drop_rate_info.treasure_drop_rate = 100
+        session.drop_rate_values = drop_rates.fill_info(player_id, rsp.player_drop_rate_info)
         rsp.questionnaire_info.CopyFrom(PlayerQuestionnaireInfo())
         rsp.player_label = player_id
         rsp.channel_label = player_id

@@ -87,6 +87,7 @@ class GameSession:
         "abyss_rank",
         "quests",
         "event_quest_day",
+        "drop_rate_values",
         "part_time_week",
         "running",
         "verified",
@@ -148,6 +149,7 @@ class GameSession:
         self.abyss_rank = 0
         self.quests = {}
         self.event_quest_day = None
+        self.drop_rate_values = None
         self.part_time_week = None
 
         self.running = True

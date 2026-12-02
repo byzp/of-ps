@@ -16,7 +16,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import achieve_track, dungeon_state
+from utils import achieve_track, drop_rates, dungeon_state
 from utils import treasure_box as tb_idx
 from utils.dungeon_reward import (
     material_dungeon,
@@ -27,6 +27,7 @@ from utils.pb_create import (
     _make_box_extra,
     make_treasure_box_item,
     make_collection_box_reward,
+    _scene_types,
 )
 from utils.res_loader import res
 from utils.equipment_pool import active_team
@@ -88,6 +89,12 @@ class Handler(PacketHandler):
             not is_dungeon
             and getattr(session, "scene_id", 0) == Config.TUTORIAL_SCENE_ID
         )
+        fatigued_box = bool(
+            refreshable and not is_dungeon and not session.dungeon[0] and not tutorial
+            and _scene_types().get(session.scene_id) != Config.INSTANCE_SCENE_TYPE
+            and treasure_cfg and treasure_cfg.get("new_treasure_box_type") == 1
+        )
+        rates = None
         time_t = int(time.time())
         if tb_b:
             tb.ParseFromString(tb_b)
@@ -174,6 +181,9 @@ class Handler(PacketHandler):
                         box_items.extend(
                             _make_box_extra(item_id, count, session.player_id)
                         )
+            if fatigued_box:
+                rates = drop_rates.record_treasure(session.player_id)
+                box_items = drop_rates.filter_items(box_items, rates[1])
             for item in box_items:
                 if item.main_item.WhichOneof("item") != "outfit":
                     item.pack_type = ItemDetail.PackType.PackType_TempStorageArea
@@ -192,6 +202,8 @@ class Handler(PacketHandler):
                 0,
             )
         session.send(MsgId.TreasureBoxOpenRsp, rsp, packet_id)
+        if rates is not None:
+            drop_rates.sync(session, rates)
         if opened_now:
             with achieve_track.batch(session):
                 if one_time and not is_dungeon:
