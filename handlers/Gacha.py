@@ -127,6 +127,16 @@ class Handler(PacketHandler):
                 pack.items.add().CopyFrom(item)
             db.add_gacha_record(session.player_id, req.gacha_id, reward)
 
+        # 客户端的标记列表会按类型、品质排序，逐个揭晓却读取回包原序。
+        # 在记录实际抽取顺序后统一展示顺序，避免金色标记对应到普通物品。
+        first_tag = (
+            EBagItemTag.EBagItemTag_Fashion
+            if current["fashion"] else EBagItemTag.EBagItemTag_Card
+        )
+        rsp.items.sort(
+            key=lambda item: (item.main_item.item_tag == first_tag, item.extra_quality),
+            reverse=True,
+        )
         gacha_state.fill_info(session.player_id, req.gacha_id, info, rsp.info)
         rsp.info.gacha_times = draw_count
         session.send(MsgId.GachaRsp, rsp, packet_id)
