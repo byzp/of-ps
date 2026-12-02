@@ -10,7 +10,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils.res_loader import res
 from utils import achieve_track, item_mgr, refresh
-from utils.activity_state import template_id
+from utils.activity_state import send_reward_notice, template_id
 
 """
 # 常规活动领奖 1995 1996
@@ -101,3 +101,4 @@ class Handler(PacketHandler):
             )
             session.send(MsgId.ActivityRegularRewardRsp, rsp, packet_id)
             session.send(MsgId.PackNotice, pack, 0)
+        send_reward_notice(session, req.activity_id)

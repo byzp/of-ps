@@ -9,7 +9,7 @@ from proto.net_pb2 import (
 from utils.res_loader import res
 import utils.db as db
 import time
-from utils.activity_state import template_id, bp_claim_key
+from utils.activity_state import template_id, bp_claim_key, send_reward_notice
 
 
 def _quest_exp(bp_id, achieve_id):
@@ -83,3 +83,4 @@ class Handler(PacketHandler):
         session.send(
             MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id
         )  # 2135,2136
+        send_reward_notice(session, req.activity_battle_pass_id)

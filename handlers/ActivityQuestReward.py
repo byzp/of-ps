@@ -1,5 +1,3 @@
-from utils import refresh
-
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -12,7 +10,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils.res_loader import res
-from utils import achieve_track, item_mgr
+from utils import achieve_track, activity_state, item_mgr
 
 """
 # 活动任务领奖 1991 1992(官方抓包 pack0/pack6.0 实证)
@@ -32,7 +30,7 @@ def _quest_row(activity_id):
         and "datas" in res["ActivityQuest"]["activity_quest"]
     ):
         for row in res["ActivityQuest"]["activity_quest"]["datas"]:
-            if row.get("i_d") == activity_id:
+            if row.get("i_d") == activity_state.template_id(activity_id):
                 return row
     return None
 
@@ -143,6 +141,10 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
             session.send(MsgId.ActivityQuestRewardRsp, rsp, packet_id)
             return
+        if req.is_progress:
+            rsp.reward_id = activity_state.quest_reward_mask(
+                session.player_id, req.activity_id
+            )
         with achieve_track.batch(session):
             item_mgr.grant_items(
                 session.player_id,
@@ -154,3 +156,4 @@ class Handler(PacketHandler):
             session.send(MsgId.ActivityQuestRewardRsp, rsp, packet_id)
             if pack.items:
                 session.send(MsgId.PackNotice, pack, 0)
+        activity_state.send_reward_notice(session, req.activity_id)

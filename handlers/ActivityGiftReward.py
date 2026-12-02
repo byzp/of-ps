@@ -9,6 +9,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils.res_loader import res
+from utils.activity_state import send_reward_notice, template_id
 
 """
 # 活动礼物领奖 2121 2122
@@ -23,7 +24,7 @@ def _gift_rewards(activity_id, achieve_id):
     if rows is None:
         return None
     for row in rows:
-        if row.get("i_d") != activity_id:
+        if row.get("i_d") != template_id(activity_id):
             continue
         for it in row.get("activity_gift_item", ()):
             if it.get("achieve_i_d") == achieve_id:
@@ -63,3 +64,4 @@ class Handler(PacketHandler):
 
         session.send(MsgId.ActivityGiftRewardRsp, rsp, packet_id)  # 2121,2122
         session.send(MsgId.PackNotice, pack, 0)
+        send_reward_notice(session, req.activity_id)

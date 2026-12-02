@@ -303,6 +303,10 @@ def tracker_specs(player_id):
 def quest_trackers(player_id, condition_ids=None):
     entries = tracker_specs(player_id)
     selected = entries if condition_ids is None else condition_ids
+    rewarded = set(db.get_claimed(player_id, "activity_quest"))
+    bp_rewarded = set(db.get_claimed(player_id, "bp_quest_reward"))
+    regular_rewarded = set(db.get_claimed(player_id, "activity_regular"))
+    day = refresh.day_index()
     result = []
     for condition_id in selected:
         if condition_id not in entries:
@@ -333,12 +337,31 @@ def quest_trackers(player_id, condition_ids=None):
             if count >= target:
                 condition.status = pb.QuestStatus_Completed
                 quest.status = pb.QuestStatus_Completed
+            if (
+                f"{activity_id}:achieve:{condition_id}" in rewarded
+                or bp_claim_key(activity_id, condition_id) in bp_rewarded
+                or f"{activity_id}:1:{condition_id}:d{day}" in regular_rewarded
+                or any(f"{activity_id}:{kind}:{condition_id}" in regular_rewarded
+                       for kind in (2, 3))
+            ):
+                condition.status = pb.QuestStatus_Finish
+                quest.status = pb.QuestStatus_Finish
         result.append(quest)
     return result
 
 
-def send_login_notices(session):
-    pid = session.player_id
+def quest_reward_mask(player_id, activity_id):
+    """新手活动进度奖励按档位设置位图；各档可独立领取。"""
+    mask = 0
+    for key in db.get_claimed(player_id, "activity_quest"):
+        parts = key.split(":")
+        if len(parts) == 3 and parts[:2] == [str(activity_id), "progress"]:
+            mask |= 1 << int(parts[2])
+    return mask
+
+
+def _activity_notices(pid, activity_ids=None):
+    """登录与领奖使用同一份持久化状态构造通知。"""
     notices = {
         0: pb.ActivityQuestDataNotice(status=pb.StatusCode_OK),
         1: pb.ActivitySignInDataNotice(status=pb.StatusCode_OK),
@@ -350,6 +373,8 @@ def send_login_notices(session):
     now = int(time.time())
     day = str(refresh.day_index())
     for aid, kind, template, start, end in active_instances():
+        if activity_ids is not None and aid not in activity_ids:
+            continue
         notice = notices.get(kind)
         if notice is None:
             continue
@@ -365,18 +390,11 @@ def send_login_notices(session):
             )
         elif kind == 0:
             info.open_day = max(1, (now - start // 1000) // 86400 + 1) if start else 1
+            info.progress_reward = quest_reward_mask(pid, aid)
             for key in db.get_claimed(pid, "activity_quest"):
                 parts = key.split(":")
-                if len(parts) == 3 and parts[0] == str(aid):
-                    target = (
-                        info.progress_reward
-                        if parts[1] == "progress"
-                        else info.reward_achieve
-                    )
-                    if parts[1] == "progress":
-                        info.progress_reward = max(info.progress_reward, int(parts[2]))
-                    else:
-                        target.append(int(parts[2]))
+                if len(parts) == 3 and parts[:2] == [str(aid), "achieve"]:
+                    info.reward_achieve.append(int(parts[2]))
         elif kind == 4:
             row = next(
                 (
@@ -444,6 +462,15 @@ def send_login_notices(session):
                         pid, "bp_quest_reward", bp_claim_key(aid, condition)
                     ):
                         getattr(info, field).append(condition)
+            for claim in db.get_claimed(pid, "bp_level_reward"):
+                parts = claim.split(":")
+                if len(parts) != 3 or parts[0] != str(aid):
+                    continue
+                field = (
+                    "free_lv_reward_lst" if parts[2] == "True"
+                    else "payment_lv_reward_lst"
+                )
+                getattr(info, field).append(int(parts[1]))
         elif kind == 2:
             info.rewarded_id_lst.extend(
                 int(key.split(":")[1])
@@ -453,6 +480,19 @@ def send_login_notices(session):
         elif kind == 6:
             if not fill_turntable_info(pid, aid, info, start, end):
                 del notice.activities[-1]
+    return notices
+
+
+def send_reward_notice(session, activity_id):
+    """领奖后只同步对应活动，及时刷新已领取状态与红点。"""
+    for kind, notice in _activity_notices(session.player_id, {activity_id}).items():
+        entries = notice.activities if kind == 6 else notice.info
+        if entries:
+            session.send(getattr(MsgId, type(notice).__name__), notice, 0)
+
+
+def send_login_notices(session):
+    notices = _activity_notices(session.player_id)
     # 官服登录序列；未参与的玩法仍发送空状态通知。
     for kind in (4, 3, 2):
         notice = notices[kind]

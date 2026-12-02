@@ -9,7 +9,7 @@ from proto.net_pb2 import (
 )
 from utils.res_loader import res
 import utils.db as db
-from utils.activity_state import template_id
+from utils.activity_state import send_reward_notice, template_id
 
 
 def _find_battle_pass(bp_id):
@@ -80,3 +80,4 @@ class Handler(PacketHandler):
             MsgId.GetActivityBattlePassLevelRewardRsp, rsp, packet_id
         )  # 2133,2134
         session.send(MsgId.PackNotice, pack, 0)
+        send_reward_notice(session, req.activity_battle_pass_id)
