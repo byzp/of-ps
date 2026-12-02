@@ -23,7 +23,7 @@ class Handler(PacketHandler):
 
         infos = db.get_players_info(
             player_id,
-            "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,player_id,garden_like_num,account_type,birthday,hide_value,avatar_frame",
+            "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,player_id,account_type,birthday,hide_value,avatar_frame",
         )
         if not infos:
             # 玩家不存在
@@ -46,12 +46,12 @@ class Handler(PacketHandler):
             other_info.character_id,
             other_info.create_time,
             other_info.player_label,
-            other_info.garden_like_num,
             other_info.account_type,
             other_info.birthday,
             other_info.hide_value,
             other_info.avatar_frame,
         ) = infos
+        other_info.garden_like_num = db.get_garden_info(player_id)[0]
 
         friend_info = db.get_friend_info(
             player_id,

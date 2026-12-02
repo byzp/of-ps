@@ -48,15 +48,15 @@ class Handler(PacketHandler):
                 other_info.team_leader_badge,
                 other_info.character_id,
                 other_info.create_time,
-                other_info.garden_like_num,
                 other_info.account_type,
                 other_info.birthday,
                 other_info.hide_value,
                 other_info.avatar_frame,
             ) = db.get_players_info(
                 player_id,
-                "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,garden_like_num,account_type,birthday,hide_value,avatar_frame",
+                "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,account_type,birthday,hide_value,avatar_frame",
             )
+            other_info.garden_like_num = db.get_garden_info(player_id)[0]
             stat = db.get_friend_info(session.player_id, player_id, "friend_status")[0]
             if stat:
                 rsp.friend_status = stat

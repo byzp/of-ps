@@ -21,7 +21,6 @@ CREATE TABLE IF NOT EXISTS players (
     sign TEXT DEFAULT '',
     guild_name TEXT DEFAULT '',
     character_id INTEGER DEFAULT 101001,
-    garden_like_num INTEGER DEFAULT 0,
     register_time INTEGER,
     create_time INTEGER,
     region_name TEXT DEFAULT 'cn_prod_main',

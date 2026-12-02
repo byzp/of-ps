@@ -802,22 +802,28 @@ def set_SupplyBox_next_reward_time(player_id, next_time):
 
 
 def get_garden_info(player_id):
+    """返回花园信息；累计赞数只存于 garden_info.like_num，读取不写库。"""
     cur = db.execute(
-        "SELECT like_num, access_num, furniture_num, furniture_limit_num, is_open FROM garden_info WHERE player_id=?",
+        "SELECT like_num, access_num, furniture_num, furniture_limit_num, is_open "
+        "FROM garden_info WHERE player_id=?",
         (player_id,),
     )
     row = cur.fetchone()
     if row:
-        return row[0], row[1], row[2], row[3], bool(row[4])
-    return 0, 0, 0, 500000, True
+        return int(row[0]), row[1], row[2], row[3], bool(row[4])
+    return 0, 0, 0, 50000, True
 
 
 def set_garden_info(
     player_id, like_num, access_num, furniture_num, furniture_limit_num, is_open
 ):
     db.execute(
-        """INSERT OR REPLACE INTO garden_info 
-        (player_id, like_num, access_num, furniture_num, furniture_limit_num, is_open) VALUES (?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO garden_info
+        (player_id, like_num, access_num, furniture_num, furniture_limit_num, is_open)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(player_id) DO UPDATE SET
+        like_num=excluded.like_num, access_num=excluded.access_num,
+        furniture_num=excluded.furniture_num, furniture_limit_num=excluded.furniture_limit_num,
+        is_open=excluded.is_open""",
         (
             player_id,
             like_num,
@@ -2085,20 +2091,17 @@ def has_turntable_drawn(player_id, activity_id):
 
 @operation
 def give_garden_like(player_id, target_player_id, limit=10):
-    """串行更新剩余次数、两个总赞数字段及记录，返回 (剩余次数或None, 总赞数)。"""
+    """串行更新剩余次数、花园累计赞数及记录，返回 (剩余次数或None, 总赞数)。"""
     row = db.execute(
-        "SELECT garden_like_num FROM players WHERE player_id=?", (target_player_id,)
+        "SELECT 1 FROM players WHERE player_id=?", (target_player_id,)
     ).fetchone()
     if row is None:
         raise ValueError("garden owner does not exist")
-    total = int(row[0] or 0)
+    total = get_garden_info(target_player_id)[0]
     left = consume_like(player_id, target_player_id, limit)
     if left is None:
         return None, total
     total += 1
-    db.execute(
-        "UPDATE players SET garden_like_num=? WHERE player_id=?", (total, target_player_id)
-    )
     db.execute(
         "INSERT INTO garden_info (player_id, like_num) VALUES (?, ?) "
         "ON CONFLICT(player_id) DO UPDATE SET like_num=excluded.like_num", (target_player_id, total)

@@ -1185,15 +1185,15 @@ def make_PlayerBriefInfo(player_id, info=None):
         info.character_id,
         info.create_time,
         info.player_label,
-        info.garden_like_num,
         info.account_type,
         info.birthday,
         info.hide_value,
         info.avatar_frame,
     ) = db.get_players_info(
         player_id,
-        "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,player_id,garden_like_num,account_type,birthday,hide_value,avatar_frame",
+        "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,player_id,account_type,birthday,hide_value,avatar_frame",
     )
+    info.garden_like_num = db.get_garden_info(player_id)[0]
     return info
 
 
