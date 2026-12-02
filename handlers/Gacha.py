@@ -11,7 +11,8 @@ from proto.net_pb2 import (
 )
 from config import Config
 import utils.db as db
-from utils import achieve_track, gacha_state, item_mgr
+from utils import achieve_track, gacha_state, item_mgr, world_level
+from utils.pb_create import _box_equipment_level
 
 
 @packet_handler(MsgId.GachaReq)
@@ -103,8 +104,14 @@ class Handler(PacketHandler):
                     # extras留给外观券和星尘，第三项会使Show_Item取到空组件。
                     item.transformed_item.add().CopyFrom(fragment.main_item)
             else:
+                equipment_level = None
+                if current["fashion"] and meta.get("new_bag_item_tag") == EBagItemTag.EBagItemTag_Weapon:
+                    player_level, current_world = db.get_players_info(session.player_id, "level,world_level")
+                    maximum = world_level.equipment_level_cap(current_world, player_level)
+                    equipment_level = _box_equipment_level(reward, maximum)
                 item_mgr.grant_single_item(
-                    session.player_id, reward, rsp_items=rsp.items, pack_notice=pack
+                    session.player_id, reward, rsp_items=rsp.items, pack_notice=pack,
+                    equipment_level=equipment_level,
                 )
                 item = rsp.items[-1]
                 duplicate = not item.main_item.is_new

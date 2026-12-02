@@ -223,14 +223,14 @@ def _unlock_outfit_schemes(detail, count):
         schemes.add(scheme_index=len(schemes), is_un_lock=True)
 
 
-def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=None):
+def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=None, *, equipment_level=None):
     """礼包/商店等奖励的安全发放入口:
     可堆叠物品合并入背包; 实例类(武器/映像/防具等)新分配 instance_id 单独落库。"""
     with db.player_scope(player_id):
-        return _grant_single_item(player_id, item_id, num, pack_notice, rsp_items)
+        return _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level)
 
 
-def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items):
+def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level):
     detail = ItemDetail()
     with player_lock(player_id):
         raw = db.get_item_detail(player_id, item_id)
@@ -246,7 +246,7 @@ def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items):
             detail.main_item.is_new = gained_new
             db.set_item_detail(player_id, detail.SerializeToString(), item_id, None)
         else:
-            pb_create.make_item(item_id, num, player_id, detail)
+            pb_create.make_item(item_id, num, player_id, detail, equipment_level=equipment_level)
             detail.main_item.is_new = gained_new
             which = detail.main_item.WhichOneof("item")
             if which == "outfit":
