@@ -2,7 +2,7 @@
 
 from config import Config
 from network.msg_id import MsgId
-from proto.net_pb2 import Character, TeamCharExpUpdateNotice, StatusCode
+from proto.net_pb2 import Character, PackNotice, TeamCharExpUpdateNotice, StatusCode
 import utils.db as db
 from utils import achieve_track, character_progression
 
@@ -13,6 +13,7 @@ def grant_character_exp(session, kind, battle_id):
         return
     team = db.get_players_info(session.player_id, "team")[0]
     notice = TeamCharExpUpdateNotice(status=StatusCode.StatusCode_OK)
+    pack = PackNotice(status=StatusCode.StatusCode_OK)
     with achieve_track.batch(session):
         for character_id in dict.fromkeys(team):
             if not character_id:
@@ -33,6 +34,7 @@ def grant_character_exp(session, kind, battle_id):
                 character_id=character_id, level=character.level, exp=character.exp
             )
             if character.level != previous_level:
+                character_progression.unlock_level_heads(session, character, pack)
                 achieve_track.report(
                     session,
                     "character_level",
@@ -45,3 +47,5 @@ def grant_character_exp(session, kind, battle_id):
                 character_progression.update_scene_level(session, character)
         if notice.char_levels:
             session.send(MsgId.TeamCharExpUpdateNotice, notice, 0)
+        if pack.items:
+            session.send(MsgId.PackNotice, pack, 0)

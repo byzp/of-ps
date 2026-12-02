@@ -1,6 +1,8 @@
 """角色经验曲线与升级计算，饮料升级和战斗经验使用同一份资源。"""
 
-from utils.res_loader import find_row
+from proto.net_pb2 import EBagItemTag
+from utils import item_mgr
+from utils.res_loader import find_row, table_rows
 
 
 def character_config(character_id):
@@ -48,6 +50,42 @@ def add_exp(character, amount, curve):
     character.level = level
     character.exp = 0 if level >= character.max_level else exp
     return True
+
+
+def unlock_level_heads(session, character, pack_notice=None):
+    """按 Head 的角色等级条件发放头像并返回新增道具；已拥有时不重复发放。"""
+    conditions = {
+        int(row["i_d"]): row for row in table_rows("Achieve", "achieve")
+        if isinstance(row, dict) and isinstance(row.get("i_d"), (int, str))
+        and row.get("new_achieve_condition") == 35
+    }
+    rewards = []
+    with item_mgr.player_lock(session.player_id):
+        for head in table_rows("Head", "head"):
+            if not isinstance(head, dict):
+                continue
+            condition_id, head_id = head.get("achieve_condition_i_d"), head.get("head_i_d")
+            if not isinstance(condition_id, (int, str)) or not isinstance(head_id, (int, str)):
+                continue
+            condition = conditions.get(int(condition_id))
+            if not condition:
+                continue
+            params, target = condition.get("param"), condition.get("count_param")
+            if not isinstance(params, (list, tuple)) or len(params) != 1:
+                continue
+            if not isinstance(params[0], (int, str)) or not isinstance(target, (int, str)):
+                continue
+            if int(params[0]) != character.character_id or character.level < int(target):
+                continue
+            head_id = int(head_id)
+            item = find_row("Item", "item", head_id)
+            if not item or item.get("new_bag_item_tag") != EBagItemTag.EBagItemTag_Head:
+                continue
+            if item_mgr.get_num(session.player_id, head_id) <= 0:
+                rewards.append((head_id, 1))
+        return item_mgr.grant_items(
+            session.player_id, rewards, pack_notice=pack_notice, session=session,
+        )
 
 
 def update_scene_level(session, character):

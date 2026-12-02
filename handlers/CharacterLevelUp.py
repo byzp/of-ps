@@ -98,6 +98,7 @@ class Handler(PacketHandler):
             db.set_character(
                 session.player_id, req.char_id, character.SerializeToString()
             )
+            character_progression.unlock_level_heads(session, character, notice)
             character_progression.update_scene_level(session, character)
             # 成就: 分角色等级35 / N个角色达到X级79 /
             # 队长等级36(队长角色升级时判定)。类型35按角色 id 参数匹配。
