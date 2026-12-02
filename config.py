@@ -2,75 +2,30 @@ from proto.net_pb2 import EArchaeologyType, EBagItemTag, LifeType, QuestStatus
 
 
 class Config:
-    # HTTP Server
+    # 区服与运行开关
+    SERVER_NAME = "aac"
+    # 当前区服配置查询。
+    GENERIC_GAME_REGION_QUERY_ID = 6
+    GENERIC_GAME_REGION_ID = 1003
+    VERIFY_TOKEN = False
+    HANDLERS_PACKAGE = "handlers"
+
+    # HTTP、资源与文件存储
     HTTP_HOST = "0.0.0.0"
     HTTP_PORT = 21000
     CLIENT_VERSIONS_PATH = "resources/client_versions.json"
+    RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"
     # 照片原始WebP数据的本地保存目录，与客户端按分享码读取的HTTP接口共用。
     PHOTO_STORAGE_DIR = "data/photos"
-    # 照片墙沿用现有上传额度：基础30格，每次扩容5格，界面显示每日10次。
-    PHOTO_UPLOAD_MAX_BASE = 30
-    PHOTO_UPLOAD_GRID_INCREMENT = 5
-    PHOTO_TODAY_UPLOAD_LIMIT = 10
-    # 好友心愿单最多保存10件商品。
-    WISH_LIST_MAX = 10
-    # 防具主、副属性按0–100随机参数下发，客户端结合等级配置计算实际数值。
-    ARMOR_PROPERTY_ROLL_MAX = 100
-    # 武器副属性同样下发0–100插值参数，不是属性的最终数值。
-    WEAPON_PROPERTY_ROLL_MAX = 100
-    # 生活技能剩余学习时间每分钟1星石，不足一分钟向上取整。
-    LIFE_SKILL_SPEEDUP_ITEM_ID = 102
-    LIFE_SKILL_SPEEDUP_SECONDS_PER_ITEM = 60
-    # 间隙剩余时间每分钟10星石，不足一分钟向上取整。
-    INTERVAL_SPEEDUP_ITEMS_PER_MINUTE = 10
-    TEAM_WEAPON_DROP_RATE = 0.4
-    # 菲在40%队伍分支中的份额回归完全随机武器。
-    UNIVERSAL_WEAPON_CHARACTER_ID = 101001
-    # String_Simplified.string_world_level，索引对应内部世界等级0–5。
-    WORLD_EQUIPMENT_LEVEL_CAPS = (39, 49, 59, 79, 89, 100)
-    WORLD_EQUIPMENT_HIGH_QUALITY_BONUS = (0, 0.19, 0.36, 0.52, 0.67, 0.80)
-    WORLD_TEAM_LEVEL_REQUIREMENTS = ((0, 0), (40, 35), (50, 40), (60, 50), (70, 55), (80, 65))
-    WEAPON_DUNGEON_ROOT_ID = 220501
-    # 随机掉落与指定等级生成的武器、防具等级上限。
-    EQUIPMENT_MAX_LEVEL = 100
-    # 官服使用徽章5000表示未佩戴，0不表示空徽章。
-    DEFAULT_BADGE_ID = 5000
-    RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"
 
+    # 游戏服务监听与对外地址
     GAME_SERVER_GADGET_IP = "127.0.0.1"  # access
     GAME_SERVER_GADGET_PORT = 11033
-
-    # Game Server
     GAME_SERVER_IP = "0.0.0.0"  # listen
     GAME_SERVER_PORT = 11033
 
-    PACKET_POOL_MIN_WORKERS = 4
-    PACKET_POOL_MAX_WORKERS = 1024
-    # 动作广播按场景/频道分片。相同频道固定落在同一独立线程，保留广播顺序。
-    ACTION_SYNC_WORKERS = 4
-    SERVER_MAX_TPS = 120
-    COMPRESS_THRESHOLD = 0
-    DEBUG_PACKET_PASS = [1007, 1008, 1203, 1206, 2201, 2202]
-
-    VERIFY_TOKEN = False
-    REJECT_PAYMENT = False  # CreatePayOrderReq
-    SKIP_QUESTS = True  # 同时跳过客户端的新手引导。
-
-    # 活动秘境仅在窗口内显示。
-    EVENT_DUNGEON_WINDOWS = {}
-
-    # 特训任务类型与宝箱扣费模式。
-    MATERIAL_DUNGEON_TYPE = 7
-    DUNGEON_BOX_CONSUMPTION_MODE = 2
-    DUNGEON_REWARD_MULTIPLIERS = (1, 2, 3)
-    # 秘境 CoinInfos 收集点的固定奖励，官服 CollectCoinRsp 为106×1。
-    DUNGEON_COIN_REWARD = (106, 1)
-    # 特训掉落数量按难度递增，封顶 6。
-    DUNGEON_DROP_COUNTS_BY_TIER = (1, 2, 3, 4, 5, 6)
-
-    # Link Server
+    # 联服连接
     LINK_OTHER_SERVER = False
-    SERVER_NAME = "aac"
     SELF_ADDR_IS_PUBLIC = False  # NAT 后设为 False
     LINK_LISTEN = ("0.0.0.0", 11000)
     SELF_ADDR = ("0.0.0.0", 11000)
@@ -79,95 +34,357 @@ class Config:
     ]
     LINK_POOL_CACHE = "./link_pool.json"
 
-    # database
+    # 数据库
     DB_PATH = "./data/player.db"
     IN_MEMORY = True  # False=文件库；True=内存库+save命令/退出快照
 
-    # Package scanning
-    HANDLERS_PACKAGE = "handlers"
+    # 线程、同步与调试
+    PACKET_POOL_MIN_WORKERS = 4
+    PACKET_POOL_MAX_WORKERS = 1024
+    # 动作广播按场景/频道分片。相同频道固定落在同一独立线程，保留广播顺序。
+    ACTION_SYNC_WORKERS = 4
+    SERVER_MAX_TPS = 120
+    # 场景状态广播与体力恢复轮询间隔，单位：现实秒。
+    SCENE_STATE_SYNC_INTERVAL = 60.0
+    STAMINA_SYNC_INTERVAL = 300
+    COMPRESS_THRESHOLD = 0
+    DEBUG_PACKET_PASS = [1007, 1008, 1203, 1206, 2201, 2202]
+    # 连续中断信号确认退出的时间窗口，单位：秒。
+    CMD_SIGINT_WINDOW = 10.0
 
-    PET_CATCH_RATES = [0.3, 0.5, 0.7, 1.0]
 
-    ACTIVITY_BATTLE_PASS_BUY_EXP_FALLBACK_BUY = (102, 50, 1000)
-
-    SANDBAG_MAX_HIT_PER_REQUEST = 100
-    TURNTABLE_MAX_DRAW_TIMES = 10
-    TURNTABLE_RECORD_PAGE_SIZE = 10
-
-    # 游戏币物品 ID。
-    GAME_COIN_ITEM_ID = 117
-    BUY_GAME_COIN_FALLBACK_BUY = (102, 5, 1)
-    GAME_COIN_MAX_FALLBACK = 6
-    GAME_COIN_INITIAL_FALLBACK = 6
-    GAME_COIN_RECOVER_SECONDS_FALLBACK = 10800
-    # 单人五子棋采用13×13棋盘，每局最多消耗3枚游戏币，按实际消耗量发游戏积分。
-    GOMOKU_BOARD_SIZE = 13
-    GOMOKU_MAX_GAME_COINS = 3
-    GOMOKU_POINT_ITEM_ID = 121
-    GOMOKU_WIN_POINTS_PER_COIN = 1500
-    GOMOKU_LOSE_POINTS_PER_COIN = 1200
-
-    # 角色升级允许消耗的经验道具物品 ID。
-    CHARACTER_LEVEL_UP_ENERGY_ITEMS = (190, 191, 192)
-
-    # 收集时即完成领奖(自动到账型)的图鉴类型
-    COLLECTING_AUTO_REWARD_TYPES = (5, 8, 9)
-
-    # 图鉴类型到带 reward_i_d 分表的映射。
-    COLLECTION_REWARD_SHEETS = {
-        1: "collection_item_file",
-        2: "collection_item_item",
-        3: "collection_item_book",
-        6: "collection_item_data",
-        9: "collect_item_photo_item",
+    REJECT_PAYMENT = False  # CreatePayOrderReq
+    # 新玩家与教程
+    SKIP_QUESTS = False  # 同时跳过客户端的新手引导。
+    # 新号初始未开放的功能。
+    INITIAL_UNLOCK_FUNCTIONS = ()
+    INITIAL_QUEST_IDS = (910121, 910122, 910131, 910111, 900111, 900112, 900113, 910112)
+    # 新手引导发放的功能解锁物品 ID。
+    INITIAL_UNLOCK_ITEMS = (
+        100000000,
+        100000001,
+        100000002,
+        100000003,
+        100000006,
+        100000009,
+        100000010,
+        100000011,
+        100000021,
+        100000025,
+        100000027,
+        100000035,
+        100000036,
+        100000037,
+        101000001,
+        101000003,
+    )
+    NEW_PLAYER_ITEMS = {
+        2020: 10,
+        8000: 1,
+        116: 230,
+        2073: 10,
+        2074: 10,
+        115: 140,
+        5000: 1,
+        2070: 10,
+        11: 600,
+        2071: 10,
+        2072: 10,
+        132: 1,
+        4050: 1,
+        10: 120,
+        2050: 10,
+    }
+    # 新号注册赠礼。
+    NEW_PLAYER_MAIL_REWARDS = (
+        ("20万预约庆贺礼", ((4100292, 1), (4100293, 1))),
+        ("甜蜜贴贴、好礼送达", ((4645001, 1),)),
+        ("预约奖励补发", ((125, 20),)),
+    )
+    TUTORIAL_SCENE_ID = 100
+    # 教程完成后新增的功能。
+    TUTORIAL_UNLOCK_FUNCTIONS = (
+        100000009,
+        100000003,
+        100000006,
+        100000021,
+    )
+    # 教学对话完成时通过邮件发放首张映像：对话ID -> (邮件模板, 物品)。
+    TUTORIAL_TALK_MAIL_REWARDS = {1000981: (14, ((11200, 1),))}
+    # 教程场景宝箱只掉金币。
+    TUTORIAL_BOX_COIN_ID = 101
+    TUTORIAL_BOX_COIN_NUM = 100
+    # 一次性箱固定奖励。
+    TUTORIAL_BOX_REWARDS = {
+        30001: (101, 10),
+        3001: (101, 100),
+        30002: (102, 10),
+        3002: (101, 1000),
     }
 
-    WISH_STONE_ITEM_ID = 125
+    # 世界、时间与天气
+    # 世界到场景组。
+    WORLD_SCENES = {
+        1: (1, 1000, 1001, 1002, 1003),
+        2: (2,),
+        3: (3,),
+        4: (4,),
+        5: (5,),
+    }
+    INSTANCE_SCENE_TYPE = 2
+    # 本区服景点语音。
+    SCENIC_VOICE_IDS = {1002: 101}
+    # 服务器游戏日以 UTC+8 的 05:00 为界，不使用宿主机本地时区。
+    SERVER_TIMEZONE_UTC_OFFSET_HOURS = 8
+    DAY_RESET_HOUR = 5
+    WEEK_RESET_WEEKDAY = 0  # 周一，沿用同一时区及每日刷新小时。
+    INITIAL_GAME_TIME_SECONDS = 21600
+    GAME_DAY_REAL_SECONDS = 1800
+    # 天气预报消息与窗口。
+    WEATHER_FORECAST_MESSAGE_ID = 4
+    WEATHER_FORECAST_HOURS = 12
+    WEATHER_RAIN_HOURS = 2
+    WORLD_TEAM_LEVEL_REQUIREMENTS = ((0, 0), (40, 35), (50, 40), (60, 50), (70, 55), (80, 65))
+    # 区域装置首次激活奖励：初始空间的 101 不发放，开放世界装置均发放。
+    AREA_UNLOCK_REWARDS = ((1, 300), (102, 10), (101, 1000))
 
+    # 角色、装备与掉落等级
+    # 角色升级允许消耗的经验道具物品 ID。
+    CHARACTER_LEVEL_UP_ENERGY_ITEMS = (190, 191, 192)
+    # 官服使用徽章5000表示未佩戴，0不表示空徽章。
+    DEFAULT_BADGE_ID = 5000
+    # 随机掉落与指定等级生成的武器、防具等级上限。
+    EQUIPMENT_MAX_LEVEL = 100
+    # 防具主、副属性按0–100随机参数下发，客户端结合等级配置计算实际数值。
+    ARMOR_PROPERTY_ROLL_MAX = 100
+    # 武器攻击/平衡/暴击及副属性均下发0–100插值参数。
+    WEAPON_PROPERTY_ROLL_MAX = 100
+    # String_Simplified.string_world_level，索引对应内部世界等级0–5。
+    WORLD_EQUIPMENT_LEVEL_CAPS = (39, 49, 59, 79, 89, 100)
+    WORLD_EQUIPMENT_HIGH_QUALITY_BONUS = (0, 0.19, 0.36, 0.52, 0.67, 0.80)
+    TEAM_WEAPON_DROP_RATE = 0.4
+    # 每日掉落率以百分数下发；按统一游戏日清零计数。
+    DROP_RATE_DEFAULT = 100
+    DROP_RATE_MINIMUM = 10
+    TREASURE_DROP_RATE_FREE_OPENS = 33
+    KILL_DROP_RATE_STEP_KILLS = 20
+    # 菲在40%队伍分支中的份额回归完全随机武器。
+    UNIVERSAL_WEAPON_CHARACTER_ID = 101001
+
+    # 背包、快速获取与体力精力
+    TEMP_PACK_MAX = 30
+    # 物品实例对应的 protobuf 字段名。
+    ITEM_MGR_INSTANCE_FIELDS = ("weapon", "poster", "armor", "pet", "furniture")
+    # 按实例管理的物品标签。
+    ITEM_MGR_INSTANCE_TAGS = (2, 3, 5, 56, 34)
+    # 角色卡物品标签。
+    ITEM_MGR_CARD_TAG = 7
+    # 星石不足时按1:1消耗菱石补齐，优先使用星石。
+    STAR_STONE_ITEM_ID = 102
+    DIAMOND_ITEM_ID = 108
+    VITALITY_ITEM_ID = 10
+    PLAYER_VITALITY_BUY_FALLBACK_TIER = (102, 50, 60)
+    VITALITY_MAX_FALLBACK = 150
+    ENERGY_ITEM_ID = 11
+    PLAYER_ENERGY_BUY_FALLBACK_TIER = (102, 30, 200)
+    ENERGY_MAX_FALLBACK = 800
+    # 每轮经验 = 体力 ×10。
+    EXP_PER_VITALITY = 10
+    # 快速获取材料的星石支付模式（ItemSweepReq.is_sweep=False）。
+    QUICK_OBTAINING_CURRENCY_ITEM_ID = 102
+    # QuickObtaining 缺失的四阶必杀技升级材料，沿同系列三阶配置递增一档。
+    QUICK_OBTAINING_SKILL_UPGRADE = {
+        1104: (
+            {
+                "player_level": 1,
+                "num": 1,
+                "need_vitality": 160,
+                "need_specialcurrency": 200,
+            },
+            {
+                "player_level": 20,
+                "num": 1,
+                "need_vitality": 80,
+                "need_specialcurrency": 200,
+            },
+            {
+                "player_level": 30,
+                "num": 1,
+                "need_vitality": 40,
+                "need_specialcurrency": 200,
+            },
+        ),
+        1204: (
+            {
+                "player_level": 1,
+                "num": 1,
+                "need_vitality": 240,
+                "need_specialcurrency": 300,
+            },
+            {
+                "player_level": 20,
+                "num": 1,
+                "need_vitality": 120,
+                "need_specialcurrency": 300,
+            },
+            {
+                "player_level": 30,
+                "num": 1,
+                "need_vitality": 60,
+                "need_specialcurrency": 300,
+            },
+        ),
+    }
+    NONE_REWARD = 999999999
+
+    # 副本、战斗与排行
+    # 活动秘境仅在窗口内显示。
+    EVENT_DUNGEON_WINDOWS = {}
+    # 特训任务类型与宝箱扣费模式。
+    MATERIAL_DUNGEON_TYPE = 7
+    WEAPON_DUNGEON_ROOT_ID = 220501
+    DUNGEON_BOX_CONSUMPTION_MODE = 2
+    DUNGEON_REWARD_MULTIPLIERS = (1, 2, 3)
+    # 特训掉落数量按难度递增，封顶 6。
+    DUNGEON_DROP_COUNTS_BY_TIER = (1, 2, 3, 4, 5, 6)
+    # 秘境 CoinInfos 收集点的固定奖励，官服 CollectCoinRsp 为106×1。
+    DUNGEON_COIN_REWARD = (106, 1)
+    # 秘境最终箱抓包固定附带 1 张普通招募券。
+    DUNGEON_FINAL_BOX_REWARDS = ((104, 1),)
     DEFAULT_STAR_TIMERS = (200, 150, 100)
+    # 已知战斗结算经验。
+    BATTLE_CHARACTER_EXP = {
+        ("encounter", 1073): 137,
+        ("flag", 110300): 150,
+        ("flag", 110220): 187,
+        ("flag", 110230): 187,
+    }
+    # 排行榜最多返回的条目数。
+    MAX_RANK_ENTRIES = 50
+    # 联合演算排名以万分比下发；凭证每日凌晨5点重置，赛季奖励使用邮件25。
+    RANK_RATIO_SCALE = 10000
+    # 深渊切换下半后的开局保护秒数；保护期结束才响应开始战斗并计时。
+    ABYSS_LOWER_START_PROTECTION_SECONDS = 5
+    BOSS_RUSH_RANK_MAIL_MODEL = 25
+    # 联合演算同名补给箱共用防具候选池；每个箱子只随机获得一件。
+    BOSS_RUSH_SUPPLY_BOX_POOLS = {6022010: 6022050, 6022050: 6022050}
 
+    # 世界掉落与宝箱
+    # 普通怪掉落概率与数量。
+    NORMAL_MONSTER_DROP_CHANCE = 0.2
+    NORMAL_MONSTER_DROP_COUNT = (1, 2)
+    NORMAL_MONSTER_DROP_WEIGHTS = ((2, 1), (3, 4), (8, 2))
+    NORMAL_MONSTER_MATERIAL_COUNT = (1, 3)
+    NORMAL_MONSTER_MATERIAL_SPIN_TYPE = 1
+    # 场景宝箱缺少刷新配置时的间隔，单位：秒；显式配置为 0 的一次性宝箱不使用此值。
+    DEFAULT_SCENE_REFRESH_INTERVAL = 14400
+    # 普通箱本地掉落配置。
+    NORMAL_BOX_CURRENCY = (101, 10)
+    NORMAL_BOX_COIN_COUNT = (50, 250)
+    NORMAL_BOX_EQUIPMENT_COUNT = (1, 2)
+    NORMAL_BOX_MATERIAL_IDS = (3004, 3005)
+    NORMAL_BOX_MATERIAL_COUNT = (1, 3)
+    NORMAL_BOX_MATERIAL_CHANCE = 0.5
+    SUPPLY_BOX_COIN_ITEM_ID = 101
+    SUPPLY_BOX_COIN_COUNT = (50, 100)
+    SUPPLY_BOX_COOLDOWN_MINUTES = (5, 30)
+    SUPPLY_BOX_STAR_CHANCE = 0.1
+    SUPPLY_BOX_STAR_COUNT = (1, 3)
+    COLLECTION_BOX_REWARDS = {
+        101005: (1102, 1),
+        101007: (1101, 1),
+        101008: (5041907, 1),
+        101103: (4200203, 1),
+    }
+    # 旗帜战结算生成的动态宝箱模板。
+    BATTLE_TREASURE_BOX_ID = 300000
+    # 限时挑战奖励复用通用动态宝箱模板与掉落，结算后由玩家开箱领取。
+    CHALLENGE_TREASURE_BOX_ID = 300000
+    # 解谜与场景小游戏的动态宝箱奖励；教学场景使用上方的教学箱奖励。
+    PUZZLE_BOX_REWARDS = ((102, 10),)
+
+    # 招募、祈愿与每日月亮
+    # 本区服可见招募池。
+    GACHA_VISIBLE_IDS = (1000, 4000, 103005, 2000)
+    # 常驻角色招募概率与保底：五星角色0.5%，70次必出；四星角色5%，10次必出。
+    GACHA_FIVE_STAR_RATE = 0.005
+    GACHA_FIVE_STAR_PITY = 70
+    GACHA_FOUR_STAR_RATE = 0.05
+    GACHA_FOUR_STAR_PITY = 10
+    # 罗塔优选心愿物品每抽初始概率；连续未命中每满10抽增加5个百分点。
+    GACHA_FASHION_WISH_RATE = 0.05
+    GACHA_FASHION_WISH_RATE_STEP = 0.05
+    GACHA_FASHION_WISH_STEP_DRAWS = 10
+    WISH_STONE_ITEM_ID = 125
+    # 每日祈愿任务的首次开放节点及对应功能；非 skip 模式登录按持久状态恢复。
+    DAILY_TASK_UNLOCK_QUEST_ID = 101011
+    DAILY_TASK_UNLOCK_FUNCTION_ID = 100000045
+    # 地图事件同时存在的数量上限，待领奖的事件也占名额。
+    MAP_EVENT_QUEST_LIMIT = 2
+    MAP_EVENT_UNLOCK_QUEST_ID = 101012
+    PART_TIME_QUEST_LIMIT = 5
+    # (奖励倍率, 每周次数, 资源表中的抽取权重)。
+    PART_TIME_QUEST_BONUSES = ((20, 3, 1), (10, 5, 2), (5, 10, 5))
+    # 祈愿击杀碎片奖励。
+    MOON_KILL_REWARD_CHANCE = 1.0
+    MOON_KILL_REWARD_POOL = 107
+    MOON_KILL_REWARD_SOURCE_ID = 1101
+    # 每日大月亮：学园固定点位，其余场景每日选一张地图并抽取6个点位。
+    EMOTION_MOON_COLLECTION_TYPE = 11
+    EMOTION_MOON_FIXED_SCENE_ID = 1003
+    EMOTION_MOON_DAILY_COUNT = 6
+    EMOTION_MOON_REGION_SCENES = {50: 1000, 51: 1001, 52: 1002, 53: 1003}
+
+    # 探索调查与间隙
     EXPLORE_COLLECT_REWARD_COUNT = 5
     EXPLORE_REWARD_COUNT_PER_ITEM = 10
     # 间隙调查难度0/1/2分别对应两个、两个、一个地点，领奖时发现间隙的概率。
     EXPLORE_INTERVAL_CHANCES = {0: 0.5, 1: 0.75, 2: 1.0}
     EXPLORE_INTERVAL_IDS = {0: 101, 1: 102, 2: 103}
+    DEFAULT_INTERVAL_ID = 103
+    INTERVAL_DURATION_MS = 8 * 3600 * 1000
     # 间隙完成奖励：固定随机一把四季钥匙、100经验、1000金币。
     INTERVAL_KEY_ITEMS = (711, 712, 713, 714)
     INTERVAL_FIXED_REWARDS = ((1, 100), (101, 1000))
     # 女装之魂（1天）20%概率一个，招募券10%概率一张，分别判定。
     INTERVAL_RANDOM_REWARDS = ((481, 1, 0.2), (104, 1, 0.1))
+    INTERVAL_SPEED_UP_MS_FALLBACK = 30 * 60 * 1000
+    # 间隙剩余时间每分钟10星石，不足一分钟向上取整。
+    INTERVAL_SPEEDUP_ITEMS_PER_MINUTE = 10
 
+    # 采集、生活与宠物
+    # 采集钥匙对应的资源岛副本；TeleportKey表只提供场景解锁条件，
+    # 目标按六种钥匙及Dungeon资源岛的配置顺序对应，通用钥匙随机选择。
+    TELEPORT_KEY_DUNGEONS = {
+        700: (9710301, 9720301, 9730301, 9740301, 9750301, 9760301),
+        711: (9710301,),
+        712: (9720301,),
+        713: (9730301,),
+        714: (9740301,),
+        715: (9750301,),
+        716: (9760301,),
+    }
+    # Gather.new_weapon_type -> 客户端eGatherType、普通采集额度列、幸运采集额度列。
+    GATHER_LIMIT_FIELDS = {
+        4: (0, "flower_num", "lucky_finishflower_num"),
+        5: (1, "wood_num", "lucky_finishwood_num"),
+        6: (2, "stone_num", "lucky_finishstone_num"),
+        7: (3, "butterfly_num", "lucky_finishbutterfly_num"),
+        8: (4, "water_num", "lucky_finishwater_num"),
+        15: (5, "pick_num", "lucky_finishpick_num"),
+    }
+    # 采集产出物 id 前缀 -> (基础类型, 星符聚合类型, 世界计数子类)
+    GATHER_PREFIX = {
+        201: (61, 107, "g_plant"),  # 采集植物
+        202: (62, 110, "g_wood"),  # 伐木
+        203: (63, 109, "g_mine"),  # 挖矿
+        204: (64, 108, "g_bug"),  # 捕虫
+        205: (65, 111, "g_water"),  # 装水
+        206: (66, None, None),  # 拾取
+    }
     FISHING_COST_ITEM_FALLBACK = 11
     FISHING_COST_COUNT_FALLBACK = 1
-
-    # 生活类型到成就表的映射。
-    GET_LIFE_ACHIEVE_LIFE_ITEM_FAMILIES = {
-        2: ("Fishing", "fishing_info", "fish_achieve_rewards"),
-        3: ("Make", "make_item", "make_achieve_rewards"),
-        4: ("Handicraft", "handicraft_item", "handicraft_achieve_rewards"),
-        5: ("Spin", "spin_item", "spin_achieve_rewards"),
-        6: ("LifeGather", "life_gather_item", "life_gather_achieve_rewards"),
-    }
-    GET_LIFE_ACHIEVE_LIFE_TABLES = {
-        1: ("Cooking", "cook_level", "cook_level_quest"),
-        2: ("Fishing", "fishing_level", "fishing_level_quest"),
-        3: ("Make", "make_level", "make_level_achieve"),
-        4: ("Handicraft", "handicraft_level", "handicraft_level_achieve"),
-        5: ("Spin", "spin_level", "spin_level_achieve"),
-    }
-
-    INTERVAL_SPEED_UP_MS_FALLBACK = 30 * 60 * 1000
-
-    INVITE_CODE_REWARDS_FALLBACK = [(104, 1), (102, 30), (101, 5000)]
-
-    VITALITY_ITEM_ID = 10
-    # 快速获取材料的星石支付模式（ItemSweepReq.is_sweep=False）。
-    QUICK_OBTAINING_CURRENCY_ITEM_ID = 102
-    # 秘境最终箱抓包固定附带 1 张普通招募券。
-    DUNGEON_FINAL_BOX_REWARDS = ((104, 1),)
-    # 每轮经验 = 体力 ×10。
-    EXP_PER_VITALITY = 10
-
+    PET_CATCH_RATES = [0.3, 0.5, 0.7, 1.0]
     # 生活等级表: life_type → (文件, 子表, 消耗字段前缀)
     LIFE_LEVE_UP_LEVEL_TABLES = {
         LifeType.LIFE_TYPE_Cooking: ("Cooking", "cook_level", "need_item"),
@@ -176,7 +393,6 @@ class Config:
         LifeType.LIFE_TYPE_Handicraft: ("Handicraft", "handicraft_level", "need_item"),
         LifeType.LIFE_TYPE_Gathering: ("LifeGather", "life_gather", "need_item"),
     }
-
     # 生活技能表: life_type → (文件, 子表, 条目键, 等级键, 材料键)
     LIFE_SKILL_LEVEL_UP_SKILL_TABLES = {
         1: (
@@ -215,76 +431,77 @@ class Config:
             None,
         ),
     }
-
-    MONTH_CARD_REWARD_FALLBACK = (102, 90)
-
-    OPREATE_MAILS_INSTANCE_TAGS = (
-        EBagItemTag.EBagItemTag_Weapon,
-        EBagItemTag.EBagItemTag_Armor,
-        EBagItemTag.EBagItemTag_Poster,
-    )
-
-    MAX_DYE_SCHEME_NUM = 16
-
-    CAMPFIRE_TTL_MS = 3600 * 1000
-
-
-    ENERGY_ITEM_ID = 11
-    PLAYER_ENERGY_BUY_FALLBACK_TIER = (102, 30, 200)
-    ENERGY_MAX_FALLBACK = 800
-
-    PLAYER_VITALITY_BUY_FALLBACK_TIER = (102, 50, 60)
-    VITALITY_MAX_FALLBACK = 150
-
-    CHAT_HISTORY_MAX = 50
-    PUBLIC_CHANNELS = (0, 1)
-
-    SUPPLY_BOX_COIN_ITEM_ID = 101
-    SUPPLY_BOX_COIN_COUNT = (50, 100)
-
-    # 教程场景宝箱只掉金币。
-    TUTORIAL_SCENE_ID = 100
-    TUTORIAL_BOX_COIN_ID = 101
-    TUTORIAL_BOX_COIN_NUM = 100
-
-    # 藏宝图到挖掘奖励池的映射。
-    DIG_POOLS = {
-        5070001: (7000030, 7000040, 7000050, 7000060),
-        5070002: (7000080, 7000090, 7000100),
+    # 生活技能剩余学习时间每分钟1星石，不足一分钟向上取整。
+    LIFE_SKILL_SPEEDUP_ITEM_ID = 102
+    LIFE_SKILL_SPEEDUP_SECONDS_PER_ITEM = 60
+    # 生活类型到成就表。
+    LIFE_ACHIEVE_LIFE_TABLES = {
+        LifeType.LIFE_TYPE_Cooking: ("Cooking", "cook_level", "cook_level_quest"),
+        LifeType.LIFE_TYPE_Fishing: ("Fishing", "fishing_level", "fishing_level_quest"),
+        LifeType.LIFE_TYPE_Making: ("Make", "make_level", "make_level_achieve"),
+        LifeType.LIFE_TYPE_Handicraft: (
+            "Handicraft",
+            "handicraft_level",
+            "handicraft_level_achieve",
+        ),
+        LifeType.LIFE_TYPE_Sewing: ("Spin", "spin_level", "spin_level_achieve"),
     }
-    FAIL_POOL = 7000010
-
-    TREASURE_ILLUSTRATION_INFO_ALL_TYPES = (
-        EArchaeologyType.EArchaeologyType_Book,
-        EArchaeologyType.EArchaeologyType_TreasureMap,
-        EArchaeologyType.EArchaeologyType_Utensil,
-        EArchaeologyType.EArchaeologyType_Furniture,
-        EArchaeologyType.EArchaeologyType_Shovel,
-    )
-
-    # EArchaeologyType -> (资源文件, sheet)
-    TREASURE_ILLUSTRATION_REWARD_TYPE_TABLES = {
-        EArchaeologyType.EArchaeologyType_Book: ("Book", "book"),
-        EArchaeologyType.EArchaeologyType_TreasureMap: ("Treasure", "treasure"),
-        EArchaeologyType.EArchaeologyType_Utensil: ("Utensil", "utensil"),
-        EArchaeologyType.EArchaeologyType_Furniture: ("Furniture", "furniture"),
-        EArchaeologyType.EArchaeologyType_Shovel: ("Shovel", "shovel"),
+    # 生活类型到道具成就表。
+    LIFE_ACHIEVE_LIFE_ITEM_FAMILIES = {
+        1: ("Cooking", "cook_food", "cook_food_quest_rewards"),
+        2: ("Fishing", "fishing_info", "fish_achieve_rewards"),
+        3: ("Make", "make_item", "make_achieve_rewards"),
+        4: ("Handicraft", "handicraft_item", "handicraft_achieve_rewards"),
+        5: ("Spin", "spin_item", "spin_achieve_rewards"),
+        6: ("LifeGather", "life_gather_item", "life_gather_achieve_rewards"),
+    }
+    GET_LIFE_ACHIEVE_LIFE_TABLES = {
+        1: ("Cooking", "cook_level", "cook_level_quest"),
+        2: ("Fishing", "fishing_level", "fishing_level_quest"),
+        3: ("Make", "make_level", "make_level_achieve"),
+        4: ("Handicraft", "handicraft_level", "handicraft_level_achieve"),
+        5: ("Spin", "spin_level", "spin_level_achieve"),
+    }
+    # 生活类型到成就表的映射。
+    GET_LIFE_ACHIEVE_LIFE_ITEM_FAMILIES = {
+        2: ("Fishing", "fishing_info", "fish_achieve_rewards"),
+        3: ("Make", "make_item", "make_achieve_rewards"),
+        4: ("Handicraft", "handicraft_item", "handicraft_achieve_rewards"),
+        5: ("Spin", "spin_item", "spin_achieve_rewards"),
+        6: ("LifeGather", "life_gather_item", "life_gather_achieve_rewards"),
     }
 
-    # 允许更新的外观字段白名单。
-    UPDATE_CHARACTER_APPEARANCE_FIELDS = [
-        "badge",
-        "umbrella_id",
-        "insect_net_instance_id",
-        "logging_axe_instance_id",
-        "water_bottle_instance_id",
-        "mining_hammer_instance_id",
-        "collection_gloves_instance_id",
-        "fishing_rod_instance_id",
-        "vehicle_instance_id",
-        "shovel_instance_id",
-    ]
-
+    # 收集、图鉴与考古
+    # 收集时即完成领奖(自动到账型)的图鉴类型
+    COLLECTING_AUTO_REWARD_TYPES = (5, 8, 9)
+    # 图鉴类型到带 reward_i_d 分表的映射。
+    COLLECTION_REWARD_SHEETS = {
+        1: "collection_item_file",
+        2: "collection_item_item",
+        3: "collection_item_book",
+        6: "collection_item_data",
+        9: "collect_item_photo_item",
+    }
+    # 收藏类别对应 Level 表及等级条目；等级1起，按场景累计经验逐级扣除。
+    COLLECTION_LEVEL_SHEETS = {
+        1: "file_level",
+        2: "collect_item_level",
+        3: "book_level",
+        4: "tape_level",
+        5: "portal_level",
+        6: "data_level",
+        7: "photo_level",
+        8: "crystal_level",
+        9: "photo_item_level",
+    }
+    # 收藏ID的地区段：00教学、50舞台、51水晶球、52鸳鸯锅、53学园、99花园。
+    COLLECTION_REGION_SCENES = {
+        0: 100, 50: 1000, 51: 1001, 52: 1002, 53: 1003, 99: 9999,
+    }
+    # 图鉴类型 -> 客户端探索项目类型；10/11等额外收集不在探索分母中。
+    COLLECTION_PROGRESS_TYPES = {1: 6, 2: 1, 3: 7, 4: 8, 5: 9, 6: 5, 7: 4, 8: 3, 9: 13}
+    # 探索完成度包含的图鉴收集类型。
+    EXPLORE_COLL_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     # 探索收集子类型到成就条件类型。
     SUBTYPE_TO_TYPE = {
         "scenic": 11,
@@ -325,6 +542,187 @@ class Config:
         3: 190,
         4: 189,
     }
+    TREASURE_ILLUSTRATION_INFO_ALL_TYPES = (
+        EArchaeologyType.EArchaeologyType_Book,
+        EArchaeologyType.EArchaeologyType_TreasureMap,
+        EArchaeologyType.EArchaeologyType_Utensil,
+        EArchaeologyType.EArchaeologyType_Furniture,
+        EArchaeologyType.EArchaeologyType_Shovel,
+    )
+    # EArchaeologyType -> (资源文件, sheet)
+    TREASURE_ILLUSTRATION_REWARD_TYPE_TABLES = {
+        EArchaeologyType.EArchaeologyType_Book: ("Book", "book"),
+        EArchaeologyType.EArchaeologyType_TreasureMap: ("Treasure", "treasure"),
+        EArchaeologyType.EArchaeologyType_Utensil: ("Utensil", "utensil"),
+        EArchaeologyType.EArchaeologyType_Furniture: ("Furniture", "furniture"),
+        EArchaeologyType.EArchaeologyType_Shovel: ("Shovel", "shovel"),
+    }
+    # 藏宝图到挖掘奖励池的映射。
+    DIG_POOLS = {
+        5070001: (7000030, 7000040, 7000050, 7000060),
+        5070002: (7000080, 7000090, 7000100),
+    }
+    FAIL_POOL = 7000010
+
+    # 活动、月卡与战令
+    # 本区服活动可见实例；不混入客户端表残留的其他区服活动。
+    ACTIVITY_VISIBLE_IDS = (
+        1001,
+        4008,
+        260830020,
+        2001,
+        260830103,
+        2003,
+        3001,
+        260628074,
+        260212013,
+        260212014,
+        260715017,
+        260514010,
+        260514011,
+        260625012,
+        260625013,
+        260625014,
+        260625015,
+        260625016,
+        260625017,
+        260715010,
+        260715011,
+        7014,
+        260715012,
+        260715013,
+        260212010,
+        260715014,
+        260715015,
+        260715016,
+        260715018,
+        260715019,
+        260514013,
+        260715020,
+        260715021,
+        260730010,
+        260815010,
+        260815011,
+    )
+    INACTIVE_ACTIVITY_IDS = (4002,)
+    # 活动实例与奖励模板映射。
+    ACTIVITY_INSTANCES = {
+        1001: (0, 1001, 1762376400000, 0),
+        260830103: (1, 2027, 1792684800000, 1793894399000),
+        260830020: (4, 5075, 1793257200000, 1794412799000),
+        260628074: (3, 10180, 1793462400000, 1796054399000),
+        # 活动扭蛋使用分支配置的统一开放窗口，并保留每个活动的奖池模板映射。
+        260212013: (6, 7001, 1767196800000, 1924963199000),
+        260212014: (6, 7002, 1767196800000, 1924963199000),
+        260715017: (6, 7003, 1767196800000, 1924963199000),
+        260514010: (6, 7004, 1767196800000, 1924963199000),
+        260514011: (6, 7005, 1767196800000, 1924963199000),
+        260625012: (6, 7006, 1767196800000, 1924963199000),
+        260625013: (6, 7007, 1767196800000, 1924963199000),
+        260625014: (6, 7008, 1767196800000, 1924963199000),
+        260625015: (6, 7009, 1767196800000, 1924963199000),
+        260625016: (6, 7010, 1767196800000, 1924963199000),
+        260625017: (6, 7011, 1767196800000, 1924963199000),
+        260715010: (6, 7012, 1767196800000, 1924963199000),
+        260715011: (6, 7013, 1767196800000, 1924963199000),
+        7014: (6, 7014, 1767196800000, 1924963199000),
+        260715012: (6, 7016, 1767196800000, 1924963199000),
+        260715013: (6, 7017, 1767196800000, 1924963199000),
+        260212010: (6, 7018, 1767196800000, 1924963199000),
+        260715014: (6, 7019, 1767196800000, 1924963199000),
+        260715015: (6, 7020, 1767196800000, 1924963199000),
+        260715016: (6, 7021, 1767196800000, 1924963199000),
+        260715018: (6, 7022, 1767196800000, 1924963199000),
+        260715019: (6, 7023, 1767196800000, 1924963199000),
+        260514013: (6, 7024, 1767196800000, 1924963199000),
+        260715020: (6, 7025, 1767196800000, 1924963199000),
+        260715021: (6, 7026, 1767196800000, 1924963199000),
+        260730010: (6, 7027, 1767196800000, 1924963199000),
+        260815010: (6, 7028, 1767196800000, 1924963199000),
+        260815011: (6, 7029, 1767196800000, 1924963199000),
+    }
+    MONTH_CARD_REWARD_FALLBACK = (102, 90)
+    BP_EXP_PER_LEVEL = 1000
+    ACTIVITY_BATTLE_PASS_BUY_EXP_FALLBACK_BUY = (102, 50, 1000)
+    SANDBAG_MAX_HIT_PER_REQUEST = 100
+    TURNTABLE_MAX_DRAW_TIMES = 10
+    TURNTABLE_RECORD_PAGE_SIZE = 10
+
+    # 小游戏与游戏币
+    # 游戏币物品 ID。
+    GAME_COIN_ITEM_ID = 117
+    BUY_GAME_COIN_FALLBACK_BUY = (102, 5, 1)
+    GAME_COIN_MAX_FALLBACK = 6
+    GAME_COIN_INITIAL_FALLBACK = 6
+    GAME_COIN_RECOVER_SECONDS_FALLBACK = 10800
+    # 单人五子棋采用13×13棋盘，每局最多消耗3枚游戏币，按实际消耗量发游戏积分。
+    GOMOKU_BOARD_SIZE = 13
+    GOMOKU_MAX_GAME_COINS = 3
+    GOMOKU_POINT_ITEM_ID = 121
+    GOMOKU_WIN_POINTS_PER_COIN = 1500
+    GOMOKU_LOSE_POINTS_PER_COIN = 1200
+    RESTAURANT_GAME_COIN_ITEM_ID = 1601
+    RESTAURANT_GRID_COUNT_FALLBACK = 12
+
+    # 社交、照片与外观
+    CHAT_HISTORY_MAX = 50
+    PUBLIC_CHANNELS = (0, 1)
+    # 推荐频道来自运营配置而非Chat静态分类；填写本服真实聊天室，默认无推荐。
+    # 每项字段：channel_id、title、image_url、image_id。
+    RECOMMENDED_CHAT_CHANNELS = ()
+    DAILY_LIKE_LIMIT = 10
+    # 好友心愿单最多保存10件商品。
+    WISH_LIST_MAX = 10
+    INVITE_CODE_REWARDS_FALLBACK = [(104, 1), (102, 30), (101, 5000)]
+    # 照片墙沿用现有上传额度：基础30格，每次扩容5格，界面显示每日10次。
+    PHOTO_UPLOAD_MAX_BASE = 30
+    PHOTO_UPLOAD_GRID_INCREMENT = 5
+    PHOTO_TODAY_UPLOAD_LIMIT = 10
+    MAX_DYE_SCHEME_NUM = 16
+    # 允许更新的外观字段白名单。
+    UPDATE_CHARACTER_APPEARANCE_FIELDS = [
+        "badge",
+        "umbrella_id",
+        "insect_net_instance_id",
+        "logging_axe_instance_id",
+        "water_bottle_instance_id",
+        "mining_hammer_instance_id",
+        "collection_gloves_instance_id",
+        "fishing_rod_instance_id",
+        "vehicle_instance_id",
+        "shovel_instance_id",
+    ]
+    CAMPFIRE_TTL_MS = 3600 * 1000
+
+    # 邮件与掉落找回
+    OPREATE_MAILS_INSTANCE_TAGS = (
+        EBagItemTag.EBagItemTag_Weapon,
+        EBagItemTag.EBagItemTag_Armor,
+        EBagItemTag.EBagItemTag_Poster,
+    )
+    # 未拾取的地面掉落在切场景时回收，模板2，有效期30天。
+    LOST_DROP_MAIL_MODEL = 2
+    LOST_DROP_MAIL_DAYS = 30
+
+    # 任务、成就与星云树
+    # 视为已完成的任务状态。
+    QUEST_TRACK_DONE = (
+        QuestStatus.QuestStatus_Completed,
+        QuestStatus.QuestStatus_Finish,
+    )
+    # 额外任务奖励与开放节点。
+    QUEST_COMPLETION_EXTRA_ITEMS = {
+        100088: ((100000044, 1),),
+        101011: ((100000045, 1), (100000046, 1)),
+    }
+    # 已解锁手册标记的持久化命名空间。
+    MANUAL_FLAGS_NS = "manual_flags"
+    # 已解锁场景标记的持久化命名空间。
+    SCENE_FLAGS_NS = "scene_flags"
+    # 这些条件仍使用通用计数，但通过Quest tracker展示，不发永久成就通知。
+    ACHIEVE_TRACKER_FUNCTIONS = (3, 5, 10, 12, 14, 18, 19, 25, 32)
+    # 本区服没有展示的通用事件tracker。
+    HIDDEN_EVENT_TRACKERS = (20010011, 20010017)
     # 按世界统计的成就条件类型到持久化计数键前缀的映射。
     ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX = {
         3: "m3",
@@ -348,47 +746,6 @@ class Config:
         141: "portal",
         142: "scenic",
     }
-    # 世界到场景组。
-    WORLD_SCENES = {
-        1: (1, 1000, 1001, 1002, 1003),
-        2: (2,),
-        3: (3,),
-        4: (4,),
-        5: (5,),
-    }
-    # 采集钥匙对应的资源岛副本；TeleportKey表只提供场景解锁条件，
-    # 目标按六种钥匙及Dungeon资源岛的配置顺序对应，通用钥匙随机选择。
-    TELEPORT_KEY_DUNGEONS = {
-        700: (9710301, 9720301, 9730301, 9740301, 9750301, 9760301),
-        711: (9710301,),
-        712: (9720301,),
-        713: (9730301,),
-        714: (9740301,),
-        715: (9750301,),
-        716: (9760301,),
-    }
-    # Gather.new_weapon_type -> 客户端eGatherType、普通采集额度列、幸运采集额度列。
-    GATHER_LIMIT_FIELDS = {
-        4: (0, "flower_num", "lucky_finishflower_num"),
-        5: (1, "wood_num", "lucky_finishwood_num"),
-        6: (2, "stone_num", "lucky_finishstone_num"),
-        7: (3, "butterfly_num", "lucky_finishbutterfly_num"),
-        8: (4, "water_num", "lucky_finishwater_num"),
-        15: (5, "pick_num", "lucky_finishpick_num"),
-    }
-    # 探索完成度包含的图鉴收集类型。
-    EXPLORE_COLL_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
-    # 图鉴类型 -> 客户端探索项目类型；10/11等额外收集不在探索分母中。
-    COLLECTION_PROGRESS_TYPES = {1: 6, 2: 1, 3: 7, 4: 8, 5: 9, 6: 5, 7: 4, 8: 3, 9: 13}
-    # 采集产出物 id 前缀 -> (基础类型, 星符聚合类型, 世界计数子类)
-    GATHER_PREFIX = {
-        201: (61, 107, "g_plant"),  # 采集植物
-        202: (62, 110, "g_wood"),  # 伐木
-        203: (63, 109, "g_mine"),  # 挖矿
-        204: (64, 108, "g_bug"),  # 捕虫
-        205: (65, 111, "g_water"),  # 装水
-        206: (66, None, None),  # 拾取
-    }
     # 采集工具类型到成就条件类型。
     ACHIEVE_TRACK_GATHER_ACTION_TYPE = {
         4: 61,
@@ -398,6 +755,8 @@ class Config:
         8: 65,
         15: 66,
     }
+    ACHIEVE_TRACK_LIFE_LEARN_TYPE = {1: 24, 2: 29, 3: 53, 4: 52, 5: 54}
+    ACHIEVE_TRACK_GATHER_CAT_SCOPED = {4: 107, 7: 108, 6: 109, 5: 110, 8: 111}
     # 行为事件到成就计数操作的映射：(操作，条件类型，匹配字段，数量字段)。
     ACHIEVE_TRACK_EVENTS = {
         "kill": (
@@ -521,366 +880,6 @@ class Config:
         "spend_coin": (("add", 85, None, None),),
         "gain_item": (("add", 2, None, None), ("add", 44, None, None)),
     }
-    ACHIEVE_TRACK_LIFE_LEARN_TYPE = {1: 24, 2: 29, 3: 53, 4: 52, 5: 54}
-    ACHIEVE_TRACK_GATHER_CAT_SCOPED = {4: 107, 7: 108, 6: 109, 5: 110, 8: 111}
-
-    # 连续中断信号确认退出的时间窗口，单位：秒。
-    CMD_SIGINT_WINDOW = 10.0
-
-    # 新号初始未开放的功能。
-    INITIAL_UNLOCK_FUNCTIONS = ()
-    INITIAL_QUEST_IDS = (910121, 910122, 910131, 910111, 900111, 900112, 900113, 910112)
-    NEW_PLAYER_ITEMS = {
-        2020: 10,
-        8000: 1,
-        116: 230,
-        2073: 10,
-        2074: 10,
-        115: 140,
-        5000: 1,
-        2070: 10,
-        11: 600,
-        2071: 10,
-        2072: 10,
-        132: 1,
-        4050: 1,
-        10: 120,
-        2050: 10,
-    }
-    # 当前区服配置查询。
-    GENERIC_GAME_REGION_QUERY_ID = 6
-    GENERIC_GAME_REGION_ID = 1003
-    # 本区服可见招募池。
-    GACHA_VISIBLE_IDS = (1000, 4000, 103005, 2000)
-    # 常驻角色招募概率与保底：五星角色0.5%，70次必出；四星角色5%，10次必出。
-    GACHA_FIVE_STAR_RATE = 0.005
-    GACHA_FIVE_STAR_PITY = 70
-    GACHA_FOUR_STAR_RATE = 0.05
-    GACHA_FOUR_STAR_PITY = 10
-    # 罗塔优选心愿物品每抽初始概率；连续未命中每满10抽增加5个百分点。
-    GACHA_FASHION_WISH_RATE = 0.05
-    GACHA_FASHION_WISH_RATE_STEP = 0.05
-    GACHA_FASHION_WISH_STEP_DRAWS = 10
-    # 本区服景点语音。
-    SCENIC_VOICE_IDS = {1002: 101}
-    # 教程完成后新增的功能。
-    TUTORIAL_UNLOCK_FUNCTIONS = (
-        100000009,
-        100000003,
-        100000006,
-        100000021,
-    )
-    # 额外任务奖励与开放节点。
-    QUEST_COMPLETION_EXTRA_ITEMS = {
-        100088: ((100000044, 1),),
-        101011: ((100000045, 1), (100000046, 1)),
-    }
-    # 完成第二章“进入世界”任务后激活场景支线及其入口旗标。
-    # 每日祈愿任务的首次开放节点及对应功能；非 skip 模式登录按持久状态恢复。
-    DAILY_TASK_UNLOCK_QUEST_ID = 101011
-    DAILY_TASK_UNLOCK_FUNCTION_ID = 100000045
-    # 区域装置首次激活奖励：初始空间的 101 不发放，开放世界装置均发放。
-    AREA_UNLOCK_REWARDS = ((1, 300), (102, 10), (101, 1000))
-    # 新手引导发放的功能解锁物品 ID。
-    INITIAL_UNLOCK_ITEMS = (
-        100000000,
-        100000001,
-        100000002,
-        100000003,
-        100000006,
-        100000009,
-        100000010,
-        100000011,
-        100000021,
-        100000025,
-        100000027,
-        100000035,
-        100000036,
-        100000037,
-        101000001,
-        101000003,
-    )
-    BP_EXP_PER_LEVEL = 1000
-
-    # 已解锁手册标记的持久化命名空间。
-    MANUAL_FLAGS_NS = "manual_flags"
-    # 已解锁场景标记的持久化命名空间。
-    SCENE_FLAGS_NS = "scene_flags"
-
-    DEFAULT_INTERVAL_ID = 103
-    INTERVAL_DURATION_MS = 8 * 3600 * 1000
-    DAILY_LIKE_LIMIT = 10
-
-    TEMP_PACK_MAX = 30
-    # 物品实例对应的 protobuf 字段名。
-    ITEM_MGR_INSTANCE_FIELDS = ("weapon", "poster", "armor", "pet", "furniture")
-    # 按实例管理的物品标签。
-    ITEM_MGR_INSTANCE_TAGS = (2, 3, 5, 56, 34)
-    # 角色卡物品标签。
-    ITEM_MGR_CARD_TAG = 7
-    # QuickObtaining 缺失的四阶必杀技升级材料，沿同系列三阶配置递增一档。
-    QUICK_OBTAINING_SKILL_UPGRADE = {
-        1104: (
-            {
-                "player_level": 1,
-                "num": 1,
-                "need_vitality": 160,
-                "need_specialcurrency": 200,
-            },
-            {
-                "player_level": 20,
-                "num": 1,
-                "need_vitality": 80,
-                "need_specialcurrency": 200,
-            },
-            {
-                "player_level": 30,
-                "num": 1,
-                "need_vitality": 40,
-                "need_specialcurrency": 200,
-            },
-        ),
-        1204: (
-            {
-                "player_level": 1,
-                "num": 1,
-                "need_vitality": 240,
-                "need_specialcurrency": 300,
-            },
-            {
-                "player_level": 20,
-                "num": 1,
-                "need_vitality": 120,
-                "need_specialcurrency": 300,
-            },
-            {
-                "player_level": 30,
-                "num": 1,
-                "need_vitality": 60,
-                "need_specialcurrency": 300,
-            },
-        ),
-    }
-
-    # 生活类型到成就表。
-    LIFE_ACHIEVE_LIFE_TABLES = {
-        LifeType.LIFE_TYPE_Cooking: ("Cooking", "cook_level", "cook_level_quest"),
-        LifeType.LIFE_TYPE_Fishing: ("Fishing", "fishing_level", "fishing_level_quest"),
-        LifeType.LIFE_TYPE_Making: ("Make", "make_level", "make_level_achieve"),
-        LifeType.LIFE_TYPE_Handicraft: (
-            "Handicraft",
-            "handicraft_level",
-            "handicraft_level_achieve",
-        ),
-        LifeType.LIFE_TYPE_Sewing: ("Spin", "spin_level", "spin_level_achieve"),
-    }
-    # 生活类型到道具成就表。
-    LIFE_ACHIEVE_LIFE_ITEM_FAMILIES = {
-        1: ("Cooking", "cook_food", "cook_food_quest_rewards"),
-        2: ("Fishing", "fishing_info", "fish_achieve_rewards"),
-        3: ("Make", "make_item", "make_achieve_rewards"),
-        4: ("Handicraft", "handicraft_item", "handicraft_achieve_rewards"),
-        5: ("Spin", "spin_item", "spin_achieve_rewards"),
-        6: ("LifeGather", "life_gather_item", "life_gather_achieve_rewards"),
-    }
-
-    INSTANCE_SCENE_TYPE = 2
-
-    # 视为已完成的任务状态。
-    QUEST_TRACK_DONE = (
-        QuestStatus.QuestStatus_Completed,
-        QuestStatus.QuestStatus_Finish,
-    )
-
-    # 排行榜最多返回的条目数。
-    MAX_RANK_ENTRIES = 50
-    # 深渊切换下半后的开局保护秒数；保护期结束才响应开始战斗并计时。
-    ABYSS_LOWER_START_PROTECTION_SECONDS = 5
-    # 联合演算排名以万分比下发；凭证每日凌晨5点重置，赛季奖励使用邮件25。
-    RANK_RATIO_SCALE = 10000
-    BOSS_RUSH_RANK_MAIL_MODEL = 25
-    # 每日大月亮：学园固定点位，其余场景每日选一张地图并抽取6个点位。
-    EMOTION_MOON_COLLECTION_TYPE = 11
-    EMOTION_MOON_FIXED_SCENE_ID = 1003
-    EMOTION_MOON_DAILY_COUNT = 6
-    EMOTION_MOON_REGION_SCENES = {50: 1000, 51: 1001, 52: 1002, 53: 1003}
-
-    # 每日结算的本地时间小时，范围为 0 至 23。
-    DAY_RESET_HOUR = 5
-
-    RESTAURANT_GAME_COIN_ITEM_ID = 1601
-    RESTAURANT_GRID_COUNT_FALLBACK = 12
-
-    NONE_REWARD = 999999999
-
-    # 场景宝箱缺少刷新配置时的间隔，单位：秒；显式配置为 0 的一次性宝箱不使用此值。
-    DEFAULT_SCENE_REFRESH_INTERVAL = 14400
-
-    # 收藏类别对应 Level 表及等级条目；等级1起，按场景累计经验逐级扣除。
-    COLLECTION_LEVEL_SHEETS = {
-        1: "file_level",
-        2: "collect_item_level",
-        3: "book_level",
-        4: "tape_level",
-        5: "portal_level",
-        6: "data_level",
-        7: "photo_level",
-        8: "crystal_level",
-        9: "photo_item_level",
-    }
-
-    # 天气预报消息与窗口。
-    WEATHER_FORECAST_MESSAGE_ID = 4
-    WEATHER_FORECAST_HOURS = 12
-    WEATHER_RAIN_HOURS = 2
-    INITIAL_GAME_TIME_SECONDS = 21600
-    GAME_DAY_REAL_SECONDS = 1800
-
-    # 活动实例与奖励模板映射。
-    ACTIVITY_INSTANCES = {
-        1001: (0, 1001, 1762376400000, 0),
-        260830103: (1, 2027, 1792684800000, 1793894399000),
-        260830020: (4, 5075, 1793257200000, 1794412799000),
-        260628074: (3, 10180, 1793462400000, 1796054399000),
-        # 活动扭蛋使用分支配置的统一开放窗口，并保留每个活动的奖池模板映射。
-        260212013: (6, 7001, 1767196800000, 1924963199000),
-        260212014: (6, 7002, 1767196800000, 1924963199000),
-        260715017: (6, 7003, 1767196800000, 1924963199000),
-        260514010: (6, 7004, 1767196800000, 1924963199000),
-        260514011: (6, 7005, 1767196800000, 1924963199000),
-        260625012: (6, 7006, 1767196800000, 1924963199000),
-        260625013: (6, 7007, 1767196800000, 1924963199000),
-        260625014: (6, 7008, 1767196800000, 1924963199000),
-        260625015: (6, 7009, 1767196800000, 1924963199000),
-        260625016: (6, 7010, 1767196800000, 1924963199000),
-        260625017: (6, 7011, 1767196800000, 1924963199000),
-        260715010: (6, 7012, 1767196800000, 1924963199000),
-        260715011: (6, 7013, 1767196800000, 1924963199000),
-        7014: (6, 7014, 1767196800000, 1924963199000),
-        260715012: (6, 7016, 1767196800000, 1924963199000),
-        260715013: (6, 7017, 1767196800000, 1924963199000),
-        260212010: (6, 7018, 1767196800000, 1924963199000),
-        260715014: (6, 7019, 1767196800000, 1924963199000),
-        260715015: (6, 7020, 1767196800000, 1924963199000),
-        260715016: (6, 7021, 1767196800000, 1924963199000),
-        260715018: (6, 7022, 1767196800000, 1924963199000),
-        260715019: (6, 7023, 1767196800000, 1924963199000),
-        260514013: (6, 7024, 1767196800000, 1924963199000),
-        260715020: (6, 7025, 1767196800000, 1924963199000),
-        260715021: (6, 7026, 1767196800000, 1924963199000),
-        260730010: (6, 7027, 1767196800000, 1924963199000),
-        260815010: (6, 7028, 1767196800000, 1924963199000),
-        260815011: (6, 7029, 1767196800000, 1924963199000),
-    }
-    INACTIVE_ACTIVITY_IDS = (4002,)
-
-    # 新号注册赠礼。
-    NEW_PLAYER_MAIL_REWARDS = (
-        ("20万预约庆贺礼", ((4100292, 1), (4100293, 1))),
-        ("甜蜜贴贴、好礼送达", ((4645001, 1),)),
-        ("预约奖励补发", ((125, 20),)),
-    )
-    # 教学对话完成时通过邮件发放首张映像：对话ID -> (邮件模板, 物品)。
-    TUTORIAL_TALK_MAIL_REWARDS = {1000981: (14, ((11200, 1),))}
-    # 未拾取的地面掉落在切场景时回收，模板2，有效期30天。
-    LOST_DROP_MAIL_MODEL = 2
-    LOST_DROP_MAIL_DAYS = 30
-
-    # 普通怪掉落概率与数量。
-    NORMAL_MONSTER_DROP_CHANCE = 0.2
-    NORMAL_MONSTER_DROP_COUNT = (1, 2)
-    NORMAL_MONSTER_DROP_WEIGHTS = ((2, 1), (3, 4), (8, 2))
-    NORMAL_MONSTER_MATERIAL_COUNT = (1, 3)
-    NORMAL_MONSTER_MATERIAL_SPIN_TYPE = 1
-    SUPPLY_BOX_COOLDOWN_MINUTES = (5, 30)
-
-    # 一次性箱固定奖励。
-    TUTORIAL_BOX_REWARDS = {
-        30001: (101, 10),
-        3001: (101, 100),
-        30002: (102, 10),
-        3002: (101, 1000),
-    }
-    COLLECTION_BOX_REWARDS = {
-        101005: (1102, 1),
-        101007: (1101, 1),
-        101008: (5041907, 1),
-        101103: (4200203, 1),
-    }
-    # 普通箱本地掉落配置。
-    NORMAL_BOX_CURRENCY = (101, 10)
-    NORMAL_BOX_EQUIPMENT_COUNT = (1, 2)
-    NORMAL_BOX_MATERIAL_IDS = (3004, 3005)
-    NORMAL_BOX_MATERIAL_COUNT = (1, 3)
-    NORMAL_BOX_MATERIAL_CHANCE = 0.5
-    # 旗帜战结算生成的动态宝箱模板。
-    BATTLE_TREASURE_BOX_ID = 300000
-    # 限时挑战奖励复用通用动态宝箱模板与掉落，结算后由玩家开箱领取。
-    CHALLENGE_TREASURE_BOX_ID = 300000
-    # 收藏ID的地区段：00教学、50舞台、51水晶球、52鸳鸯锅、53学园、99花园。
-    COLLECTION_REGION_SCENES = {
-        0: 100, 50: 1000, 51: 1001, 52: 1002, 53: 1003, 99: 9999,
-    }
-    # 这些条件仍使用通用计数，但通过Quest tracker展示，不发永久成就通知。
-    ACHIEVE_TRACKER_FUNCTIONS = (3, 5, 10, 12, 14, 18, 19, 25, 32)
-    # 本区服没有展示的通用事件tracker。
-    HIDDEN_EVENT_TRACKERS = (20010011, 20010017)
-    # 本区服活动可见实例；不混入客户端表残留的其他区服活动。
-    ACTIVITY_VISIBLE_IDS = (
-        1001,
-        4008,
-        260830020,
-        2001,
-        260830103,
-        2003,
-        3001,
-        260628074,
-        260212013,
-        260212014,
-        260715017,
-        260514010,
-        260514011,
-        260625012,
-        260625013,
-        260625014,
-        260625015,
-        260625016,
-        260625017,
-        260715010,
-        260715011,
-        7014,
-        260715012,
-        260715013,
-        260212010,
-        260715014,
-        260715015,
-        260715016,
-        260715018,
-        260715019,
-        260514013,
-        260715020,
-        260715021,
-        260730010,
-        260815010,
-        260815011,
-    )
-    # 推荐频道来自运营配置而非Chat静态分类；填写本服真实聊天室，默认无推荐。
-    # 每项字段：channel_id、title、image_url、image_id。
-    RECOMMENDED_CHAT_CHANNELS = ()
-    # 场景状态广播与体力恢复轮询间隔，单位：现实秒。
-    SCENE_STATE_SYNC_INTERVAL = 60.0
-    STAMINA_SYNC_INTERVAL = 300
-    # 已知战斗结算经验。
-    BATTLE_CHARACTER_EXP = {
-        ("encounter", 1073): 137,
-        ("flag", 110300): 150,
-        ("flag", 110220): 187,
-        ("flag", 110230): 187,
-    }
-    # 祈愿击杀碎片奖励。
-    MOON_KILL_REWARD_CHANCE = 1.0
-    MOON_KILL_REWARD_POOL = 107
-    MOON_KILL_REWARD_SOURCE_ID = 1101
     # 星云树节点奖励：(世界page, box_id) -> ((物品ID, 数量), ...)。
     BADGE_NODE_REWARDS = {
         1: {
@@ -1096,20 +1095,3 @@ class Config:
             31: ((110530501, 1),),
         },
     }
-    STAR_STONE_ITEM_ID = 102
-    DIAMOND_ITEM_ID = 108
-    SUPPLY_BOX_STAR_CHANCE = 0.1
-    SUPPLY_BOX_STAR_COUNT = (1, 3)
-    PUZZLE_BOX_REWARDS = ((102, 10),)
-    NORMAL_BOX_COIN_COUNT = (50, 250)
-    BOSS_RUSH_SUPPLY_BOX_POOLS = {6022010: 6022050, 6022050: 6022050}
-    SERVER_TIMEZONE_UTC_OFFSET_HOURS = 8
-    MAP_EVENT_QUEST_LIMIT = 2
-    MAP_EVENT_UNLOCK_QUEST_ID = 101012
-    WEEK_RESET_WEEKDAY = 0
-    PART_TIME_QUEST_LIMIT = 5
-    PART_TIME_QUEST_BONUSES = ((20, 3, 1), (10, 5, 2), (5, 10, 5))
-    DROP_RATE_DEFAULT = 100
-    DROP_RATE_MINIMUM = 10
-    TREASURE_DROP_RATE_FREE_OPENS = 33
-    KILL_DROP_RATE_STEP_KILLS = 20
