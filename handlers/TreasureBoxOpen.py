@@ -136,6 +136,15 @@ class Handler(PacketHandler):
                     ),
                     session.player_id,
                 )
+            elif (
+                is_dynamic
+                and treasure_cfg
+                and treasure_cfg.get("new_treasure_box_type") in (3, 4)
+            ):
+                # 解谜/场景小游戏箱共用固定奖励，不走普通世界箱的随机掉落。
+                box_items = []
+                for item_id, count in Config.PUZZLE_BOX_REWARDS:
+                    box_items.extend(_make_box_extra(item_id, count, session.player_id))
             elif one_time and not is_dungeon:
                 box_items = make_collection_box_reward(
                     session.player_id,

@@ -8,18 +8,19 @@ from proto.net_pb2 import (
     RiddleStateUpdateRsp,
     StatusCode,
     PackNotice,
+    BattleState,
 )
 
 import utils.db as db
-from utils.res_loader import res
+from utils.res_loader import find_row
 from utils.reward_resolver import resolve_reward
 from utils import item_mgr
 
 """
 # 谜题状态更新 1323 1324
 Riddle.riddle: 100 个场景解谜(翻鼓/铃铛/绣球等, 文案见 string_riddle),
-reward_pool_i_d 首通奖励 / repeat_reward_pool_i_d 重复奖励(均为 Reward.reward_pool)。
-完成状态持久化于 kv(ns=riddle), 首次通关发首通池, 之后发重复池。
+reward_pool_i_d / repeat_reward_pool_i_d 按对应 gain_reward_type 解释：
+宝箱类型指向 TreasureBox.riddle_treasure_box，直接发放类型指向奖励池。
 """
 
 
@@ -30,24 +31,9 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         rsp = RiddleStateUpdateRsp()
-        # 解谜动态宝箱(TreasureBox.riddle_treasure_box 按 battle_id 匹配)
-        _rows = res["TreasureBox"]["riddle_treasure_box"]["datas"]
-        _box = next((b for b in _rows if b.get("i_d") == req.riddle_id), None) or next(
-            iter(_rows), None
-        )
-        if _box:
-            rsp.dynamic_treasure_box_base_info.box_id = _box["i_d"]
         rsp.status = StatusCode.StatusCode_BAD_REQ
 
-        # 谜题配置校验
-        cfg = next(
-            (
-                e
-                for e in res["Riddle"]["riddle"]["datas"]
-                if isinstance(e, dict) and e.get("i_d") == req.riddle_id
-            ),
-            None,
-        )
+        cfg = find_row("Riddle", "riddle", req.riddle_id)
         if cfg is None:
             session.send(MsgId.RiddleStateUpdateRsp, rsp, packet_id)
             return
@@ -58,25 +44,34 @@ class Handler(PacketHandler):
         riddle_data.state = req.battle_state
         riddle_data.is_win = req.is_win
 
-        # 成就: 空间修复者105(按世界/场景) / 聪明过人118(解谜总数)
-        # (在回包前计数, 保证 AchieveNotice 先于 Rsp 到达客户端)
-        if req.is_win:
-
-            _at.report(session, "riddle_done")
-
-        session.send(MsgId.RiddleStateUpdateRsp, rsp, packet_id)
-
-        if not req.is_win:
+        if req.battle_state != BattleState.Finish or not req.is_win:
+            session.send(MsgId.RiddleStateUpdateRsp, rsp, packet_id)
             return
 
-        # 通关奖励: 首通 reward_pool_i_d, 重复 repeat_reward_pool_i_d
         first = not db.has_riddle_complete(session.player_id, req.riddle_id)
         pool_id = (
             cfg.get("reward_pool_i_d") if first else cfg.get("repeat_reward_pool_i_d")
         )
+        gain_type = cfg.get(
+            "new_gain_reward_type" if first else "new_repeat_gain_reward_type", 0,
+        )
+        is_box = gain_type == 1  # 客户端 eGainRewardType.TreasureBox
+        if pool_id and is_box:
+            box = find_row("TreasureBox", "riddle_treasure_box", pool_id)
+            if box is None:
+                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                session.send(MsgId.RiddleStateUpdateRsp, rsp, packet_id)
+                return
+            index = db.next_dynamic_chest_index(session.player_id)
+            db.set_dynamic_chest(session.player_id, index, box["i_d"])
+            rsp.dynamic_treasure_box_base_info.box_id = box["i_d"]
+            rsp.dynamic_treasure_box_base_info.index = index
+
         db.mark_riddle_complete(session.player_id, req.riddle_id)
+        _at.report(session, "riddle_done")
         _at.refresh_degree(session)
-        if not pool_id:
+        session.send(MsgId.RiddleStateUpdateRsp, rsp, packet_id)
+        if not pool_id or is_box:
             return
 
         row = db.get_players_info(session.player_id, "level")
