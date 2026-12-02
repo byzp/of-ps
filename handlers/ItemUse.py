@@ -16,7 +16,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 import utils.db as db
-from utils import achieve_track, action_unlock, global_buff
+from utils import achieve_track, action_unlock, boss_rush_state, global_buff
 from utils import item_mgr
 from utils.dungeon_reward import dungeon_config
 from utils.res_loader import res
@@ -36,6 +36,10 @@ class Handler(PacketHandler):
 
         rsp = ItemUseRsp()
         rsp.status = StatusCode.StatusCode_OK
+
+        if req.item_id in Config.BOSS_RUSH_SUPPLY_BOX_POOLS:
+            self._open_boss_rush_box(session, req, rsp, packet_id)
+            return
 
         # 客户端以此ID请求DungeonView；当前所在副本不是钥匙的目标空间。
         if req.item_id in Config.TELEPORT_KEY_DUNGEONS:
@@ -211,3 +215,31 @@ class Handler(PacketHandler):
             MsgId.ItemUseRsp, rsp, packet_id
         )  # 一些测试物品可能没有奖励池,不能放到循环内
         session.send(MsgId.PackNotice, rsp1, 0)
+
+    def _open_boss_rush_box(self, session, req, rsp, packet_id):
+        if req.num <= 0:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.ItemUseRsp, rsp, packet_id)
+            return
+        pack = PackNotice(status=StatusCode.StatusCode_OK)
+        with item_mgr.player_lock(session.player_id):
+            if item_mgr.get_num(session.player_id, req.item_id) < req.num:
+                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                session.send(MsgId.ItemUseRsp, rsp, packet_id)
+                return
+            rewards = boss_rush_state.make_supply_box_rewards(
+                session.player_id, req.item_id, req.num,
+            )
+            if not rewards:
+                rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+                session.send(MsgId.ItemUseRsp, rsp, packet_id)
+                return
+            if not item_mgr.consume_items(
+                session.player_id, [(req.item_id, req.num)], pack_notice=pack,
+            ):
+                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                session.send(MsgId.ItemUseRsp, rsp, packet_id)
+                return
+            item_mgr.pickup_rewards(session, rewards, rsp.items, pack, to_inventory=True)
+        session.send(MsgId.ItemUseRsp, rsp, packet_id)
+        session.send(MsgId.PackNotice, pack, 0)

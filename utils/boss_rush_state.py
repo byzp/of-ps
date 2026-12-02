@@ -2,12 +2,14 @@
 
 from datetime import datetime
 from bisect import bisect_right
+import random
 import time
 
 from config import Config
 from network.msg_id import MsgId
 from proto.net_pb2 import BossRushInfo, QuestNotice, QuestStatus, StatusCode
-from utils import achieve_track, db, dungeon_state, item_mgr, mail_rewards, pb_create
+from utils import achieve_track, db, dungeon_state, item_mgr, mail_rewards, pb_create, world_level
+from utils.equipment_pool import random_equipment_ids
 from utils.res_loader import find_row, table_rows
 from utils.reward_resolver import resolve_reward
 
@@ -50,6 +52,35 @@ def reward_rows(season_id):
     row = find_row("BossRush", "boss_rush_achieve", season.get("season_achieve")) if season else None
     groups = row.get("boss_rush_achieve_group_info") if row else None
     return groups if isinstance(groups, (list, tuple)) else ()
+
+
+def make_supply_box_rewards(player_id, box_id, count):
+    """每箱从资源候选池选一件防具；等级、品质权重沿用世界战利品规则。"""
+    pool_id = Config.BOSS_RUSH_SUPPLY_BOX_POOLS.get(box_id)
+    if not pool_id or count <= 0:
+        return []
+    player_level, current_world = db.get_players_info(player_id, "level,world_level")
+    armor_ids = {
+        row["item_i_d"] for row in table_rows("Armor", "armor")
+        if isinstance(row, dict) and row.get("item_i_d")
+    }
+    eligible = random_equipment_ids() & armor_ids
+    # Reward 中列出的是全部可能选项，不是每次开箱同时发放的奖励。
+    candidates = list(dict.fromkeys(
+        item_id for item_id, num in resolve_reward(pool_id, player_level)
+        if item_id in eligible and num > 0
+    ))
+    if not candidates:
+        return []
+    level_cap = world_level.equipment_level_cap(current_world, player_level)
+    rewards = []
+    for _ in range(count):
+        item_id = random.choice(world_level.equipment_candidates(candidates, current_world))
+        rewards.append(pb_create.make_item(
+            item_id, 1, player_id,
+            equipment_level=pb_create._box_equipment_level(item_id, level_cap),
+        ))
+    return rewards
 
 
 def rank_ratios(season_id):
