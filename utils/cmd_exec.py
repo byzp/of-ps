@@ -25,9 +25,8 @@ import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 import utils.db as db
 from utils import action_unlock, chat_expression, item_mgr, player_ability
-from utils.pb_create import make_item
+from utils.pb_create import has_client_config, make_item
 from utils.pb_create import make_SceneDataNotice
-from utils.item_config import has_client_config
 from network.remote_link import get_connected_servers
 
 logger = logging.getLogger(__name__)
@@ -126,7 +125,11 @@ def _give_to_player(session, cmds):
     for i in res["Character"]["character"]["datas"]:
         chrs.append(i["i_d"])
     if cmds[2] == "all":
-        items = make_item(0, 0, session.player_id, None, True)
+        # 被动能力按数量叠加效果，全物品发放会把移速等属性放大到异常值。
+        items = [
+            item for item in make_item(0, 0, session.player_id, None, True)
+            if item.main_item.item_tag != EBagItemTag.EBagItemTag_AbilityItem
+        ]
         for tmp in items:
             if tmp.main_item.item_id in chrs:
                 db.add_character(

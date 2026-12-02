@@ -30,7 +30,7 @@ from network.msg_id import MsgId
 from config import Config
 import utils.db as db
 from datetime import datetime
-from utils.res_loader import res
+from utils.res_loader import res, table_rows
 import random
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
@@ -39,7 +39,6 @@ from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
-from utils.item_config import has_client_config
 from utils import scene_progress
 
 
@@ -442,6 +441,17 @@ def _box_equipment_level(item_id, max_level):
         return random.randint(max(1, group["min_level"]), upper)
     lowest = min(groups, key=lambda row: row["min_level"])
     return lowest["min_level"]
+
+
+def has_client_config(item_id, item_tag):
+    """功能/被动能力物品必须有配套表行，其余物品保持原有处理。"""
+    if item_tag == EBagItemTag.EBagItemTag_UnlockItem:
+        rows = table_rows("PlayerUnlock", "player_unlock")
+    elif item_tag == EBagItemTag.EBagItemTag_AbilityItem:
+        rows = table_rows("PlayerAbility", "player_ability")
+    else:
+        return True
+    return any(isinstance(row, dict) and row.get("i_d") == item_id for row in rows)
 
 
 def make_item(

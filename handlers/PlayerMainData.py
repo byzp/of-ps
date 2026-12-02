@@ -30,7 +30,6 @@ import utils.db as db
 from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
-from utils.item_config import has_client_config
 from utils import quest_track
 from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
 from network.remote_link import sync_player
@@ -200,9 +199,6 @@ class Handler(PacketHandler):
             for item_blob in items_data:
                 item = ItemDetail()
                 item.ParseFromString(item_blob)
-                # 旧全物品存档可能含已移除的道具；仅过滤下发，不改动库存。
-                if not has_client_config(item.main_item.item_id, item.main_item.item_tag):
-                    continue
                 # 登录是库存快照，不是本次获得物品，不触发首获提示。
                 item.main_item.is_new = False
                 item_tag = item.main_item.item_tag
