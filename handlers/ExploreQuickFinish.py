@@ -102,19 +102,16 @@ class Handler(PacketHandler):
             cost_item = cfg.get("quick_need_item", 0)
             cost_num = cfg.get("quick_need_item_count", 0)
             if cost_item and cost_num:
-                total = garden_state.consume_stack_item(
-                    session.player_id, cost_item, cost_num
-                )
-                if total is None:
+                pack = PackNotice(status=StatusCode.StatusCode_OK)
+                if not item_mgr.consume_items(
+                    session.player_id, [(cost_item, cost_num)], pack_notice=pack, session=session
+                ):
                     rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
                     garden_state.fill_explore_info(rsp.explore, req.explore_id, e)
                     session.send(
                         MsgId.ExploreQuickFinishRsp, rsp, packet_id
                     )  # 1823,1824
                     return
-                pack = PackNotice()
-                pack.status = StatusCode.StatusCode_OK
-                pack.items.add().CopyFrom(total)
             e["is_quick_finish"] = True
 
         rsp.status = StatusCode.StatusCode_OK

@@ -84,12 +84,13 @@ class Handler(PacketHandler):
             return
         cost = per_cost * rounds
         gain_exp = cost * Config.EXP_PER_VITALITY if req.is_sweep else 0
+        costs = [(cost_id, cost)]
 
         notice = PackNotice()
         notice.status = StatusCode.StatusCode_OK
         if not item_mgr.consume_items(
             session.player_id,
-            [(cost_id, cost)],
+            costs,
             pack_notice=notice,
             session=session,
         ):

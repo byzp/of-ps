@@ -1098,3 +1098,5 @@ class Config:
             31: ((110530501, 1),),
         },
     }
+    STAR_STONE_ITEM_ID = 102
+    DIAMOND_ITEM_ID = 108

@@ -495,7 +495,7 @@ def consume_items(player_id, cost_list, pack_notice=None, session=None):
     """扣除 [(item_id, num), ...]: 先整体校验后统一落库(要么全扣要么不扣)。
 
     同种物品多条会先合并。足够则扣除并返回 True(pack_notice 填扣除后总量);
-    任一不足返回 False 且不产生任何扣除。
+    星石不足时按1:1用菱石补差；任一不足返回 False 且不产生任何扣除。
     """
     with db.player_scope(player_id):
         return _consume_items(player_id, cost_list, pack_notice, session)
@@ -510,8 +510,17 @@ def _consume_items(player_id, cost_list, pack_notice, session):
     if not merged:
         return True
     with player_lock(player_id):
+        star_id, diamond_id = Config.STAR_STONE_ITEM_ID, Config.DIAMOND_ITEM_ID
+        if star_id in merged:
+            stars = min(merged[star_id], max(0, get_num(player_id, star_id)))
+            shortfall = merged[star_id] - stars
+            merged[star_id] = stars
+            if shortfall:
+                merged[diamond_id] = merged.get(diamond_id, 0) + shortfall
         details = {}
         for item_id, need in merged.items():
+            if not need:
+                continue
             raw = db.get_item_detail(player_id, item_id)
             if not raw:
                 return False
@@ -521,6 +530,8 @@ def _consume_items(player_id, cost_list, pack_notice, session):
                 return False
             details[item_id] = detail
         for item_id, need in merged.items():
+            if not need:
+                continue
             detail = details[item_id]
             detail.main_item.is_new = False
             detail.main_item.base_item.num -= need

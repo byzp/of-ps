@@ -84,7 +84,7 @@ class Handler(PacketHandler):
                                     ):
                                         continue
                                     _item_matched = True
-                                    cur_use = {}
+                                    costs = []
                                     currencies = (
                                         item_pool.get("shop_currency_item") or ()
                                     )
@@ -116,85 +116,17 @@ class Handler(PacketHandler):
                                                 cur = currency["price"] * req.buy_times
                                         else:
                                             cur = currency["price"] * req.buy_times
-                                        cur_t = db.get_item_detail(
-                                            session.player_id, currency_id
-                                        )
-                                        cur_item = ItemDetail()
-                                        if not cur_t:
-                                            make_item(
-                                                currency_id,
-                                                0,
-                                                session.player_id,
-                                                cur_item,
-                                            )
-                                        else:
-                                            cur_item.ParseFromString(cur_t)
-                                        num = cur_item.main_item.base_item.num
-                                        if (
-                                            num < cur and currency_id == 102
-                                        ):  # 使用菱石补齐星石
-                                            cur_t = db.get_item_detail(
-                                                session.player_id, 108
-                                            )
-                                            if not cur_t:
-                                                rsp.status = (
-                                                    StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                                                )
-                                                session.send(
-                                                    MsgId.ShopBuyRsp, rsp, packet_id
-                                                )
-                                                return
-                                            else:
-                                                item_t = ItemDetail()
-                                                item_t.ParseFromString(cur_t)
-                                                if (
-                                                    item_t.main_item.base_item.num + num
-                                                    < cur
-                                                ):
-                                                    rsp.status = (
-                                                        StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                                                    )
-                                                    session.send(
-                                                        MsgId.ShopBuyRsp, rsp, packet_id
-                                                    )
-                                                    return
-                                                else:
-                                                    item_t.main_item.base_item.num -= (
-                                                        cur - num
-                                                    )
-                                                    db.set_item_detail(
-                                                        session.player_id,
-                                                        item_t.SerializeToString(),
-                                                        108,
-                                                    )
-                                                    cur_item.main_item.base_item.num = (
-                                                        cur
-                                                    )
-                                                    rsp1.items.add().CopyFrom(item_t)
-                                        if cur_item.main_item.base_item.num < cur:
-                                            rsp.status = (
-                                                StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                                            )
-                                            session.send(
-                                                MsgId.ShopBuyRsp, rsp, packet_id
-                                            )
-                                            return
-                                        cur_item.main_item.base_item.num -= cur
-                                        cur_use[currency_id] = cur_item
-                                    # 没有 shop_currency_item 的格子是免费商品，
-                                    # 例如 Shop 400/grid 1 的礼包 6020010。
-                                    for k, v in cur_use.items():
-                                        db.set_item_detail(
-                                            session.player_id,
-                                            v.SerializeToString(),
-                                            k,
-                                            None,
-                                        )
-                                        rsp1.items.add().CopyFrom(v)
-                                        # 成就: 使用收集点购买(收集点货币 102/109)
-                                        if k in (102, 109):
+                                        costs.append((currency_id, cur))
+                                    if not item_mgr.consume_items(
+                                        session.player_id, costs, pack_notice=rsp1, session=session
+                                    ):
+                                        rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                                        session.send(MsgId.ShopBuyRsp, rsp, packet_id)
+                                        return
+                                    for currency_id in dict.fromkeys(currency_id for currency_id, _ in costs):
+                                        if currency_id in (102, 109):
                                             achieve_track.report(
-                                                session, "shop_collect_buy", match=k
+                                                session, "shop_collect_buy", match=currency_id
                                             )
                                     db.set_shop_purchase_count(session.player_id, grid_cfg["shop_pool_i_d"], limit_period, bought + req.buy_times)
                                     new_buy_times = bought + req.buy_times

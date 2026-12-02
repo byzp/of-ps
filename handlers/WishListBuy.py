@@ -5,16 +5,13 @@ from proto.net_pb2 import (
     WishListBuyReq,
     WishListBuyRsp,
     WishListBuyNotice,
-    ItemDetail,
     PackNotice,
-    EBagItemTag,
     StatusCode,
 )
 
 import utils.db as db
 from utils import item_mgr
 from utils.res_loader import res
-from utils.pb_create import make_item
 from server.scene_data import get_session
 
 
@@ -40,11 +37,8 @@ class Handler(PacketHandler):
 
         found = False
         pool_id = 0
-        # 仿 ShopBuy: 先全量校验并把扣减/发放暂存内存, 全部通过后再统一落库,
-        # 任何失败 return 都发生在第一笔写库之前, 避免多货币时白扣钱无法回滚
-        cur_use = {}  # currency_i_d -> 扣减后的买家货币 ItemDetail
-        gift_items = {}  # item_i_d -> 累加后的受赠好友普通物品 ItemDetail
-        gift_weapons = []  # (instance_id, ItemDetail) 武器/映像类
+        costs = []
+        rewards = []
         for grid in res["Shop"]["grid"]["datas"]:
             if grid.get("i_d") != shop_id:
                 continue
@@ -57,81 +51,22 @@ class Handler(PacketHandler):
                     found = True
                     pool_id = pool["i_d"]
                     for item_pool in pool.get("items", []):
-                        # 1. 校验买家货币, 扣减暂存(同种货币跨条目累计)
                         for currency in item_pool.get("shop_currency_item", []):
-                            # 缺省货币为金币(部分 Shop 条目无 currency_i_d)
-                            cur_id = currency.get("currency_i_d", 101)
-                            cur_item = cur_use.get(cur_id)
-                            if cur_item is None:
-                                cur_b = db.get_item_detail(session.player_id, cur_id)
-                                cur_item = ItemDetail()
-                                if not cur_b:
-                                    make_item(cur_id, 0, session.player_id, cur_item)
-                                else:
-                                    cur_item.ParseFromString(cur_b)
-                            price = currency["price"]
-                            have = cur_item.main_item.base_item.num
-                            if have < price:
-                                # 菱石补齐: 每 1 点缺口需 5 菱石(GameCoinBuy '102','5','1')
-                                shortfall = price - have
-                                diamonds = shortfall * 5
-                                if not item_mgr.consume_items(
-                                    session.player_id,
-                                    [(102, diamonds)],
-                                    pack_notice=buyer_notice,
-                                    session=session,
-                                ):
-                                    rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                                    session.send(MsgId.WishListBuyRsp, rsp, packet_id)
-                                    return
-                            else:
-                                cur_item.main_item.base_item.num -= price
-                                cur_use[cur_id] = cur_item
-                        # 2. 受赠好友的商品暂存(同种物品跨条目累计)
-                        item_id = item_pool["item_i_d"]
-                        gift = gift_items.get(item_id)
-                        if gift is None:
-                            item_b = db.get_item_detail(target_player_id, item_id)
-                            gift = ItemDetail()
-                            if not item_b:
-                                make_item(item_id, 0, target_player_id, gift)
-                            else:
-                                gift.ParseFromString(item_b)
-                        if gift.main_item.item_tag != EBagItemTag.EBagItemTag_Weapon:
-                            gift.main_item.base_item.num += item_pool["item_num"]
-                            gift_items[item_id] = gift
-                        else:
-                            # 武器/映像等实例类商品: 单独分配 instance_id 落库
-                            granted = item_mgr.grant_single_item(
-                                target_player_id,
-                                item_id,
-                                num=item_pool.get("item_num", 1),
-                                pack_notice=target_notice,
-                            )
-                            which = granted.main_item.WhichOneof("item")
-                            if which:
-                                inst = getattr(granted.main_item, which)
-                                if hasattr(inst, "instance_id") and inst.instance_id:
-                                    gift_weapons.append((inst.instance_id, granted))
+                            costs.append((currency.get("currency_i_d", 101), currency["price"]))
+                        rewards.append((item_pool["item_i_d"], item_pool.get("item_num", 1)))
 
         if not found:
             rsp.status = StatusCode.StatusCode_WISH_LIST_SHOP_ERR
             session.send(MsgId.WishListBuyRsp, rsp, packet_id)
             return
 
-        # 全部校验通过, 统一落库
-        for cur_id, cur_item in cur_use.items():
-            db.set_item_detail(session.player_id, cur_item.SerializeToString(), cur_id)
-            buyer_notice.items.add().CopyFrom(cur_item)
-        for item_id, gift in gift_items.items():
-            item_mgr.mark_new_item(target_player_id, gift)
-            db.set_item_detail(target_player_id, gift.SerializeToString(), item_id)
-            target_notice.items.add().CopyFrom(gift)
-        for instance_id, gift in gift_weapons:
-            db.set_item_detail(
-                target_player_id, gift.SerializeToString(), None, instance_id
-            )
-            target_notice.items.add().CopyFrom(gift)
+        if not item_mgr.consume_items(
+            session.player_id, costs, pack_notice=buyer_notice, session=session
+        ):
+            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+            session.send(MsgId.WishListBuyRsp, rsp, packet_id)
+            return
+        item_mgr.grant_items(target_player_id, rewards, pack_notice=target_notice)
 
         # 从好友心愿单移除该项, 并累计本周赠送次数
         rsp.week_send_count = db.complete_wish_purchase(

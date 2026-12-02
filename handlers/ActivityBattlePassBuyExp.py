@@ -5,13 +5,13 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     ActivityBattlePassBuyExpReq,
     ActivityBattlePassBuyExpRsp,
-    ItemDetail,
     PackNotice,
     StatusCode,
 )
 
 import utils.db as db
 from utils.res_loader import res
+from utils import item_mgr
 
 
 def _buy_exp_cfg():
@@ -39,22 +39,13 @@ class Handler(PacketHandler):
 
         currency_id, cost, add_exp = _buy_exp_cfg()
 
-        # 扣购买货币(不足回 ITEM_NOT_ENOUGH)
-        cur_item = ItemDetail()
-        cur_b = db.get_item_detail(session.player_id, currency_id)
-        if cur_b:
-            cur_item.ParseFromString(cur_b)
-        if cur_item.main_item.base_item.num < cost:
+        pack = PackNotice(status=StatusCode.StatusCode_OK)
+        if not item_mgr.consume_items(
+            session.player_id, [(currency_id, cost)], pack_notice=pack, session=session
+        ):
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             session.send(MsgId.ActivityBattlePassBuyExpRsp, rsp, packet_id)  # 2131,2132
             return
-        cur_item.main_item.base_item.num -= cost
-        db.set_item_detail(
-            session.player_id, cur_item.SerializeToString(), currency_id, None
-        )
-        pack = PackNotice()
-        pack.status = StatusCode.StatusCode_OK
-        pack.items.add().CopyFrom(cur_item)
 
         # BattlePass.battle_pass.battle_pass_level_ups 各级 exp 均为 1000,
         # 与 Config.BP_EXP_PER_LEVEL 一致; 战令经验持久化到 battle_pass_progress

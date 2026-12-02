@@ -5,6 +5,7 @@ from config import Config
 from proto.net_pb2 import IntervalQuickReq, IntervalQuickRsp, PackNotice, StatusCode
 import utils.garden_state as garden_state
 import utils.db as db
+from utils import item_mgr
 
 """
 # 快速完成自己的间隙 1837 1838
@@ -51,16 +52,13 @@ class Handler(PacketHandler):
             session.send(MsgId.IntervalQuickRsp, rsp, packet_id)
             return
         if cost_item and cost_num:
-            total = garden_state.consume_stack_item(
-                session.player_id, cost_item, cost_num
-            )
-            if total is None:
+            pack = PackNotice(status=StatusCode.StatusCode_OK)
+            if not item_mgr.consume_items(
+                session.player_id, [(cost_item, cost_num)], pack_notice=pack, session=session
+            ):
                 rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
                 session.send(MsgId.IntervalQuickRsp, rsp, packet_id)  # 1837,1838
                 return
-            pack = PackNotice()
-            pack.status = StatusCode.StatusCode_OK
-            pack.items.add().CopyFrom(total)
 
         rsp.status = StatusCode.StatusCode_OK
         info["finish_time"] = now

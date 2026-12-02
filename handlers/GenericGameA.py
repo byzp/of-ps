@@ -11,7 +11,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils.pb_create import make_item
+from utils import item_mgr
 from utils.dungeon_reward import sync_multiplier
 
 logger = logging.getLogger(__name__)
@@ -37,49 +37,12 @@ class Handler(PacketHandler):
             case 5:  # 解锁染色方案
                 rsp1 = PackNotice()
                 rsp1.status = StatusCode.StatusCode_OK
-                cur_t = db.get_item_detail(session.player_id, 102)
-                cur_item = ItemDetail()
-                if not cur_t:
-                    make_item(102, 0, session.player_id, cur_item)
-                else:
-                    cur_item.ParseFromString(cur_t)
-                num = cur_item.main_item.base_item.num
-                if num < 100:  # 使用菱石补齐星石
-                    cur_t = db.get_item_detail(session.player_id, 108)
-                    if not cur_t:
-                        rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                        session.send(MsgId.GenericGameARsp, rsp, packet_id)
-                        return
-                    else:
-                        item_t = ItemDetail()
-                        item_t.ParseFromString(cur_t)
-                        if item_t.main_item.base_item.num + num < 100:
-                            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                            session.send(MsgId.GenericGameARsp, rsp, packet_id)
-                            return
-                        else:
-                            item_t.main_item.base_item.num -= 100 - num
-                            db.set_item_detail(
-                                session.player_id,
-                                item_t.SerializeToString(),
-                                108,
-                            )
-                            cur_item.main_item.base_item.num = 0
-                            db.set_item_detail(
-                                session.player_id,
-                                cur_item.SerializeToString(),
-                                102,
-                            )
-                            rsp1.items.add().CopyFrom(item_t)
-                            rsp1.items.add().CopyFrom(cur_item)
-                else:
-                    cur_item.main_item.base_item.num -= 100
-                    db.set_item_detail(
-                        session.player_id,
-                        cur_item.SerializeToString(),
-                        102,
-                    )
-                    rsp1.items.add().CopyFrom(cur_item)
+                if not item_mgr.consume_items(
+                    session.player_id, [(102, 100)], pack_notice=rsp1, session=session
+                ):
+                    rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                    session.send(MsgId.GenericGameARsp, rsp, packet_id)
+                    return
                 outfit = ItemDetail()
                 outfit.ParseFromString(
                     db.get_item_detail(session.player_id, req.params[0].int_value)
