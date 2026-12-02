@@ -1,11 +1,11 @@
-from utils import achieve_track, dungeon_state, abyss_rank
+from utils import achieve_track, dungeon_state, abyss_rank, abyss_state
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 import threading
 import time
 
-from proto.net_pb2 import DungeonOperateReq, DungeonOperateRsp, StatusCode, DungeonData
+from proto.net_pb2 import DungeonOperateReq, DungeonOperateRsp, StatusCode, DungeonData, CHALLENGE
 
 import utils.db as db
 from utils.res_loader import res
@@ -38,7 +38,9 @@ class Handler(PacketHandler):
 
         rsp = DungeonOperateRsp()
         rsp.status = StatusCode.StatusCode_OK
-        abyss = dungeon_state.abyss_stage(session.dungeon[0]) is not None
+        stage = dungeon_state.abyss_stage(session.dungeon[0])
+        abyss = stage is not None
+        bonus_type = CHALLENGE if stage and stage.get("is_challenge_dungeon") else req.bonus_type
         if (
             abyss
             and session.dungeon[3] == 1
@@ -60,8 +62,8 @@ class Handler(PacketHandler):
         if abyss:
             mode = getattr(session, "abyss_bonus_type", None)
             if mode is None and req.operate_type == DungeonOperateReq.START:
-                session.abyss_bonus_type = req.bonus_type
-            elif mode != req.bonus_type:
+                session.abyss_bonus_type = bonus_type
+            elif mode != bonus_type:
                 session.abyss_bonus_type = -1
         if req.operate_type == DungeonOperateReq.DungeonOperateType.START:
             session.dungeon[1] = time.time()
@@ -91,14 +93,16 @@ class Handler(PacketHandler):
                 if rsp.consume_time < dg.last_finish_time or dg.last_finish_time == 0:
                     dg.last_finish_time = rsp.consume_time
                 db.set_dungeon(session.player_id, dg.dungeon_id, dg.SerializeToString())
-                if abyss and session.abyss_bonus_type == req.bonus_type:
-                    abyss_rank.record_time(session, req.bonus_type, rsp.consume_time)
+                if abyss and session.abyss_bonus_type == bonus_type:
+                    abyss_rank.record_time(session, bonus_type, rsp.consume_time)
 
         session.send(MsgId.DungeonOperateRsp, rsp, packet_id)
         if req.operate_type == DungeonOperateReq.DungeonOperateType.END and rsp.star:
 
             # 评价星数是累计型成就，按本次结算实际星数增加。
             achieve_track.report(session, "dungeon_rating", amount=rsp.star)
+        if abyss and req.operate_type == DungeonOperateReq.END and session.dungeon[3] != 0:
+            abyss_state.sync_dungeon_progress(session, session.dungeon[0])
 
     def _start_after_protection(self, session, pending):
         # 等待不占包处理线程；退出、重试、重新切队或断线后丢弃旧回调。

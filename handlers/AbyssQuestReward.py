@@ -3,8 +3,7 @@ from network.msg_id import MsgId
 
 from proto.net_pb2 import AbyssQuestRewardReq, AbyssQuestRewardRsp, StatusCode
 
-from utils.res_loader import res
-from utils import item_mgr
+from utils import abyss_state, dungeon_state, item_mgr
 from utils.reward_resolver import resolve_reward
 import utils.db as db
 
@@ -26,41 +25,26 @@ def _player_level(player_id):
 @packet_handler(MsgId.AbyssQuestRewardReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with dungeon_state.player_lock(session.player_id):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = AbyssQuestRewardReq()
         req.ParseFromString(data)
 
         rsp = AbyssQuestRewardRsp()
 
-        # abyss_season.i_d -> season_achieve 表 i_d -> 条目 achieve_i_d == condition_id
-        reward_id = None
-        _ab = res.get("Abyss") if isinstance(res.get("Abyss"), dict) else {}
-        _seasons = (
-            _ab.get("abyss_season", {}).get("datas")
-            if isinstance(_ab.get("abyss_season"), dict)
-            else None
-        )
-        _achieves = (
-            _ab.get("season_achieve", {}).get("datas")
-            if isinstance(_ab.get("season_achieve"), dict)
-            else None
-        )
-        achieve_table_id = None
-        if isinstance(_seasons, (list, tuple)):
-            for s in _seasons:
-                if isinstance(s, dict) and s.get("i_d") == req.season_id:
-                    achieve_table_id = s.get("season_achieve")
-                    break
-        if isinstance(_achieves, (list, tuple)):
-            for entry in _achieves:
-                if isinstance(entry, dict) and entry.get("i_d") == achieve_table_id:
-                    for g in entry.get("season_achieve_group_info") or ():
-                        if g.get("achieve_i_d") == req.condition_id:
-                            reward_id = g.get("reward_i_d")
-                            break
-                    break
+        reward_id = next((row.get("reward_i_d") for row in abyss_state.reward_rows(req.season_id)
+                          if row["achieve_i_d"] == req.condition_id), None)
 
         if reward_id is None:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.AbyssQuestRewardRsp, rsp, packet_id)
+            return
+
+        progress = abyss_state.sync_progress(session, req.season_id).get(req.condition_id)
+        if progress is None or progress[0] < progress[1]:
+            rsp.status = StatusCode.StatusCode_FAIL
             session.send(MsgId.AbyssQuestRewardRsp, rsp, packet_id)
             return
 
@@ -78,3 +62,4 @@ class Handler(PacketHandler):
         )
 
         session.send(MsgId.AbyssQuestRewardRsp, rsp, packet_id)  # 2113,2114
+        abyss_state.sync_progress(session, req.season_id)

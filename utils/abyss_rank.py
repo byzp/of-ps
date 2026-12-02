@@ -116,7 +116,12 @@ def record_time(session, bonus_type, consume_time):
         if isinstance(group, dict) and group.get("dungeon_i_d") == dungeon_id
     )
     group = next(groups, None)
-    if group is None or bool(group.get("is_challenge_dungeon")) != (bonus_type == pb.CHALLENGE):
+    if group is None:
+        return
+    # 挑战副本的类别由资源表决定，客户端计时包可能仍携带普通难度标记。
+    if group.get("is_challenge_dungeon"):
+        bonus_type = pb.CHALLENGE
+    elif bonus_type == pb.CHALLENGE:
         return
     if db.save_abyss_best_time(session.player_id, dungeon_id, bonus_type, consume_time):
         sync_online()

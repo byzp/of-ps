@@ -22,7 +22,7 @@ from proto.net_pb2 import (
 from utils import quest_track as _quest_track
 from utils import activity_state, flag_state, scene_progress
 from utils.refresh import day_index
-from utils.res_loader import res
+from utils.res_loader import res, table_rows
 
 log = logging.getLogger("achieve_track")
 
@@ -286,7 +286,16 @@ def _add_rows(session, ctype, amount=1, match=None):
     if not rows:
         return
     pid = session.player_id
+    # 深渊评价奖励按各关最佳评价之和判定，由 abyss_state 同步，不能刷本累加。
+    abyss_rating_ids = {
+        row["i_d"] for row in table_rows("Achieve", "achieve")
+        if isinstance(row, dict) and row.get("i_d")
+        and row.get("new_function_of_achievement") == 16
+        and row.get("new_achieve_condition") == 58
+    } if ctype == 58 else ()
     for aid, param, target in rows:
+        if aid in abyss_rating_ids:
+            continue
         if param and not _matches_param(ctype, aid, param, match):
             continue
         cur = progress(pid, aid)
