@@ -8,12 +8,10 @@ from utils.res_loader import res
 
 
 def day_index(now=None):
-    """当前游戏日序号(以凌晨 4 点为界)"""
-    dt = time.localtime(now if now is not None else time.time())
-    days = (
-        int(time.mktime((dt.tm_year, dt.tm_mon, dt.tm_mday, 0, 0, 0, 0, 0, 0))) // 86400
-    )
-    return days if dt.tm_hour >= Config.DAY_RESET_HOUR else days - 1
+    """当前游戏日序号，按配置的固定 UTC 时差及每日刷新小时计算。"""
+    now = time.time() if now is None else now
+    offset = (Config.SERVER_TIMEZONE_UTC_OFFSET_HOURS - Config.DAY_RESET_HOUR) * 3600
+    return int((now + offset) // 86400)
 
 
 def moon_spot_ttl_ms():

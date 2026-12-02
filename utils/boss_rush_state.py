@@ -8,7 +8,7 @@ import time
 from config import Config
 from network.msg_id import MsgId
 from proto.net_pb2 import BossRushInfo, QuestNotice, QuestStatus, StatusCode
-from utils import achieve_track, db, dungeon_state, item_mgr, mail_rewards, pb_create, world_level
+from utils import achieve_track, db, dungeon_state, item_mgr, mail_rewards, pb_create, refresh, world_level
 from utils.equipment_pool import random_equipment_ids
 from utils.res_loader import find_row, table_rows
 from utils.reward_resolver import resolve_reward
@@ -185,9 +185,8 @@ def settle_pending_rewards(session):
 
 
 def refresh_tickets(session, season, now=None):
-    """每日5点重置凭证为配置数量，日内不追加或恢复已消耗的凭证。"""
-    date = datetime.fromtimestamp(time.time() if now is None else now)
-    day = date.toordinal() - (date.hour < Config.BOSS_RUSH_TICKET_RESET_HOUR)
+    """按统一游戏日重置凭证为配置数量，日内不追加或恢复已消耗的凭证。"""
+    day = refresh.day_index(now)
     item_id, count = season.get("battle_cost_item"), season.get("cost_item_recover")
     if not item_id or not isinstance(count, int) or count < 0:
         return
