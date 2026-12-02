@@ -10,7 +10,6 @@ from proto.net_pb2 import (
     StatusCode,
     PackNotice,
 )
-from utils.res_loader import res
 from utils import item_mgr
 import utils.db as db
 from utils import achieve_track
@@ -18,18 +17,18 @@ from utils import supply_box
 
 """
 # 补给箱领奖 1893 1894
-刷新间隔(已对表验证): GlobalConfig key=SupplyBox_Random_Time values=('10','30'),
-单位分钟, 下次可领时间取 10-30 分钟随机, 持久化于 players.supply_box_next。
-注: 奖励内容无表可查 —— 已查 GlobalConfig 全部 316 个键、Treasure.json、
-TreasureBox.json、QuickObtaining.json、RandomEvent.json 及全资源目录 supply
-关键字均无补给箱奖励配置(应在服务端私有配置, 未随客户端资源下发),
-维持金币101 x1000 占位。
+每5-30分钟生成一轮50-100金币，未领取轮次累计；每次领取10%概率给1-3星石。
+下次生成时间持久化于players.supply_box_next，从上一轮时间继续推进。
 """
 
 
 @packet_handler(MsgId.SupplyBoxRewardReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with item_mgr.player_lock(session.player_id):
+            self._reward(session, data, packet_id)
+
+    def _reward(self, session, data, packet_id):
         req = SupplyBoxRewardReq()
         req.ParseFromString(data)
 
@@ -46,15 +45,22 @@ class Handler(PacketHandler):
             return
 
         pack = PackNotice(status=StatusCode.StatusCode_OK)
+        coins = 0
+        while next_ts <= now:
+            coins += random.randint(*Config.SUPPLY_BOX_COIN_COUNT)
+            next_ts += supply_box.interval_seconds()
+        rewards = [(Config.SUPPLY_BOX_COIN_ITEM_ID, coins)]
+        if random.random() < Config.SUPPLY_BOX_STAR_CHANCE:
+            rewards.append((Config.STAR_STONE_ITEM_ID, random.randint(*Config.SUPPLY_BOX_STAR_COUNT)))
         with achieve_track.batch(session):
             item_mgr.grant_items(
                 session.player_id,
-                [(Config.SUPPLY_BOX_COIN_ITEM_ID, Config.SUPPLY_BOX_COIN_COUNT)],
+                rewards,
                 rsp_items=rsp.items,
                 pack_notice=pack,
                 session=session,
             )
-            rsp.next_reward_time = now + supply_box.interval_seconds()
+            rsp.next_reward_time = next_ts
             db.set_supply_box_next(session.player_id, rsp.next_reward_time)
             achieve_track.report(session, "supply_box")
             session.send(MsgId.SupplyBoxRewardRsp, rsp, packet_id)
