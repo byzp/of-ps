@@ -14,6 +14,11 @@ def day_index(now=None):
     return int((now + offset) // 86400)
 
 
+def week_index(now=None):
+    """游戏周序号；星期与游戏日一起在配置的刷新时刻切换。"""
+    return (day_index(now) + 3 - Config.WEEK_RESET_WEEKDAY) // 7
+
+
 def moon_spot_ttl_ms():
     """祈愿石信标存活期 MoonSpot.moon_spot.recycle_seconds"""
     row = res["MoonSpot"]["moon_spot"]["datas"][0]

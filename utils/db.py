@@ -483,8 +483,8 @@ def init_player(player_id):
     # 跳过任务
     if Config.SKIP_QUESTS:
         for quest in res["Quest"]["quest"]["datas"]:
-            if quest.get("new_type") == 2:
-                continue  # 地图事件由持久化名额生成。
+            if quest.get("new_type") in (2, 4):
+                continue  # 地图事件及兼职由各自的持久化名额生成。
             tmp = Quest()
             tmp.quest_id = quest["i_d"]
             if quest.get("condition_set_group_i_d", 0):
@@ -3078,6 +3078,28 @@ def set_map_event_quest(player_id, scene_id, slot, quest_id, day):
 
 def delete_map_event_quest(player_id, scene_id, slot):
     _delete("map_event_quests", {"player_id": player_id, "scene_id": scene_id, "slot": slot})
+
+
+def get_part_time_quests(player_id):
+    return db.execute(
+        "SELECT slot,quest_id,week FROM part_time_quests WHERE player_id=? ORDER BY slot", (player_id,),
+    ).fetchall()
+
+
+def set_part_time_quest(player_id, slot, quest_id, week):
+    _put("part_time_quests", {"player_id": player_id, "slot": slot}, {"quest_id": quest_id, "week": week})
+
+
+def delete_part_time_quest(player_id, slot):
+    _delete("part_time_quests", {"player_id": player_id, "slot": slot})
+
+
+def get_part_time_bonus_counts(player_id, week):
+    return dict(_rows("part_time_bonus_counts", ("multiplier", "count"), {"player_id": player_id, "week": week}))
+
+
+def add_part_time_bonus_count(player_id, week, multiplier):
+    return _add("part_time_bonus_counts", {"player_id": player_id, "week": week, "multiplier": multiplier}, "count", 1)
 
 
 @operation

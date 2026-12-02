@@ -3,7 +3,7 @@ import time
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 from proto.net_pb2 import PlayerPingReq, PlayerPingRsp, StatusCode
-from utils import event_quests
+from utils import event_quests, part_time_quests
 
 
 @packet_handler(MsgId.PlayerPingReq)
@@ -20,3 +20,4 @@ class Handler(PacketHandler):
         session.send(MsgId.PlayerPingRsp, rsp, packet_id)
         if getattr(session, "logged_in", False):
             event_quests.refresh_tasks(session)
+            part_time_quests.refresh_tasks(session)

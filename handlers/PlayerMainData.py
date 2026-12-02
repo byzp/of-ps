@@ -30,7 +30,7 @@ import utils.db as db
 from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
-from utils import quest_track, event_quests
+from utils import quest_track, event_quests, part_time_quests
 from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
@@ -91,6 +91,9 @@ class Handler(PacketHandler):
         # 祈愿开放后登录也恢复当天任务；跨日换组在读取任务列表之前完成。
         daily_tasks = quest_track.start_daily_tasks(session)
         event_quests.refresh_tasks(session, force=True, send=False)
+        part_time_quests.refresh_tasks(session, force=True, send=False)
+        part_time_quests.fill_bonus_info(player_id, rsp.quest_detail.daily_quest_bonus_week_left)
+        part_time_quests.fill_bonus_info(player_id, rsp.quest_detail.daily_quest_bonus_day_left)
         rsp.quest_detail.random_quest_bonus_left.CopyFrom(RandomQuestBonus())
         for quest in db.get_quest(session.player_id):
             tmp = rsp.quest_detail.quests.add()

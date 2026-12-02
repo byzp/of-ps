@@ -10,7 +10,7 @@ from proto.net_pb2 import (
 
 from utils.res_loader import res
 import utils.db as db
-from utils import quest_track, event_quests
+from utils import quest_track, event_quests, part_time_quests
 
 
 @packet_handler(MsgId.AcceptQuestReq)
@@ -19,12 +19,13 @@ class Handler(PacketHandler):
         req = AcceptQuestReq()
         req.ParseFromString(data)
 
-        task_service = event_quests if event_quests.is_event(req.quest_id) else None
+        task_service = (event_quests if event_quests.is_event(req.quest_id) else
+                        part_time_quests if part_time_quests.is_part_time(req.quest_id) else None)
         if task_service is not None:
             task_service.refresh_tasks(session, force=True)
             rsp = AcceptQuestRsp()
             blob = db.get_quest(session.player_id, req.quest_id)
-            expected_type = EQuestType.EQuestType_SideQuest
+            expected_type = EQuestType.EQuestType_SideQuest if task_service is event_quests else EQuestType.EQuestType_DailyQuest
             if req.quest_type != expected_type or not blob or not task_service.is_active(session.player_id, req.quest_id):
                 rsp.status = StatusCode.StatusCode_BAD_REQ
             else:

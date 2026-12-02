@@ -15,7 +15,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils.res_loader import res
-from utils import achieve_track, event_quests, item_mgr
+from utils import achieve_track, event_quests, item_mgr, part_time_quests
 from utils.reward_resolver import resolve_reward
 
 
@@ -201,7 +201,8 @@ class Handler(PacketHandler):
             return
 
         map_event = event_quests.is_event(req.quest_id)
-        task_service = event_quests if map_event else None
+        part_time = part_time_quests.is_part_time(req.quest_id)
+        task_service = event_quests if map_event else part_time_quests if part_time else None
         if task_service is not None:
             task_service.refresh_tasks(session, force=True)
 
@@ -247,6 +248,12 @@ class Handler(PacketHandler):
             return
 
         reward_list = resolve_reward(quest_cfg.get("reward"), level)
+        if part_time:
+            if not part_time_quests.claim_bonus(session.player_id, quest):
+                rsp.status = StatusCode.StatusCode_FAIL
+                session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
+                return
+            reward_list = [(item_id, count * quest.bonus_times) for item_id, count in reward_list]
         if quest.complete_count == 0:
             # 首次完成额外奖励 Quest.quest.first_reward
             reward_list = reward_list + resolve_reward(

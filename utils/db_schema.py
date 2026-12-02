@@ -642,6 +642,25 @@ CREATE TABLE IF NOT EXISTS map_event_quests (
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS part_time_quests (
+    player_id INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    quest_id INTEGER NOT NULL,
+    week INTEGER NOT NULL,
+    PRIMARY KEY (player_id, slot),
+    UNIQUE (player_id, quest_id),
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS part_time_bonus_counts (
+    player_id INTEGER NOT NULL,
+    week INTEGER NOT NULL,
+    multiplier INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (player_id, week, multiplier),
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS daily_task_entries (
     player_id INTEGER NOT NULL,
     day INTEGER NOT NULL,

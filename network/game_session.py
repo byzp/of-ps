@@ -87,6 +87,7 @@ class GameSession:
         "abyss_rank",
         "quests",
         "event_quest_day",
+        "part_time_week",
         "running",
         "verified",
         "logged_in",
@@ -147,6 +148,7 @@ class GameSession:
         self.abyss_rank = 0
         self.quests = {}
         self.event_quest_day = None
+        self.part_time_week = None
 
         self.running = True
         self.verified = False
