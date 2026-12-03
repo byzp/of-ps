@@ -131,6 +131,8 @@ def save(session, data):
         for aid in ids
     )
     db.set_dungeon(session.player_id, data.dungeon_id, data.SerializeToString())
+    from utils import manual_state
+    manual_state.notify(session, data.dungeon_id)
 
 
 def record_monster(session, monster_index, monster_id, monster_tag):

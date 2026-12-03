@@ -11,7 +11,7 @@ from proto.net_pb2 import (
     RewardStatus,
 )
 
-from utils import achieve_track, flag_state
+from utils import achieve_track, flag_state, manual_state
 import utils.db as db
 
 """
@@ -54,10 +54,7 @@ class Handler(PacketHandler):
             # 秘境发现不算景点)
             achieve_track.scenic(session, req.flag_id)
 
-        rsp.flag.flag_id = req.flag_id
-        rsp.flag.status = (
-            RewardStatus.Reward
-            if str(req.flag_id) in db.get_claimed(session.player_id, "manual_flag")
-            else RewardStatus.NotReward
-        )
+        manual_state.fill_flag(session.player_id, rsp.flag, req.flag_id)
         session.send(MsgId.ManualFlagUnlockRsp, rsp, packet_id)
+        if is_new_flag:
+            manual_state.notify(session)

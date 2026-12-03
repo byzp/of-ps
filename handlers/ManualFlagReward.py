@@ -10,7 +10,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr, achieve_track
+from utils import item_mgr, achieve_track, manual_state
 from utils.manual_res import iter_flags, flag_reward_list
 
 """
@@ -43,7 +43,9 @@ class Handler(PacketHandler):
 
         rsp.flag.flag_id = req.flag_id
         rsp.flag.status = RewardStatus.Reward
-        rsp.flag.dungeon_task_finish_num = 0
+        rsp.flag.dungeon_task_finish_num = manual_state.task_counts(
+            session.player_id, [req.flag_id]
+        )[req.flag_id]
 
         # 原子去重(claimed_rewards 表持久化, ManualList 读同一系统)
         if not db.try_claim(session.player_id, "manual_flag", req.flag_id):
@@ -66,5 +68,6 @@ class Handler(PacketHandler):
                 session=session,
             )
             session.send(MsgId.ManualFlagRewardRsp, rsp, packet_id)
+            manual_state.notify(session)
             if pack.items:
                 session.send(MsgId.PackNotice, pack, 0)
