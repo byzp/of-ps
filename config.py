@@ -163,11 +163,14 @@ class Config:
     WORLD_EQUIPMENT_LEVEL_CAPS = (39, 49, 59, 79, 89, 100)
     WORLD_EQUIPMENT_HIGH_QUALITY_BONUS = (0, 0.19, 0.36, 0.52, 0.67, 0.80)
     TEAM_WEAPON_DROP_RATE = 0.4
-    # 每日掉落率以百分数下发；按统一游戏日清零计数。
+    # 内部疲劳额度按百分数计算；客户端至多显示100%，统一游戏日恢复。
     DROP_RATE_DEFAULT = 100
     DROP_RATE_MINIMUM = 10
-    TREASURE_DROP_RATE_FREE_OPENS = 33
-    KILL_DROP_RATE_STEP_KILLS = 20
+    TREASURE_DROP_RATE_MAXIMUM = 133
+    KILL_DROP_RATE_MAXIMUM = 200
+    # Monster.new_tag：普通、精英、首领；只在实际掉落时扣减。
+    KILL_DROP_RATE_COSTS = {1: 1, 2: 5, 3: 10}
+    LUCKY_DROP_RATE_COST = 1
     # 菲在40%队伍分支中的份额回归完全随机武器。
     UNIVERSAL_WEAPON_CHARACTER_ID = 101001
 

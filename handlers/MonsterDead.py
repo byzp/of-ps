@@ -52,7 +52,8 @@ class Handler(PacketHandler):
         rsp = MonsterDeadRsp()
         rsp.status = StatusCode.StatusCode_OK
         rsp.monster_index = req.monster_index
-        rates = drop_rates.record_kill(session.player_id)
+        rates = drop_rates.rates(session.player_id)
+        monster_tag = _monster_tag(req.monster_id)
 
         reward_id = _monster_reward_id(req.monster_id)
         world_level = db.get_players_info(session.player_id, "world_level")[0]
@@ -72,10 +73,12 @@ class Handler(PacketHandler):
         if not reward_id and world_drops:
             drops = monster_loot.roll(session.player_id, player_level, world_level, active_team(session.player_id, session))
         drops = drop_rates.filter_items(drops, rates[0])
+        if drops:
+            rates = drop_rates.record_kill(session.player_id, monster_tag)
 
         with achieve_track.batch(session):
             dungeon_state.record_monster(
-                session, req.monster_index, req.monster_id, _monster_tag(req.monster_id)
+                session, req.monster_index, req.monster_id, monster_tag
             )
             # 成就: 击杀事件一次上报, 模块内部扫表记录该怪的全部讨伐/排除成就
             # (讨伐1/4/6 + 全局86 + 按世界106)，副本41/42由点位事件匹配。
@@ -83,7 +86,7 @@ class Handler(PacketHandler):
                 session,
                 "kill",
                 match=req.monster_id,
-                monster_tag=_monster_tag(req.monster_id),
+                monster_tag=monster_tag,
             )
             if drops:
                 # 击杀只生成待领取掉落；实例号在此分配，领取时才入包。
@@ -102,7 +105,8 @@ class Handler(PacketHandler):
                 and db.has_unlock_function(
                     session.player_id, Config.DAILY_TASK_UNLOCK_FUNCTION_ID
                 )
-                and random.random() < Config.MOON_KILL_REWARD_CHANCE * rates[0] / Config.DROP_RATE_DEFAULT
+                and random.random() < Config.MOON_KILL_REWARD_CHANCE
+                * min(Config.DROP_RATE_DEFAULT, rates[0]) / Config.DROP_RATE_DEFAULT
             ):
                 # 直接入包的祈愿碎片与等待拾取的装备掉落彼此独立。
                 notice = MoonQuestGamePlayRewardNotice(

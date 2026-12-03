@@ -3073,7 +3073,7 @@ def get_drop_counts(player_id, day):
 
 
 def add_drop_counts(player_id, day, *, kills=0, treasures=0):
-    """新游戏日同时重置两种计数，再原子增加本次次数并返回计数。"""
+    """新游戏日重置；kills累计击杀掉率扣减点数，treasures累计新开箱数。"""
     return db.execute(
         "INSERT INTO player_drop_counts(player_id,day,kill_count,treasure_count) VALUES(?,?,?,?) "
         "ON CONFLICT(player_id) DO UPDATE SET day=excluded.day,"

@@ -1,4 +1,4 @@
-from utils import achieve_track, battle_rewards, dungeon_state
+from utils import achieve_track, battle_rewards, drop_rates, dungeon_state
 
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
@@ -62,9 +62,12 @@ class Handler(PacketHandler):
             db.set_dynamic_chest(session.player_id, index, Config.BATTLE_TREASURE_BOX_ID)
             rsp.dynamic_treasure_box_base_info.box_id = Config.BATTLE_TREASURE_BOX_ID
             rsp.dynamic_treasure_box_base_info.index = index
+            # 幸运遭遇战实际掉出动态箱时额外扣击杀额度；开箱和重发结算不重复扣。
+            rates = drop_rates.record_lucky_drop(session.player_id)
             battle_rewards.grant_character_exp(session, "encounter", req.encounter_id)
         session.send(MsgId.BattleEncounterStateUpdateRsp, rsp, packet_id)
         if first:
+            drop_rates.sync(session, rates)
             # 成就: 完成遭遇战(按世界/场景计数 + 获胜 + 指定坐标清除灰物,
             # 事件层归族; 主线任务条件由 achieve_track->quest_track 推进)
             with achieve_track.batch(session):
