@@ -4,13 +4,14 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     PetDecomposeReq,
     PetDecomposeRsp,
+    ChangePetRsp,
     PackNotice,
     StatusCode,
     ItemDetail,
 )
 
 import utils.db as db
-from utils import item_mgr
+from utils import item_mgr, player_effects
 from utils.res_loader import res
 from utils.pb_create import make_item
 
@@ -52,6 +53,11 @@ class Handler(PacketHandler):
                                 break
                     break
         db.delete_instance_items(session.player_id, pets)
+        equipped = db.get_players_info(session.player_id, "pet_instance_id")[0]
+        if equipped and equipped in pets:
+            db.set_players_info(session.player_id, "pet_instance_id", 0)
+            session.send(MsgId.ChangePetRsp, ChangePetRsp(status=StatusCode.StatusCode_OK), 0)
+            player_effects.refresh_player(session.player_id, session)
 
         for item_id, total_num in reward_items.items():
             existing = db.get_item_detail(session.player_id, item_id)

@@ -15,7 +15,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr
+from utils import item_mgr, player_effects
 from server.scene_data import up_scene_action
 from utils.res_loader import res
 
@@ -121,7 +121,7 @@ class Handler(PacketHandler):
         db.set_character(session.player_id, req.char_id, chr.SerializeToString())
 
         del session.temp_pack[idx - 1]
-        rsp.temp_pack.max_size = Config.TEMP_PACK_MAX
+        rsp.temp_pack.max_size = player_effects.capacity(session)
         new_pack = []
         for i, (iid, blob2) in enumerate(session.temp_pack):
             tmp_item = ItemDetail()

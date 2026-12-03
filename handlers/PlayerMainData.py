@@ -31,6 +31,7 @@ from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
 from utils import quest_track, event_quests, drop_rates, part_time_quests, character_birthday
+from utils import player_ability, player_effects
 from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
@@ -43,6 +44,8 @@ logger = logging.getLogger(__name__)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         player_id = session.player_id
+        player_ability.restore_effect_items(player_id)
+        player_effects.recalculate(session, notify=False)
         character_birthday.for_player(session)
 
         rsp = PlayerMainDataRsp()
@@ -192,6 +195,10 @@ class Handler(PacketHandler):
         db.set_players_info(session.player_id, "last_login_time", now_ms)
 
         items_data = db.get_item_detail(session.player_id)
+        session.send(MsgId.PackNotice, PackNotice(
+            status=StatusCode.StatusCode_OK,
+            temp_pack_max_size=session.temp_pack_max_size,
+        ), 0)
         if items_data:
             items_by_tag = {}
 
@@ -208,7 +215,6 @@ class Handler(PacketHandler):
             for item_tag, items_in_tag in items_by_tag.items():
                 rsp = PackNotice()
                 rsp.status = StatusCode.StatusCode_OK
-                # rsp.temp_pack_max_size = TEMP_PACK_MAX
                 for item in items_in_tag:
                     rsp.items.add().CopyFrom(item)
                 session.send(

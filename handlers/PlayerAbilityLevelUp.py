@@ -72,12 +72,7 @@ class Handler(PacketHandler):
         cost_item = cost_cfg.get("cost_item_i_d", 0)
         cost_count = cost_cfg.get("cost_count", 0)
         costs = [(cost_item, cost_count)] if cost_item and cost_count else []
-        previous = next(
-            (info for info in level_info if isinstance(info, dict) and info.get("level") == cur_level), None
-        )
-        if previous and previous.get("reward_item_i_d"):
-            # 等级效果互相替换，不能把1级与2级的数值道具同时留在背包。
-            costs.append((previous["reward_item_i_d"], 1))
+        # 官服每级的效果道具累计生效，升级不能删除前一级奖励。
         notice = None
         if costs:
             notice = PackNotice()
@@ -104,7 +99,7 @@ class Handler(PacketHandler):
         rsp.ability.ability_id = req.ability_id
         rsp.ability.level = new_level
 
-        # 等级只是展示进度；真正的能力数值来自该等级reward_item_i_d。
+        # 本级reward_item_i_d与已获得的各级效果共同生效。
         if cost_cfg.get("reward_item_i_d"):
             if notice is None:
                 notice = PackNotice(status=StatusCode.StatusCode_OK)

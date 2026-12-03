@@ -12,7 +12,7 @@ from proto.net_pb2 import (
     TreasureBoxState_Open,
 )
 import utils.db as db
-from utils import item_mgr, achieve_track, dungeon_state
+from utils import item_mgr, achieve_track, dungeon_state, player_effects
 from utils import treasure_box as tb_idx
 from utils.dungeon_reward import material_dungeon
 
@@ -54,7 +54,7 @@ class Handler(PacketHandler):
             session.send(MsgId.TreasureBoxPickupRsp, rsp, packet_id)
             return
         inst_n = sum(item_mgr.needs_temp_pack(item) for item in picks)
-        if len(session.temp_pack) + inst_n > Config.TEMP_PACK_MAX:
+        if inst_n and len(session.temp_pack) + inst_n > player_effects.capacity(session):
             rsp.status = StatusCode.StatusCode_Temp_Pack_Is_Full
             session.send(MsgId.TreasureBoxPickupRsp, rsp, packet_id)
             return

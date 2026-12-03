@@ -9,7 +9,7 @@ from proto.net_pb2 import (
     ItemDetail,
 )
 
-from utils import item_mgr
+from utils import item_mgr, player_effects
 
 
 @packet_handler(MsgId.TempPackSortReq)
@@ -29,7 +29,7 @@ class Handler(PacketHandler):
             entries.append((instance_id, item))
         entries.sort(key=lambda e: e[1].main_item.item_id)
 
-        rsp.temp_pack.max_size = Config.TEMP_PACK_MAX
+        rsp.temp_pack.max_size = player_effects.capacity(session)
         new_pack = []
         for i, (instance_id, item) in enumerate(entries):
             item.main_item.temp_pack_index = i + 1

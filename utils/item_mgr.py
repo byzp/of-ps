@@ -16,7 +16,7 @@ from proto.net_pb2 import (
 from network.msg_id import MsgId
 
 import utils.db as db
-from utils import achieve_track, action_unlock, chat_expression, player_ability
+from utils import achieve_track, action_unlock, chat_expression, player_ability, player_effects
 from utils import pb_create
 from utils.res_loader import res
 
@@ -281,6 +281,7 @@ def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipmen
         player_ability.unlock_items(player_id, [item_id])
     if num > 0:
         action_unlock.notify_granted(player_id, [item_id])
+        player_effects.items_changed(player_id, [item_id])
     return detail
 
 
@@ -429,6 +430,7 @@ def _grant_items(player_id, reward_list, rsp_items, pack_notice, session, unlock
     action_unlock.notify_granted(
         player_id, (item_id for item_id, num in reward_list if num > 0), session,
     )
+    player_effects.items_changed(player_id, (iid for iid, num in reward_list if num > 0), session)
     return totals
 
 
@@ -538,6 +540,7 @@ def _consume_items(player_id, cost_list, pack_notice, session):
             db.set_item_detail(player_id, detail.SerializeToString(), item_id, None)
             if pack_notice is not None:
                 pack_notice.items.add().CopyFrom(detail)
+    player_effects.items_changed(player_id, (iid for iid, num in merged.items() if num > 0), session)
     if session is not None:
         for item_id, num in cost_list:
             if item_id == 101 and num > 0:

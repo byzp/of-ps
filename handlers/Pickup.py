@@ -12,7 +12,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import achieve_track, item_mgr
+from utils import achieve_track, item_mgr, player_effects
 
 
 @packet_handler(MsgId.PickupReq)
@@ -47,7 +47,7 @@ class Handler(PacketHandler):
             item.ParseFromString(remaining[index])
             picks.append(item)
         instances = sum(item_mgr.needs_temp_pack(item) for item in picks)
-        if len(session.temp_pack) + instances > Config.TEMP_PACK_MAX:
+        if instances and len(session.temp_pack) + instances > player_effects.capacity(session):
             rsp.status = StatusCode.StatusCode_Temp_Pack_Is_Full
             session.send(MsgId.PickupRsp, rsp, packet_id)
             return

@@ -175,7 +175,8 @@ class Config:
     UNIVERSAL_WEAPON_CHARACTER_ID = 101001
 
     # 背包、快速获取与体力精力
-    TEMP_PACK_MAX = 30
+    # 临时背包基础格子数；星云树增加固定格子后再应用宠物百分比。
+    TEMP_PACK_BASE_MAX = 30
     # 物品实例对应的 protobuf 字段名。
     ITEM_MGR_INSTANCE_FIELDS = ("weapon", "poster", "armor", "pet", "furniture")
     # 按实例管理的物品标签。

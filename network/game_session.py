@@ -69,6 +69,8 @@ class GameSession:
         "scene_player",
         "seated_chair",
         "temp_pack",
+        "temp_pack_max_size",
+        "pet_box_coin_rate",
         "pos",
         "drop_items",
         "drop_lock",
@@ -132,6 +134,8 @@ class GameSession:
         self.scene_player = ScenePlayer()
         self.seated_chair = None
         self.temp_pack = []
+        self.temp_pack_max_size = None
+        self.pet_box_coin_rate = 0
         self.pos = {}
         self.drop_items = {}
         self.drop_lock = threading.RLock()

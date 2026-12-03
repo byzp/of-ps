@@ -16,7 +16,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import achieve_track, drop_rates, dungeon_state
+from utils import achieve_track, drop_rates, dungeon_state, player_effects
 from utils import treasure_box as tb_idx
 from utils.dungeon_reward import (
     material_dungeon,
@@ -181,6 +181,7 @@ class Handler(PacketHandler):
                         box_items.extend(
                             _make_box_extra(item_id, count, session.player_id)
                         )
+            player_effects.apply_box_coins(session, box_items)
             if fatigued_box:
                 rates = drop_rates.record_treasure(session.player_id)
                 box_items = drop_rates.filter_items(box_items, rates[1])

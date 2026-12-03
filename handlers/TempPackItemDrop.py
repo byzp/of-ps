@@ -10,7 +10,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr
+from utils import item_mgr, player_effects
 
 
 @packet_handler(MsgId.TempPackItemDropReq)
@@ -41,7 +41,7 @@ class Handler(PacketHandler):
             )
 
         # 重排剩余临时背包索引并返回最新临时背包
-        rsp.temp_pack.max_size = Config.TEMP_PACK_MAX
+        rsp.temp_pack.max_size = player_effects.capacity(session)
         new_pack = []
         for i, (iid, blob) in enumerate(session.temp_pack):
             item = ItemDetail()
