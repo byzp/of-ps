@@ -235,7 +235,8 @@ def _advance_into(session, achieve_id, notice, pack_notice, pending):
                 else QuestStatus.QuestStatus_Completed
             )
             for condition in q.conditions:
-                condition.status = QuestStatus.QuestStatus_Finish
+                # 手动领奖任务及其条件都保留Completed，领奖时才进入Finish。
+                condition.status = q.status
             if quest_cfg and quest_cfg.get("is_immed_reward"):
                 # 即时任务没有后续 ClaimQuestReward 请求。complete_count
                 # 既是客户端展示状态，也是防止重复计奖的持久化幂等位。
@@ -298,7 +299,8 @@ def start_daily_tasks(session, notice=None, pending=None):
             if row.get("new_type") == 7
         ]
         rng = random.Random(f"{session.player_id}:{day}")
-        picks = sorted(rng.sample(pool, min(4, len(pool))))
+        eligible = [qid for qid in pool if qid not in Config.DAILY_TASK_DISABLED_QUEST_IDS]
+        picks = sorted(rng.sample(eligible, min(4, len(eligible))))
         # 日常任务跨日重置，只重置这些任务专用的条件，不清通用历史成就。
         db.delete_quests(session.player_id, pool)
         for qid in pool:

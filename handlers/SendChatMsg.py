@@ -16,6 +16,7 @@ from proto.net_pb2 import (
 from server.scene_data import up_chat_msg, in_scene
 
 import utils.db as db
+from utils import achieve_track
 from utils.res_loader import res
 
 
@@ -98,3 +99,5 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         rsp.text = req.text
         session.send(MsgId.SendChatMsgRsp, rsp, packet_id)  # 1933,1934 -> 1936
+        if req.expression:
+            achieve_track.report(session, "send_emoji")

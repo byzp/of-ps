@@ -1207,14 +1207,14 @@ def make_QuestNotice(session, conds, qn=None):
                     qn.status = StatusCode.StatusCode_OK
                     tmp = qn.quests.add()
                     tmp.ParseFromString(blob)
-                    if tmp.status == QuestStatus.QuestStatus_Finish:
+                    if tmp.status in Config.QUEST_TRACK_DONE:
                         # 已完成(成就层 advance 已推链), 防双路径重复推进回退
                         continue
                     flag_state.unlock_for_quest(session, tmp)
                     sf_cond = True
                     for i3 in tmp.conditions:
                         if i3.condition_id == cond:
-                            i3.status = QuestStatus.QuestStatus_Finish
+                            i3.status = QuestStatus.QuestStatus_Completed
                     quest_cfg = next(
                         (
                             row
@@ -1243,8 +1243,7 @@ def make_QuestNotice(session, conds, qn=None):
                             and all(
                                 any(
                                     condition.condition_id == condition_id
-                                    and condition.status
-                                    == QuestStatus.QuestStatus_Finish
+                                    and condition.status in Config.QUEST_TRACK_DONE
                                     for condition in tmp.conditions
                                 )
                                 for condition_id in condition_ids
@@ -1256,12 +1255,16 @@ def make_QuestNotice(session, conds, qn=None):
                         )
                     else:
                         sf_cond = all(
-                            condition.status == QuestStatus.QuestStatus_Finish
+                            condition.status in Config.QUEST_TRACK_DONE
                             for condition in tmp.conditions
                         )
                     next_quest_id = None
                     if sf_cond:
-                        tmp.status = QuestStatus.QuestStatus_Finish
+                        tmp.status = (QuestStatus.QuestStatus_Finish
+                                      if quest_cfg and quest_cfg.get("is_immed_reward")
+                                      else QuestStatus.QuestStatus_Completed)
+                        for condition in tmp.conditions:
+                            condition.status = tmp.status
                         session.quests.pop(tmp.quest_id, None)
                         # print(tmp.quest_id)
                         # for s in session.quests.keys():

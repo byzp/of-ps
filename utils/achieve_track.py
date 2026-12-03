@@ -720,6 +720,9 @@ def _gather_impl(session, item_id, amount=1, gather_type=None):
     if basic:
         # 类型61~66统计采集动作，不统计幸运奖励一次发出的多个物品。
         add(session, basic)
+        if basic == 66:
+            # 赶海同时使用66和76两类条件，均按成功动作次数累计。
+            add(session, 76)
     exact_type = {202: 68, 203: 69, 205: 71}.get(base)
     if exact_type:
         add(session, exact_type, amount, match=item_id)

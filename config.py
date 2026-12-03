@@ -326,6 +326,10 @@ class Config:
     MAP_EVENT_QUEST_LIMIT = 2
     MAP_EVENT_UNLOCK_QUEST_ID = 101012
     PART_TIME_QUEST_LIMIT = 5
+    # 客户端没有家具加工玩法，不能分配此任务。
+    PART_TIME_DISABLED_QUEST_IDS = (500118,)
+    # 官服不分配“切换频道1次”祈愿任务。
+    DAILY_TASK_DISABLED_QUEST_IDS = (522002,)
     # (奖励倍率, 每周次数, 资源表中的抽取权重)。
     PART_TIME_QUEST_BONUSES = ((20, 3, 1), (10, 5, 2), (5, 10, 5))
     # 祈愿击杀碎片奖励。
@@ -772,7 +776,7 @@ class Config:
         "gacha": (("add", 38, None, None),),
         "double_jump": (("add", 44, None, None),),
         "collect": (("add", 2, None, None),),
-        "pickup": (("add", 72, None, None), ("add", 76, None, None)),
+        "pickup": (("add", 72, None, None),),
         "pet_capture": (("add", 70, None, None),),
         "cook": (
             ("add", 22, None, None),

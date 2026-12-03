@@ -260,9 +260,10 @@ class Handler(PacketHandler):
                 quest_cfg.get("first_reward"), level
             )
         quest.complete_count += 1
-        if task_service is not None:
-            quest.status = QuestStatus.QuestStatus_Finish
-            session.quests.pop(req.quest_id, None)
+        quest.status = QuestStatus.QuestStatus_Finish
+        for condition in quest.conditions:
+            condition.status = QuestStatus.QuestStatus_Finish
+        session.quests.pop(req.quest_id, None)
         db.set_quest(session.player_id, req.quest_id, quest.SerializeToString())
 
         rsp.status = StatusCode.StatusCode_OK

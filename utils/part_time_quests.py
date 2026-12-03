@@ -96,10 +96,11 @@ def _refresh(session, week, notice):
         db.delete_part_time_quest(session.player_id, slot)
         replace.append((slot, qid))
     claimed = db.get_part_time_bonus_counts(session.player_id, week)
+    pool = [qid for qid in quest_ids() if qid not in Config.PART_TIME_DISABLED_QUEST_IDS]
     for slot, previous in replace:
-        candidates = [qid for qid in quest_ids() if qid not in used_ids and qid != previous]
+        candidates = [qid for qid in pool if qid not in used_ids and qid != previous]
         if not candidates:
-            candidates = [qid for qid in quest_ids() if qid not in used_ids]
+            candidates = [qid for qid in pool if qid not in used_ids]
         if not candidates:
             continue
         tiers = [(multiplier, weight) for multiplier, limit, weight in Config.PART_TIME_QUEST_BONUSES
