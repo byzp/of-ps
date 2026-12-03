@@ -30,7 +30,7 @@ import utils.db as db
 from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
-from utils import quest_track, event_quests, drop_rates, part_time_quests
+from utils import quest_track, event_quests, drop_rates, part_time_quests, character_birthday
 from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         player_id = session.player_id
+        character_birthday.for_player(session)
 
         rsp = PlayerMainDataRsp()
         rsp.status = StatusCode.StatusCode_OK

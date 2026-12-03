@@ -38,7 +38,7 @@ from server.scene_data import (
     up_scene_action,
 )
 import utils.db as db
-from utils import weather, mail_rewards, abyss_rank
+from utils import weather, mail_rewards, abyss_rank, character_birthday
 from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
@@ -290,6 +290,8 @@ def notice_sync_loop():
         if start_t - last_abyss_sync >= 60:
             abyss_rank.sync_online(active_sessions, now=start_t)
             last_abyss_sync = start_t
+
+        character_birthday.sync(active_sessions, now=start_t)
 
         if time_sync:
             rsp = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
