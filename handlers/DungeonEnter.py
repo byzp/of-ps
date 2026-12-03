@@ -60,6 +60,8 @@ class Handler(PacketHandler):
         char_ids = dungeon_state.set_enter_team(dg, char_ids)
         make_SceneTeam(session.player_id, char_ids, rsp.team, dungeon_id=req.dungeon_id)
         dg.last_enter_time = int(time.time())
+        if cfg.get("new_mission_type") == 5:
+            dg.ClearField("monsters")
         # 此处是离开大场景时的位置，出生点属于rsp.team，不要混用。
         dg.pos.CopyFrom(req.pos)
         dg.rot.CopyFrom(req.rot)
@@ -81,7 +83,7 @@ class Handler(PacketHandler):
             session.abyss_start_ready_at = 0
             session.abyss_pending_start = None
             gather_state.fill_dungeon(session, cfg, rsp)
-            if cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
+            if cfg.get("new_mission_type") in (5, Config.MATERIAL_DUNGEON_TYPE):
                 treasure_box.reset_dungeon_boxes(session.player_id, req.dungeon_id)
             rsp.treasure_boxes.extend(
                 make_scene_treasure_boxes(session, include_dynamic=False)

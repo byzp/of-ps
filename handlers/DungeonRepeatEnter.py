@@ -46,6 +46,8 @@ class Handler(PacketHandler):
         if dungeon_state.abyss_stage(dungeon_id) is not None:
             dungeon_state.apply_abyss_team(session, rsp.team)
         dg.last_enter_time = int(time.time())
+        if cfg.get("new_mission_type") == 5:
+            dg.ClearField("monsters")
         if dungeon_id:
             db.set_dungeon(session.player_id, dungeon_id, dg.SerializeToString())
 
@@ -58,7 +60,7 @@ class Handler(PacketHandler):
         session.abyss_pending_start = None
         gather_state.fill_dungeon(session, cfg, rsp)
 
-        if cfg and cfg.get("new_mission_type") == Config.MATERIAL_DUNGEON_TYPE:
+        if cfg and cfg.get("new_mission_type") in (5, Config.MATERIAL_DUNGEON_TYPE):
             treasure_box.reset_dungeon_boxes(session.player_id, dungeon_id)
         rsp.treasure_boxes.extend(
             make_scene_treasure_boxes(session, include_dynamic=False)

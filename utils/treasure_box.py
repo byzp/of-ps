@@ -21,9 +21,25 @@ def player_box_lock(player_id):
 
 
 def reset_dungeon_boxes(player_id, dungeon_id):
-    """新一轮材料本清除上一轮箱状态和扣费标记，不影响世界箱。"""
+    """新一轮副本清除上一轮箱状态和扣费标记，不影响世界箱及首通标记。"""
     with player_box_lock(player_id):
         db.reset_dungeon_boxes(player_id, dungeon_id)
+
+
+def first_clear_box(session, loc_type, box_id):
+    """异变空间的首领箱，首通奖励按副本去重，普通材料每轮照常发。"""
+    if loc_type != TreasureBoxLocType_DUNGEON:
+        return False
+    from utils.dungeon_reward import dungeon_config
+    cfg = dungeon_config(session.dungeon[0])
+    return bool(cfg and cfg.get("new_mission_type") == 5 and any(
+        row.get("i_d") == box_id and row.get("new_treasure_box_reward_type") == 2
+        for row in res["TreasureBox"]["treasure_box"]["datas"]
+    ))
+
+
+def first_clear_box_claimed(session):
+    return str(session.dungeon[0]) in db.get_claimed(session.player_id, "dungeon_first_box")
 
 
 def normalize_refresh_time(timestamp):

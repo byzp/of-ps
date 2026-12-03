@@ -253,7 +253,7 @@ class Config:
     DUNGEON_DROP_COUNTS_BY_TIER = (1, 2, 3, 4, 5, 6)
     # 秘境 CoinInfos 收集点的固定奖励，官服 CollectCoinRsp 为106×1。
     DUNGEON_COIN_REWARD = (106, 1)
-    # 秘境最终箱抓包固定附带 1 张普通招募券。
+    # 秘境最终箱附带1张普通招募券，异变空间仅首次领取首领箱时发放。
     DUNGEON_FINAL_BOX_REWARDS = ((104, 1),)
     DEFAULT_STAR_TIMERS = (200, 150, 100)
     # 已知战斗结算经验。

@@ -61,6 +61,11 @@ class Handler(PacketHandler):
         rsp1 = PackNotice()
         rsp1.status = StatusCode.StatusCode_OK
         with achieve_track.batch(session):
+            first_only = {iid for iid, _ in Config.DUNGEON_FINAL_BOX_REWARDS}
+            if (resolved is not None and tb_idx.first_clear_box(session, req.loc_type, resolved[1])
+                    and any(item.main_item.item_id in first_only for item in picks)):
+                if not db.try_claim(session.player_id, "dungeon_first_box", session.dungeon[0]):
+                    picks = [item for item in picks if item.main_item.item_id not in first_only]
             cfg = material_dungeon(session, req.loc_type) if req.box_type == 0 else None
             if (
                 picks

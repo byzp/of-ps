@@ -177,10 +177,11 @@ class Handler(PacketHandler):
                     and treasure_cfg
                     and treasure_cfg.get("new_treasure_box_reward_type") == 2
                 ):
-                    for item_id, count in Config.DUNGEON_FINAL_BOX_REWARDS:
-                        box_items.extend(
-                            _make_box_extra(item_id, count, session.player_id)
-                        )
+                    if not tb_idx.first_clear_box(session, req.loc_type, cfg_id) or not tb_idx.first_clear_box_claimed(session):
+                        for item_id, count in Config.DUNGEON_FINAL_BOX_REWARDS:
+                            box_items.extend(
+                                _make_box_extra(item_id, count, session.player_id)
+                            )
             player_effects.apply_box_coins(session, box_items)
             if fatigued_box:
                 rates = drop_rates.record_treasure(session.player_id)
