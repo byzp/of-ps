@@ -1,5 +1,3 @@
-import time
-
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -13,7 +11,7 @@ from proto.net_pb2 import (
 
 from utils import restaurant_game_store as store
 from utils import item_mgr
-from utils import refresh
+from handlers.RestaurantGameInfo import notify_day_refresh
 
 
 @packet_handler(MsgId.RestaurantGameQuestRewardReq)
@@ -36,32 +34,13 @@ class Handler(PacketHandler):
 
         # 餐厅状态为玩家私有, handler 单线程执行, 不需要全局锁
         state = store.get_state(session.player_id, req.activity_id)
-        # 类型 1(is_refresh 日常任务): 每日刷新, 不进入永久已领集合
-        is_refresh = bool(cfg.get("is_refresh"))
-        day = str(refresh.day_index())
-        if is_refresh:
-            state.setdefault("refresh_claimed", {})
-            state["rewarded_quests"].discard(req.quest_id)
-
-        if req.quest_id in state["rewarded_quests"]:
+        status = store.quest_status(state, cfg)
+        if status == QuestStatus.QuestStatus_Finish:
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
-        elif (
-            not cfg.get("new_restaurant_game_quest_type")
-            and cfg.get("param") not in state["completed"]
-        ):
-            # 通关任务(类型缺省 0): param = 目标关卡 id, 未通关不可领
+        elif status != QuestStatus.QuestStatus_Completed:
             rsp.status = StatusCode.StatusCode_FAIL
-        elif is_refresh and (f"{req.quest_id}:{day}" in state["refresh_claimed"]):
-            # 日常任务当日已领取
-            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
         else:
-            if is_refresh:
-                state["refresh_claimed"][f"{req.quest_id}:{day}"] = day
-                # 清理过期日键
-                for k in [k for k, v in state["refresh_claimed"].items() if v != day]:
-                    del state["refresh_claimed"][k]
-            else:
-                state["rewarded_quests"].add(req.quest_id)
+            store.mark_quest_rewarded(state, cfg)
         store.save_state(session.player_id, req.activity_id, state)
 
         notice = None
@@ -84,13 +63,8 @@ class Handler(PacketHandler):
             )
 
         rsp.quest.quest_id = req.quest_id
-        if rsp.status in (
-            StatusCode.StatusCode_OK,
-            StatusCode.StatusCode_REPEAT_GET_REWARD,
-        ):
-            rsp.quest.status = QuestStatus.QuestStatus_Finish
-        else:
-            rsp.quest.status = QuestStatus.QuestStatus_InProgress
+        rsp.quest.status = store.quest_status(state, cfg)
         session.send(MsgId.RestaurantGameQuestRewardRsp, rsp, packet_id)  # 2739,2740
         if notice is not None:
             session.send(MsgId.PackNotice, notice, 0)  # 1400
+        notify_day_refresh(session, state, req.activity_id)

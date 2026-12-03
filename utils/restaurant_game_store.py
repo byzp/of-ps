@@ -5,6 +5,8 @@ import random
 
 from utils.res_loader import res
 import utils.db as db
+from utils import refresh
+from proto.net_pb2 import QuestStatus
 
 
 def _sheet(name):
@@ -117,15 +119,33 @@ def get_coin_item_id(activity_id):
     return Config.RESTAURANT_GAME_COIN_ITEM_ID
 
 
-def build_customers(activity_id, dungeon_id):
-    """按关卡订单生成顾客: index 1 基,
-    food = 满足 (food_type, food_level) 的具体食物随机一种,
-    remain = order_quantity(供餐该次数后该顾客完成)"""
-    customers = {}
+def get_customer_orders(dungeon_id):
+    """咖啡厅每关首批为 9 位客人，后续订单批次不能累加到本关。
+
+    原配置每行包含四批（各 9 位）。前期四批重复，后期首批与后三批不同，
+    因此既不能累加整个列表，也不能用去重代替批次边界。
+    """
     cfg = get_dungeon_cfg(dungeon_id)
-    orders = cfg.get("restaurant_dungeon_group_info", ()) if cfg else ()
+    orders = (cfg or {}).get("restaurant_dungeon_group_info", ())
+    selected = []
+    count = 0
+    for order in orders:
+        quantity = order.get("order_quantity", 1)
+        if quantity < 1 or count + quantity > 9:
+            raise ValueError(f"invalid restaurant order batch: dungeon {dungeon_id}")
+        selected.append(order)
+        count += quantity
+        if count == 9:
+            break
+    return selected
+
+
+def build_customers(activity_id, dungeon_id):
+    """order_quantity 是该类订单的客人数，每位客人只提交一份食物。"""
+    customers = {}
+    orders = get_customer_orders(dungeon_id)
     foods = get_foods(activity_id)
-    for i, order in enumerate(orders, 1):
+    for order in orders:
         candidates = [
             f["food_i_d"]
             for f in foods
@@ -133,12 +153,82 @@ def build_customers(activity_id, dungeon_id):
             and f.get("food_level") == order.get("food_level")
             and f.get("food_i_d")
         ]
-        customers[i] = {
-            "food": random.choice(candidates) if candidates else 1,
-            "remain": max(order.get("order_quantity", 1), 1),
-            "status": False,
-        }
+        for _ in range(max(order.get("order_quantity", 1), 1)):
+            customers[len(customers) + 1] = {
+                "food": random.choice(candidates) if candidates else 1,
+                "remain": 1,
+                "status": False,
+            }
     return customers
+
+
+def normalize_state(state, activity_id):
+    """迁移旧版多份订单并惰性刷新游戏日；主线关卡的未完成进度跨日保留。"""
+    day = refresh.day_index()
+    cfg = get_dungeon_cfg(state["dungeon_id"])
+    if state.get("customer_version", 0) < 2:
+        old_customers = state["customers"]
+        customers = build_customers(activity_id, state["dungeon_id"])
+        served = 0
+        old_foods = []
+        if state.get("customer_version", 0) == 0:
+            # 初版按每个配置条目存一位多份订单顾客，保留已提交的份数。
+            for old_index, order in zip(sorted(old_customers), (cfg or {}).get("restaurant_dungeon_group_info", ())):
+                old = old_customers[old_index]
+                quantity = max(order.get("order_quantity", 1), 1)
+                served += quantity if old["status"] else max(0, quantity - old["remain"])
+                old_foods.extend([old["food"]] * quantity)
+        else:
+            # 上版错误展开了 36 位：已服务的客人计入本关 9 位目标。
+            for old_index in sorted(old_customers):
+                old = old_customers[old_index]
+                served += bool(old["status"])
+                old_foods.append(old["food"])
+        for index, customer in customers.items():
+            if index <= len(old_foods):
+                customer["food"] = old_foods[index - 1]
+            customer["status"] = index <= served
+            customer["remain"] = 0 if customer["status"] else 1
+        state["customers"] = customers
+        state["customer_version"] = 2
+    state.setdefault("refresh_clears", 0)
+    state.setdefault("refresh_rewards", 0)
+    state.setdefault("login_reward_day", -1)
+    if state.get("refresh_day") != day:
+        if cfg and cfg.get("is_refresh"):
+            state["customers"] = build_customers(activity_id, state["dungeon_id"])
+            state["day_refreshed"] = True
+        state["refresh_day"] = day
+    # 旧状态可能停在已完成的末位客人，进入时立即推进，不等待次日。
+    advance_if_cleared(state, activity_id)
+
+
+def quest_status(state, cfg):
+    """主线奖励一次；循环关每次通关可领；登录任务每天可领一次。"""
+    if cfg.get("is_refresh"):
+        if cfg.get("new_restaurant_game_quest_type") == 1:
+            return (QuestStatus.QuestStatus_Finish
+                    if state["login_reward_day"] == refresh.day_index()
+                    else QuestStatus.QuestStatus_Completed)
+        if state["refresh_clears"] > state["refresh_rewards"]:
+            return QuestStatus.QuestStatus_Completed
+        return (QuestStatus.QuestStatus_Finish if state["refresh_rewards"]
+                else QuestStatus.QuestStatus_InProgress)
+    if cfg["game_quest_i_d"] in state["rewarded_quests"]:
+        return QuestStatus.QuestStatus_Finish
+    if not cfg.get("new_restaurant_game_quest_type") and cfg.get("param") in state["completed"]:
+        return QuestStatus.QuestStatus_Completed
+    return QuestStatus.QuestStatus_InProgress
+
+
+def mark_quest_rewarded(state, cfg):
+    if cfg.get("is_refresh"):
+        if cfg.get("new_restaurant_game_quest_type") == 1:
+            state["login_reward_day"] = refresh.day_index()
+        else:
+            state["refresh_rewards"] += 1
+    else:
+        state["rewarded_quests"].add(cfg["game_quest_i_d"])
 
 
 def grid_unlocked(state, bag_cfg):
@@ -156,9 +246,11 @@ def advance_if_cleared(state, activity_id):
         return False
     dungeon_id = state["dungeon_id"]
     state["completed"].add(dungeon_id)
+    cfg = get_dungeon_cfg(dungeon_id)
+    if cfg and cfg.get("is_refresh"):
+        state["refresh_clears"] += 1
     next_id = get_next_dungeon_id(activity_id, dungeon_id)
     if not next_id:
-        cfg = get_dungeon_cfg(dungeon_id)
         if cfg and cfg.get("is_refresh"):
             next_id = dungeon_id  # 循环关重开
     if next_id:
@@ -169,7 +261,6 @@ def advance_if_cleared(state, activity_id):
 
 def get_state(player_id, activity_id):
     """返回该玩家该活动的餐厅状态"""
-    key = (player_id, activity_id)
     state = db.get_restaurant_state(player_id, activity_id)
     if state is not None:
         # set 不能 pickle, 反序列化后恢复
@@ -177,6 +268,7 @@ def get_state(player_id, activity_id):
             state["completed"] = set(state.get("completed", ()))
         if not isinstance(state.get("rewarded_quests"), set):
             state["rewarded_quests"] = set(state.get("rewarded_quests", ()))
+        normalize_state(state, activity_id)
         return state
     bags = get_desk_bags(activity_id)
     if bags:
@@ -196,6 +288,11 @@ def get_state(player_id, activity_id):
         # 已领奖的任务 id
         "rewarded_quests": set(),
         "special_weight": get_global_int("RestaurantGameBaseWeight", 10),
+        "customer_version": 2,
+        "refresh_day": refresh.day_index(),
+        "refresh_clears": 0,
+        "refresh_rewards": 0,
+        "login_reward_day": -1,
     }
     db.set_restaurant_state(player_id, activity_id, state)
     return state

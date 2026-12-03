@@ -13,6 +13,7 @@ from proto.net_pb2 import (
 
 from utils import restaurant_game_store as store
 from utils import item_mgr as items_util
+from handlers.RestaurantGameInfo import notify_day_refresh
 
 
 @packet_handler(MsgId.RestaurantGameOperateReq)
@@ -85,8 +86,8 @@ class Handler(PacketHandler):
                 result = food_cfg.get("synthetic_target", 0) if food_cfg else 0
                 if not (
                     len(set(req.grid)) == len(req.grid)
-                    and len(req.grid) >= 2
-                    and all(unlocked(i) for i in req.grid)
+                    and len(req.grid) == 2
+                    and all(i in grids and unlocked(i) for i in req.grid)
                     and all(f == foods[0] for f in foods)
                     and foods[0] > 0
                 ):
@@ -97,11 +98,12 @@ class Handler(PacketHandler):
                         StatusCode.StatusCode_MINIGAME_RESTAURANT_FOOD_MAX_LEVEL
                     )
                 else:
-                    # 概率合成出特殊食物(synthesis_special_food_i_d, 如 101):
+                    # 正常升级始终保留；特殊食物是额外副产物，放入消耗腾出的格子。
                     special = food_cfg.get("synthesis_special_food_i_d", 0)
+                    bonus = 0
                     if special:
                         if random.randint(1, 100) <= state["special_weight"]:
-                            result = special
+                            bonus = special
                             state["special_weight"] = store.get_global_int(
                                 "RestaurantGameBaseWeight", 10
                             )
@@ -117,6 +119,10 @@ class Handler(PacketHandler):
                     target = req.grid[-1]
                     grids[target] = result
                     changed[-1] = (target, result)
+                    if bonus:
+                        bonus_grid = req.grid[0]
+                        grids[bonus_grid] = bonus
+                        changed[0] = (bonus_grid, bonus)
             elif (
                 req.type == RestaurantGameOperateType.RestaurantGameOperateType_Recycle
             ):
@@ -152,3 +158,4 @@ class Handler(PacketHandler):
         session.send(MsgId.RestaurantGameOperateRsp, rsp, packet_id)  # 2733,2734
         if notice is not None:
             session.send(MsgId.PackNotice, notice, 0)  # 1400
+        notify_day_refresh(session, state, req.activity_id)

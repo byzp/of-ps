@@ -3498,7 +3498,11 @@ def get_restaurant_state(player_id, activity_id):
     rows = _rows("restaurant_progress", ("dungeon_id", "special_weight"), keys)
     if not rows:
         return None
+    runtime_fields = ("customer_version", "refresh_day", "refresh_clears",
+                      "refresh_rewards", "login_reward_day")
+    runtime = _rows("restaurant_runtime", runtime_fields, keys)
     return {
+        **(dict(zip(runtime_fields, runtime[0])) if runtime else {}),
         "dungeon_id": rows[0][0],
         "special_weight": rows[0][1],
         "completed": {
@@ -3525,6 +3529,11 @@ def set_restaurant_state(player_id, activity_id, state):
     # 替换一局完整状态，由外键一次清理所有旧明细。
     _delete("restaurant_progress", keys)
     _put("restaurant_progress", keys, {k: state[k] for k in ("dungeon_id", "special_weight")})
+    _put("restaurant_runtime", keys, {
+        key: state.get(key, default) for key, default in (
+            ("customer_version", 0), ("refresh_day", -1), ("refresh_clears", 0),
+            ("refresh_rewards", 0), ("login_reward_day", -1))
+    })
     _put_many(
         "restaurant_completed", ("player_id", "activity_id", "dungeon_id"), (),
         ((player_id, activity_id, did) for did in state["completed"]),

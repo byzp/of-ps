@@ -4,14 +4,14 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     RestaurantGameInfoReq,
     RestaurantGameInfoRsp,
-    QuestStatus,
+    RestaurantGameDayNotice,
     StatusCode,
 )
 
 from utils import restaurant_game_store as store
 
 
-def fill_dungeon_info(info, state):
+def fill_dungeon_info(info, state, activity_id):
     """填充 RestaurantGameDungeonInfo 的关卡与顾客"""
     info.dungeon_id = state["dungeon_id"]
     for customer_index, c in state["customers"].items():
@@ -19,6 +19,18 @@ def fill_dungeon_info(info, state):
         cu.customer_index = customer_index
         cu.food = c["food"]
         cu.status = c["status"]
+    for quest_id, cfg in sorted(store.get_quests(activity_id).items()):
+        q = info.question_info.add()
+        q.quest_id = quest_id
+        q.status = store.quest_status(state, cfg)
+
+
+def notify_day_refresh(session, state, activity_id):
+    """购买/合成及领奖回包不含关卡，跨日时另发原生刷新通知。"""
+    if state.get("day_refreshed"):
+        notice = RestaurantGameDayNotice(status=StatusCode.StatusCode_OK, activity_id=activity_id)
+        fill_dungeon_info(notice.dungeon_info, state, activity_id)
+        session.send(MsgId.RestaurantGameDayNotice, notice, 0)
 
 
 @packet_handler(MsgId.RestaurantGameInfoReq)
@@ -37,7 +49,7 @@ class Handler(PacketHandler):
             return
 
         rsp.status = StatusCode.StatusCode_OK
-        # 状态为内存态(见 utils/restaurant_game_store), 配置来自 RestaurantGame.json
+        # 配置来自 RestaurantGame.json，状态和每日刷新记录持久化到数据库。
         state = store.get_state(session.player_id, req.activity_id)
         bags = store.get_desk_bags(req.activity_id)
         bag_cfgs = {b.get("bag_i_d"): b for b in bags}
@@ -47,19 +59,6 @@ class Handler(PacketHandler):
             grid.food = food
             # 格子解锁: restaurant_desk_bag.unlock_dungon_i_d(需通关对应关卡)
             grid.is_un_lock = store.grid_unlocked(state, bag_cfgs.get(index, {}))
-        fill_dungeon_info(rsp.dungeon_info, state)
-        # 任务: restaurant_game_quest, 已领取=Finish,
-        # 通关任务(param=关卡 id)已达成=Completed, 其余=InProgress
-        for quest_id, cfg in sorted(store.get_quests(req.activity_id).items()):
-            q = rsp.dungeon_info.question_info.add()
-            q.quest_id = quest_id
-            if quest_id in state["rewarded_quests"]:
-                q.status = QuestStatus.QuestStatus_Finish
-            elif (
-                not cfg.get("new_restaurant_game_quest_type")
-                and cfg.get("param") in state["completed"]
-            ):
-                q.status = QuestStatus.QuestStatus_Completed
-            else:
-                q.status = QuestStatus.QuestStatus_InProgress
+        fill_dungeon_info(rsp.dungeon_info, state, req.activity_id)
+        store.save_state(session.player_id, req.activity_id, state)
         session.send(MsgId.RestaurantGameInfoRsp, rsp, packet_id)  # 2731,2732

@@ -830,6 +830,18 @@ CREATE TABLE IF NOT EXISTS restaurant_customers (
     FOREIGN KEY(player_id,activity_id) REFERENCES restaurant_progress(player_id,activity_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS restaurant_runtime (
+    player_id INTEGER NOT NULL,
+    activity_id INTEGER NOT NULL,
+    customer_version INTEGER NOT NULL,
+    refresh_day INTEGER NOT NULL,
+    refresh_clears INTEGER NOT NULL,
+    refresh_rewards INTEGER NOT NULL,
+    login_reward_day INTEGER NOT NULL,
+    PRIMARY KEY (player_id, activity_id),
+    FOREIGN KEY(player_id,activity_id) REFERENCES restaurant_progress(player_id,activity_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS invite_bindings (
     player_id INTEGER NOT NULL,
     code TEXT NOT NULL UNIQUE,
