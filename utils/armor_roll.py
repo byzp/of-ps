@@ -7,8 +7,7 @@ from utils.res_loader import find_row
 
 
 def fill_random_properties(equipment, level_group, resource="Armor"):
-    """每个已配置的副属性槽抽取一条，副属性间不重复，允许与主属性相同。"""
-    used = set()
+    """每个已配置的副属性槽从完整词条池独立抽取，允许重复及与主属性相同。"""
     prefix = resource.lower()
     maximum = (Config.ARMOR_PROPERTY_ROLL_MAX if resource == "Armor"
                else Config.WEAPON_PROPERTY_ROLL_MAX)
@@ -27,13 +26,11 @@ def fill_random_properties(equipment, level_group, resource="Armor"):
             property_type, value_id = row.get("new_property_type", 0), row.get("random_value_i_d")
             if not isinstance(property_type, (int, str)) or not isinstance(value_id, (int, str)):
                 continue
-            if int(value_id) and int(property_type) not in used:
-                choices.append(row)
+            if int(value_id):
+                choices.append(int(property_type))
         if not choices:
             continue
-        entry = random.choice(choices)
-        property_type = int(entry.get("new_property_type", 0))
+        property_type = random.choice(choices)
         equipment.random_property.add(property_type=property_type,
                                       value=random.randint(0, maximum))
-        used.add(property_type)
     return bool(equipment.random_property)
