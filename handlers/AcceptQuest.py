@@ -19,6 +19,17 @@ class Handler(PacketHandler):
         req = AcceptQuestReq()
         req.ParseFromString(data)
 
+        # NPC委托按Quest ID接取；允许省略quest_type，类型以资源配置为准。
+        quest_cfg = next(
+            (row for row in res["Quest"]["quest"]["datas"] if row["i_d"] == req.quest_id),
+            None,
+        )
+        if quest_cfg is not None and (
+            req.quest_type == EQuestType.EQuestType_None
+            or quest_cfg.get("new_type") == EQuestType.EQuestType_DelegateQuest
+        ):
+            req.quest_type = quest_cfg.get("new_type", 0)
+
         task_service = (event_quests if event_quests.is_event(req.quest_id) else
                         part_time_quests if part_time_quests.is_part_time(req.quest_id) else None)
         if task_service is not None:
@@ -50,7 +61,14 @@ class Handler(PacketHandler):
                 rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
                 session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
                 return
-            if db.get_quest(session.player_id, req.quest_id):
+            existing = db.get_quest(session.player_id, req.quest_id)
+            if existing:
+                # 重复接取回传持久化状态，不重置条件、进度或领取次数。
+                if req.quest_type == EQuestType.EQuestType_DelegateQuest:
+                    rsp.status = StatusCode.StatusCode_OK
+                    rsp.quest.ParseFromString(existing)
+                    session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
+                    return
                 rsp.status = StatusCode.StatusCode_BAD_REQ
                 session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
                 return
