@@ -94,6 +94,12 @@ class Handler(PacketHandler):
         else:
             # param 是活动第几天，一次领取该天全部已完成、未领取的任务。
             items = row.get("activity_quest_achieve_items", ())
+            start = next((start for aid, kind, _, start, _ in activity_state.active_instances()
+                          if aid == req.activity_id and kind == 0), 0)
+            if req.param > activity_state.quest_open_day(session.player_id, start):
+                rsp.status = StatusCode.StatusCode_BAD_REQ
+                session.send(MsgId.ActivityQuestRewardRsp, rsp, packet_id)
+                return
             totals = {}
             if any(item.get("days") == req.param for item in items):
                 rewards = []

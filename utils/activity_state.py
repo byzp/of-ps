@@ -360,6 +360,24 @@ def quest_reward_mask(player_id, activity_id):
     return mask
 
 
+def quest_open_day(player_id, start=0, now=None):
+    """新手任务从建号或活动开放较晚者起，按服务器游戏日逐天解锁。"""
+    created = db.get_players_info(player_id, "create_time")[0]
+    joined = max(created, start // 1000)
+    return max(1, refresh.day_index(now) - refresh.day_index(joined) + 1)
+
+
+def sync_quest_day(session):
+    day = refresh.day_index()
+    if getattr(session, "activity_quest_day", None) == day:
+        return
+    ids = {aid for aid, kind, _, _, _ in active_instances() if kind == 0}
+    notice = _activity_notices(session.player_id, ids)[0]
+    if notice.info:
+        session.send(MsgId.ActivityQuestDataNotice, notice, 0)
+    session.activity_quest_day = day
+
+
 def _activity_notices(pid, activity_ids=None):
     """登录与领奖使用同一份持久化状态构造通知。"""
     notices = {
@@ -389,7 +407,7 @@ def _activity_notices(pid, activity_ids=None):
                 if key.startswith(f"{aid}:")
             )
         elif kind == 0:
-            info.open_day = max(1, (now - start // 1000) // 86400 + 1) if start else 1
+            info.open_day = quest_open_day(pid, start, now)
             info.progress_reward = quest_reward_mask(pid, aid)
             for key in db.get_claimed(pid, "activity_quest"):
                 parts = key.split(":")
@@ -512,3 +530,4 @@ def send_login_notices(session):
         MsgId.ActivityKoiNotice, pb.ActivityKoiNotice(status=pb.StatusCode_OK), 0
     )
     session.send(MsgId.ActivityTurntableDataNotice, notices[6], 0)
+    session.activity_quest_day = refresh.day_index()
