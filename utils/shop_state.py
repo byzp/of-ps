@@ -1,7 +1,6 @@
 """商店展示、商品池选择与限购周期统一读取当前资源配置。"""
 
 import threading
-import time
 
 import utils.db as db
 from utils import refresh
@@ -16,14 +15,14 @@ def purchase_lock(player_id):
 
 
 def limit_period(grid):
-    """展示与购买使用同一周期计数；每日沿用全服游戏日重置时间。"""
+    """展示与购买使用同一周期计数；日、周、月均沿用配置的刷新时刻。"""
     refresh_type = grid.get("new_shop_refresh_type")
     if refresh_type == 2:
         period = f"d{refresh.day_index()}"
     elif refresh_type == 3:
-        period = "w" + time.strftime("%G-W%V")
+        period = f"w{refresh.week_index()}"
     elif refresh_type == 4:
-        period = "m" + time.strftime("%Y%m")
+        period = f"m{refresh.month_index()}"
     else:
         period = "p"
     return period

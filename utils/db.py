@@ -1,6 +1,5 @@
 """数据库封装和全部访问接口；表及索引定义见 db_schema。"""
 
-import datetime
 import hashlib
 import logging
 import os
@@ -32,7 +31,7 @@ from proto.net_pb2 import (
     Vector3,
 )
 from server import mp_team
-from utils import activity_state, item_mgr as items_util, pb_create, supply_box, tutorial_state
+from utils import activity_state, item_mgr as items_util, pb_create, refresh, supply_box, tutorial_state
 from utils.db_schema import SCHEMA
 from utils.res_loader import res
 
@@ -3226,7 +3225,7 @@ def consume_like(player_id, target_player_id, limit=10):
     row = db.execute(
         "INSERT INTO garden_like_daily(player_id,target_player_id,day,used) VALUES(?,?,?,1) "
         "ON CONFLICT(player_id,target_player_id,day) DO UPDATE SET used=used+1 WHERE used<? RETURNING used",
-        (player_id, target_player_id, datetime.date.today().isoformat(), limit),
+        (player_id, target_player_id, str(refresh.day_index()), limit),
     ).fetchone()
     return limit-row[0] if row else None
 
@@ -3242,7 +3241,7 @@ def get_like_left(player_id, target_player_id, limit=10):
             {
                 "player_id": player_id,
                 "target_player_id": target_player_id,
-                "day": datetime.date.today().isoformat(),
+                "day": str(refresh.day_index()),
             },
             0,
         ),
@@ -3899,13 +3898,13 @@ def get_wishers(shop_id, grid_id):
 
 
 def get_wish_weekly_count(player_id):
-    return _value("wish_weekly_counts", "count", {"player_id": player_id, "week": time.strftime("%G-W%V")}, 0)
+    return _value("wish_weekly_counts", "count", {"player_id": player_id, "week": str(refresh.week_index())}, 0)
 
 
 @operation
 def complete_wish_purchase(buyer_id, target_id, shop_id, grid_id):
     delete_wish_entry(target_id, shop_id, grid_id)
-    return _add("wish_weekly_counts", {"player_id": buyer_id, "week": time.strftime("%G-W%V")}, "count", 1)
+    return _add("wish_weekly_counts", {"player_id": buyer_id, "week": str(refresh.week_index())}, "count", 1)
 
 
 def set_wish_weekly_count(player_id, week, count):

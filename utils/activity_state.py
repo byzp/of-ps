@@ -68,7 +68,7 @@ def period_token(condition_id):
     if spec is None:
         return ""
     return (
-        f"d{refresh.day_index()}" if spec[1] == "d" else "w" + time.strftime("%G-W%V")
+        f"d{refresh.day_index()}" if spec[1] == "d" else f"w{refresh.week_index()}"
     )
 
 
@@ -433,7 +433,7 @@ def _activity_notices(pid, activity_ids=None):
         elif kind == 3:
             info.level, info.total_exp, info.current_exp = db.bp_get_exp(pid, aid)
             info.week_exp = int(
-                db.get_battle_pass_week_exp(pid, time.strftime("%G-W%V"))
+                db.get_battle_pass_week_exp(pid, str(refresh.week_index()))
             )
             row = next(
                 (

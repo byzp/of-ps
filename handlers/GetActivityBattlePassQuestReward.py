@@ -8,7 +8,7 @@ from proto.net_pb2 import (
 )
 from utils.res_loader import res
 import utils.db as db
-import time
+from utils import refresh
 from utils.activity_state import template_id, bp_claim_key, send_reward_notice
 
 
@@ -75,8 +75,8 @@ class Handler(PacketHandler):
         )
         rsp.add_exp = add_exp
         rsp.current_lv = lv
-        # 周经验按 ISO 周累计(battle_pass_weekly 表)
-        rsp.current_week_exp = db.add_battle_pass_week_exp(session.player_id, time.strftime("%G-W%V"), add_exp)
+        # 周经验与周任务沿用同一游戏周(battle_pass_weekly 表)。
+        rsp.current_week_exp = db.add_battle_pass_week_exp(session.player_id, str(refresh.week_index()), add_exp)
         rsp.current_total_exp = total
         rsp.current_exp = cur
 

@@ -691,7 +691,7 @@ def refresh_degree(session):
 
 
 def daily_login(session):
-    """每日登录(类型 82): 每自然日一次"""
+    """每日登录(类型 82): 每游戏日一次，遵守配置的刷新时刻。"""
     with batch(session):
         _daily_login_impl(session)
 

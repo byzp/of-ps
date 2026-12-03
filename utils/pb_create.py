@@ -29,7 +29,6 @@ from proto.net_pb2 import (
 from network.msg_id import MsgId
 from config import Config
 import utils.db as db
-from datetime import datetime
 from utils.res_loader import res, table_rows
 import random
 import server.scene_data as scene_data
@@ -39,7 +38,7 @@ from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
-from utils import scene_progress
+from utils import refresh, scene_progress
 
 
 def make_ScenePlayer(session):
@@ -63,7 +62,7 @@ def make_ScenePlayer(session):
     session.abyss_rank = abyss_rank.title_ranks().get(session.player_id, 0)
     player.abyss_rank = abyss_rank.visible_rank(session.abyss_rank, hide_value)
     if birthday_str:
-        # 历史脏数据容错: 仅 %Y-%m-%d 形状且日期合法时才解析(strptime 唯一抛点)
+        # 仅按 %Y-%m-%d 形状且日期合法的生日设置当天标记。
         valid_date = (
             isinstance(birthday_str, str)
             and len(birthday_str) == 10
@@ -85,10 +84,9 @@ def make_ScenePlayer(session):
                 and 1 <= day_i <= calendar.monthrange(year_i, month_i)[1]
             )
         if valid_date:
-            birthday_date = datetime.strptime(birthday_str, "%Y-%m-%d")
-            today = datetime.now()
+            _, month, day = refresh.day_date()
             player.is_birthday = (
-                today.month == birthday_date.month and today.day == birthday_date.day
+                month == month_i and day == day_i
             )
         else:
             player.is_birthday = False
