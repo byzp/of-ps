@@ -7,7 +7,7 @@ from config import Config
 from proto.net_pb2 import PlayerLoginReq, PlayerLoginRsp, StatusCode
 import utils.db as db
 import server.scene_data as scene_data
-from utils import achieve_track
+from utils import achieve_track, tutorial_state
 
 
 @packet_handler(MsgId.PlayerLoginReq)
@@ -25,7 +25,8 @@ class Handler(PacketHandler):
             return
         rsp.status = StatusCode.StatusCode_OK
         rsp.server_time_ms = int(time.time() * 1000)
-        # 成就: 每日登录82(每自然日一次) + 队长等级36族同步
+        tutorial_state.complete_all(player_id)
+        # 成就: 每日登录82(每游戏日一次) + 队长等级36族同步
         # , 合并为一个动作帧
         with achieve_track.batch(session, notify=False):
             achieve_track.daily_login(session)

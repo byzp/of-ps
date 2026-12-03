@@ -32,7 +32,7 @@ from proto.net_pb2 import (
     Vector3,
 )
 from server import mp_team
-from utils import activity_state, item_mgr as items_util, pb_create, supply_box
+from utils import activity_state, item_mgr as items_util, pb_create, supply_box, tutorial_state
 from utils.db_schema import SCHEMA
 from utils.res_loader import res
 
@@ -546,6 +546,7 @@ def init_player(player_id):
     tmp.item_id = 108
     tmp.num = 1488891
     set_mail(player_id, 1, mail.SerializeToString())
+    tutorial_state.complete_all(player_id)
 
 
 def verify_sdk_user_info(user_id, login_token):
@@ -2971,6 +2972,14 @@ def record_tutorial(player_id, tutorial_id):
         {"player_id": player_id, "tutorial_id": tutorial_id},
         "count",
         1,
+    )
+
+
+def complete_tutorials(player_id, tutorial_ids):
+    db.execute_values(
+        "INSERT INTO player_tutorials(player_id,tutorial_id,count) VALUES ",
+        ((player_id, tutorial_id, 1) for tutorial_id in tutorial_ids),
+        " ON CONFLICT(player_id,tutorial_id) DO UPDATE SET count=1 WHERE count<1",
     )
 
 
