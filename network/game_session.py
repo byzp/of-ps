@@ -72,6 +72,7 @@ class GameSession:
         "temp_pack_max_size",
         "pet_box_coin_rate",
         "manual_task_counts",
+        "manual_update_pending",
         "pos",
         "drop_items",
         "drop_lock",
@@ -138,6 +139,7 @@ class GameSession:
         self.temp_pack_max_size = None
         self.pet_box_coin_rate = 0
         self.manual_task_counts = None
+        self.manual_update_pending = False
         self.pos = {}
         self.drop_items = {}
         self.drop_lock = threading.RLock()

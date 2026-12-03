@@ -5,7 +5,7 @@ from network.msg_id import MsgId
 from proto.net_pb2 import Achieve, ManualListRsp, RewardStatus, StatusCode
 from utils import db
 from utils.manual_res import iter_flags
-from utils.res_loader import table_rows
+from utils.res_loader import find_row, table_rows
 
 _TASKS = None
 
@@ -77,4 +77,17 @@ def notify(session, dungeon_id=None):
         previous = getattr(session, "manual_task_counts", None) or {}
         if all(count == previous.get(fid, 0) for fid, count in counts.items()):
             return
+    dungeon = getattr(session, "dungeon", None)
+    config = find_row("Dungeon", "dungeon", dungeon[0]) if dungeon and dungeon[0] else None
+    if config and config.get("new_mission_type") == 5:
+        # 进度照常落库；异变空间中推送手册会打断客户端操作。
+        session.manual_update_pending = True
+        return
     session.send(MsgId.ManualListRsp, listing(session), 0)
+    session.manual_update_pending = False
+
+
+def flush(session):
+    """离开异变空间并恢复外部场景后，合并推送期间积累的手册更新。"""
+    if getattr(session, "manual_update_pending", False):
+        notify(session)

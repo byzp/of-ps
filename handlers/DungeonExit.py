@@ -18,7 +18,7 @@ from proto.net_pb2 import (
 import server.scene_data as scene_data
 from utils.pb_create import make_SceneDataNotice
 import utils.db as db
-from utils import dungeon_state
+from utils import dungeon_state, manual_state
 
 
 @packet_handler(MsgId.DungeonExitReq)
@@ -64,6 +64,7 @@ class Handler(PacketHandler):
         rsp = SceneDataNotice()
         rsp.CopyFrom(make_SceneDataNotice(session))
         session.send(MsgId.SceneDataNotice, rsp, 0)
+        manual_state.flush(session)
 
         # 回花园时将临时背包物品更新到仓库
         if session.scene_id == 9999:

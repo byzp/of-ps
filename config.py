@@ -14,7 +14,7 @@ class Config:
     HTTP_HOST = "0.0.0.0"
     HTTP_PORT = 21000
     CLIENT_VERSIONS_PATH = "resources/client_versions.json"
-    RES_URL = "http://cdn-of.inutan.com/Resources;https://cdn-of.inutan.com/Resources;http://127.0.0.1:21000/Resources"
+    RES_URL = "http://127.0.0.1:21000/Resources"
     # 照片原始WebP数据的本地保存目录，与客户端按分享码读取的HTTP接口共用。
     PHOTO_STORAGE_DIR = "data/photos"
 

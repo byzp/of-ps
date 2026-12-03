@@ -18,7 +18,7 @@ import server.scene_data as scene_data
 from server import furniture_state
 import utils.db as db
 from utils.res_loader import table_rows
-from utils import dungeon_state, event_quests, mail_rewards
+from utils import dungeon_state, event_quests, mail_rewards, manual_state
 from utils.pb_create import make_SceneDataNotice
 from utils import achieve_track
 
@@ -117,6 +117,7 @@ class Handler(PacketHandler):
         rsp = SceneDataNotice()
         rsp.CopyFrom(make_SceneDataNotice(session))
         session.send(MsgId.SceneDataNotice, rsp, 0)
+        manual_state.flush(session)
 
         for i in db.get_chat_history(session.scene_id, session.channel_id, session.chat_channel_id):
             if i["type"] != 0:
