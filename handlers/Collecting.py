@@ -8,6 +8,7 @@ from proto.net_pb2 import (
     PackNotice,
     StatusCode,
     RewardStatus,
+    PBCollectionRewardData,
 )
 
 import utils.db as db
@@ -21,13 +22,17 @@ from utils import collection_state, item_mgr
 level/exp 按当前场景的 Level 收藏等级表折算，不能直接使用收藏总数。
 item_map.status: 仅 type 8/9 收集时即置 Reward(953/16 样本全 Reward),
 其余类型(1,2,3,6...)不填状态(NotReward), 由 CollectionReward 领奖链路置位。
-ALREADY_COLLECTED / CFG_NOT_FOUND 仅回 status(无 collections)。
+重复拾取回传已保存的收藏状态，不重复发奖或推进成就。
 """
 
 
 @packet_handler(MsgId.CollectingReq)
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
+        with db.player_scope(session.player_id):
+            self._handle(session, data, packet_id)
+
+    def _handle(self, session, data: bytes, packet_id: int):
         req = CollectingReq()
         req.ParseFromString(data)
 
@@ -44,8 +49,15 @@ class Handler(PacketHandler):
             return
         rsp.status = StatusCode.StatusCode_OK
 
-        if db.get_collection(session.player_id, req.item_id):
-            rsp.status = StatusCode.StatusCode_ALREADY_COLLECTED
+        existing = db.get_collection(session.player_id, req.item_id)
+        if existing:
+            collection = rsp.collections.add(type=existing[0])
+            item = PBCollectionRewardData.FromString(existing[1])
+            collection.item_map[req.item_id].CopyFrom(item)
+            collected = collection_state.scene_items(session.player_id, session.scene_id)
+            collection_state.fill_progress(
+                collection, session.scene_id, len(collected.get(collection.type, ()))
+            )
             session.send(MsgId.CollectingRsp, rsp, packet_id)
             return
 
@@ -75,7 +87,7 @@ class Handler(PacketHandler):
                 if item_t.get("i_d") == req.item_id:
                     item_mgr.grant_items(
                         session.player_id,
-                        [(item_t["text_i_d"], 1)],
+                        [(item_t["i_d"], 1)],
                         rsp_items=rsp.items,
                         pack_notice=rsp1,
                         session=session,
