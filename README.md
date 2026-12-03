@@ -164,6 +164,9 @@ python utils/kcp/setup.py build_ext --inplace
 
 If you experience frequent disconnections, increase `KCP_MINRTO` at line 69 in `utils/kcp/_kcp.c`, then recompile.
 
-## 
+## Acknowledgements
+
+- [qinfyy/OverFieldPS](https://github.com/qinfyy/OverFieldPS) provided an important reference for the project's early implementation.
+- [BanterSR/Lolo](https://github.com/BanterSR/Lolo) served as a reference for mapping client package versions to resource versions, including the initial historical version mappings.
 
 [![Discord](https://img.shields.io/badge/Discord-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/FvsjdMMCY6)

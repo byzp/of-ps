@@ -19,10 +19,11 @@
 <body>
   <div class="box">
     <h2>Login</h2>
-    <label for="username">Username</label>
-    <input id="username" placeholder="Username" autocomplete="username">
+    <label for="username">Account</label>
+    <input id="username" placeholder="UID, player name, or account" autocomplete="username">
     <label for="password">Password</label>
     <input id="password" type="password" placeholder="Password" autocomplete="current-password">
+    <p class="small">If no password is set, the password you enter will be saved.</p>
     <div class="row">
       <input id="remember" type="checkbox">
       <label for="remember" class="small">Remember password</label>
@@ -88,15 +89,15 @@
 
       loginBtn.addEventListener('click', function(){
         const username = (usernameEl.value || '').trim();
-        const password = (passwordEl.value || '').trim();
+        const password = passwordEl.value || '';
 
         // Validate credentials.
         if (!username) {
-          showMessage('Please enter your username.', true);
+          showMessage('Please enter your UID, player name, or account.', true);
           usernameEl.focus();
           return;
         }
-        if (!password) {
+        if (!password.trim()) {
           showMessage('Please enter your password.', true);
           passwordEl.focus();
           return;
@@ -152,7 +153,7 @@
               showMessage('Login failed.', true);
             }
           } else {
-            const msg = (data && data.msg) ? data.msg : 'Login failed. Please check your username and password.';
+            const msg = (data && data.msg) ? data.msg : 'Login failed. Please check your account and password.';
             showMessage(msg, true);
           }
         }).catch(err => {

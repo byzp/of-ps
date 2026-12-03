@@ -154,6 +154,9 @@
     python utils/kcp/setup.py build_ext --inplace
     ```
 
-## 
+## 致谢
+
+- [qinfyy/OverFieldPS](https://github.com/qinfyy/OverFieldPS)：为本项目早期的实现提供了重要参考。
+- [BanterSR/Lolo](https://github.com/BanterSR/Lolo)：参考了其按客户端包版本匹配资源版本的实现，以及初始的历史版本映射数据。
 
 [![Discord](https://img.shields.io/badge/Discord-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/FvsjdMMCY6)
