@@ -9,7 +9,7 @@ import random
 from config import Config
 from proto.net_pb2 import TreasureBoxLocType_DUNGEON, DungeonData
 import utils.db as db
-from utils import item_mgr, boss_rush_state
+from utils import item_mgr
 from utils.pb_create import make_item, _box_equipment_level
 from utils.res_loader import res
 from utils.reward_resolver import resolve_reward, resolve_world_reward
@@ -42,8 +42,6 @@ def prerequisite_finished(player_id, cfg):
     blob = db.get_dungeon(player_id, previous_id)
     if blob and DungeonData.FromString(blob).finish_times > 0:
         return True
-    if cfg.get("new_mission_type") == 13:
-        return boss_rush_state.has_passed_dungeon(player_id, previous_id)
     return False
 
 

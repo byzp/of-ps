@@ -127,43 +127,16 @@ def _fill_scene_equip(player_id, char_msg, chr):
 
 
 def _in_use_outfit_preset(chr):
-    """按当前索引查找外观预设, 兼容旧数据的非顺序列表。"""
+    """按持久预设编号查找当前外观。"""
     idx = chr.in_use_outfit_preset_index
     for preset in chr.outfit_presets:
         if preset.preset_index == idx:
             return preset
-    if 0 <= idx < len(chr.outfit_presets):
-        return chr.outfit_presets[idx]
     return None
-
-
-def _default_outfit_preset(chr):
-    """角色缺少外观预设时, 从 Character 表构造默认预设。"""
-    for cfg in res.get("Character", {}).get("character", {}).get("datas", ()):
-        if not isinstance(cfg, dict) or cfg.get("i_d") != chr.character_id:
-            continue
-        preset = OutfitPreset()
-        preset.preset_index = chr.in_use_outfit_preset_index
-        preset.hat = cfg.get("hat_i_d") or 0
-        preset.hair = cfg.get("hair_i_d") or 0
-        preset.clothes = cfg.get("cloth_i_d") or 0
-        ornaments = cfg.get("orn_i_d")
-        if isinstance(ornaments, (list, tuple)) and ornaments:
-            preset.ornament = ornaments[0]
-        return preset
-    return None
-
-
-def _outfit_preset_is_empty(preset):
-    return not any((preset.hat, preset.hair, preset.clothes, preset.ornament))
 
 
 def _effective_outfit_preset(chr):
-    """返回角色当前外观；旧数据中的空预设回退到角色默认外观。"""
-    preset = _in_use_outfit_preset(chr)
-    if preset is None or _outfit_preset_is_empty(preset):
-        preset = _default_outfit_preset(chr)
-    return preset
+    return _in_use_outfit_preset(chr)
 
 
 def _copy_dye_scheme(dst, item, index):
@@ -887,20 +860,13 @@ def make_scene_treasure_boxes(session, include_dynamic=True):
         tbd.index = index
         tbd.box_id = box_id
         tbd.type = tb_types.get(box_id, 1)
-        blob, used_legacy = tb_idx.load_record(session.player_id, store_key, box_id, index)
+        blob = tb_idx.load_record(session.player_id, store_key, box_id)
         if not blob:
             # 副本Enter/RepeatEnter初始化本轮箱，教学初始化30001/30002。
             # 普通世界仍省略无记录点位；初始化不写数据库占位记录。
             return bool(dungeon_id) or session.scene_id == Config.TUTORIAL_SCENE_ID
         saved = TreasureBoxData()
         saved.ParseFromString(blob)
-        normalized_time = tb_idx.normalize_refresh_time(saved.next_refresh_time)
-        record_key = index if used_legacy else store_key
-        if normalized_time != saved.next_refresh_time:
-            saved.next_refresh_time = normalized_time
-            db.set_treasure_box(
-                session.player_id, record_key, saved.SerializeToString()
-            )
         if isinstance(store_key, int) and not saved.rewards:
             return False
         interval = tb_idx.refresh_interval(box_id, is_dungeon=bool(dungeon_id))
@@ -909,13 +875,9 @@ def make_scene_treasure_boxes(session, include_dynamic=True):
                 saved.next_refresh_time > 0
                 and saved.next_refresh_time <= int(time.time())
             )
-            or (saved.next_refresh_time == 0 and not saved.rewards)
         ):
-            db.delete_treasure_box(session.player_id, record_key)
+            db.delete_treasure_box(session.player_id, store_key)
             return False
-        if used_legacy:
-            db.set_treasure_box(session.player_id, store_key, saved.SerializeToString())
-            db.delete_treasure_box(session.player_id, index)
         tbd.state = saved.state
         tbd.next_refresh_time = saved.next_refresh_time * 1000
         tbd.rewards.extend(saved.rewards)

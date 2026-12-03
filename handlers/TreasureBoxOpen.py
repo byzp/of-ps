@@ -80,9 +80,7 @@ class Handler(PacketHandler):
         refreshable = not is_dynamic and refresh_interval > 0
 
         tb = TreasureBoxData()
-        tb_b, used_legacy = tb_idx.load_record(
-            session.player_id, store_key, cfg_id, req.treasure_box_index
-        )
+        tb_b = tb_idx.load_record(session.player_id, store_key, cfg_id)
         refresh = False
         opened_now = not tb_b
         tutorial = (
@@ -98,30 +96,12 @@ class Handler(PacketHandler):
         time_t = int(time.time())
         if tb_b:
             tb.ParseFromString(tb_b)
-            stored_refresh_time = tb.next_refresh_time
-            tb.next_refresh_time = tb_idx.normalize_refresh_time(tb.next_refresh_time)
-            changed = tb.next_refresh_time != stored_refresh_time
-            if tb.state != TreasureBoxState_Open:
-                tb.state = TreasureBoxState_Open
-                changed = True
-            if refreshable and tb.next_refresh_time <= 0:
-                if not tb.rewards:
-                    refresh = True
-                    opened_now = True
-                else:
-                    # 保留旧记录中的待领取奖励, 并从本次开启时开始计时。
-                    tb.next_refresh_time = time_t + refresh_interval
-                    changed = True
-            elif refreshable and tb.next_refresh_time <= time_t:
+            if refreshable and tb.next_refresh_time <= time_t:
                 refresh = True
                 opened_now = True
             if not refresh:
                 for item in tb.rewards:
                     rsp.items.add().CopyFrom(item)
-                if changed or used_legacy:
-                    db.set_treasure_box(
-                        session.player_id, store_key, tb.SerializeToString()
-                    )
         if not tb_b or refresh:
             tb = TreasureBoxData()
             tb.index = req.treasure_box_index

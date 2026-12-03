@@ -34,10 +34,10 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         resolved = tb_idx.resolve(session, req.box_type, req.box_index, req.loc_type)
         store_key = resolved[0] if resolved is not None else None
-        tb_b, _used_legacy = (
-            tb_idx.load_record(session.player_id, store_key, resolved[1], req.box_index)
+        tb_b = (
+            tb_idx.load_record(session.player_id, store_key, resolved[1])
             if store_key is not None
-            else (None, False)
+            else None
         )
         tb = TreasureBoxData()
         if not tb_b:

@@ -27,14 +27,13 @@ def configuration(season_id):
 
 
 def load_info(player_id, season_id, groups):
-    """按关卡索引补齐旧记录；不将 repeated 字段位置当成关卡 ID。"""
+    """读取当前赛季状态；首次参加时初始化全部关卡。"""
     blob = db.get_boss_rush_info(player_id, season_id)
     info = BossRushInfo(season_id=season_id, current_stage_index=-1)
     if blob:
         info.ParseFromString(blob)
-    known = {stage.stage_index for stage in info.stage_infos}
-    for index in range(len(groups)):
-        if index not in known:
+    else:
+        for index in range(len(groups)):
             info.stage_infos.add(stage_index=index)
     return info
 
@@ -228,31 +227,6 @@ def settle_rank_reward(session, info, now=None):
     mail_cfg = find_row("Mail", "mail", Config.BOSS_RUSH_RANK_MAIL_MODEL)
     mail_rewards.send_mail(session, rewards, Config.BOSS_RUSH_RANK_MAIL_MODEL,
                            mail_cfg.get("day", 0) if mail_cfg else 0)
-
-
-def has_passed_dungeon(player_id, dungeon_id):
-    """兼容旧存档中仅记录在联合演算赛季里的通关状态。"""
-    for season in table_rows("BossRush", "boss_rush_season"):
-        if not isinstance(season, dict) or not season.get("i_d"):
-            continue
-        config = configuration(season["i_d"])
-        if config is None:
-            continue
-        index = next(
-            (index for index, stage in enumerate(config[1])
-             if stage["dungeon_i_d"] == dungeon_id),
-            None,
-        )
-        if index is None:
-            continue
-        blob = db.get_boss_rush_info(player_id, season["i_d"])
-        if not blob:
-            continue
-        info = BossRushInfo.FromString(blob)
-        stage = stage_info(info, index)
-        if stage and stage.is_passed:
-            return True
-    return False
 
 
 def finish_dungeon(session, dungeon_id, consume_time):

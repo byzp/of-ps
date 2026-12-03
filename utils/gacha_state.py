@@ -14,7 +14,7 @@ _locks = {}
 
 
 def player_lock(player_id):
-    """串行处理同一玩家的抽取和旧保底拆分。"""
+    """串行处理同一玩家的抽取。"""
     return _locks.setdefault(player_id, threading.RLock())
 
 

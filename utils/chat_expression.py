@@ -1,8 +1,8 @@
-"""按聊天表情的真实获取条件同步解锁，支持旧库存和获得历史恢复。"""
+"""获得表情时登记永久解锁；登录直接下发持久解锁列表。"""
 
 from functools import lru_cache
 
-from proto.net_pb2 import Achieve, ChatUnLockExpressionNotice, ItemDetail, StatusCode
+from proto.net_pb2 import ChatUnLockExpressionNotice, ItemDetail, StatusCode
 from network.msg_id import MsgId
 from server import scene_data
 from utils import db
@@ -53,15 +53,6 @@ def _has_item(player_id, item_id, needed):
     )
 
 
-def _condition_complete(player_id, condition_id, needed):
-    blob = db.get_achieve(player_id, condition_id)
-    if not isinstance(blob, (bytes, bytearray)) or not blob:
-        return False
-    progress = Achieve()
-    progress.ParseFromString(blob)
-    return progress.count >= needed
-
-
 def notify_granted(player_id, item_ids, session=None):
     """返回本次新解锁的表情 ID，并通知该玩家的在线客户端。"""
     candidates = set(item_ids)
@@ -83,23 +74,8 @@ def notify_granted(player_id, item_ids, session=None):
 
 
 def unlocked_ids(player_id):
-    """恢复已解锁状态；库存、历史获得或实际完成条件均可证明获取。"""
-    specs = _specs()
-    if not specs:
-        return []
-    unlocked = {int(key) for key in db.get_claimed(player_id, _NAMESPACE)} & specs.keys()
-    got_ids = {int(key) for key in db.get_claimed(player_id, "got_ids")}
-    for expression_id, (condition_id, item_id, needed) in specs.items():
-        if expression_id in unlocked:
-            continue
-        if (
-            (needed == 1 and item_id in got_ids)
-            or _has_item(player_id, item_id, needed)
-            or _condition_complete(player_id, condition_id, needed)
-        ):
-            db.try_claim(player_id, _NAMESPACE, expression_id)
-            unlocked.add(expression_id)
-    return sorted(unlocked)
+    """读取已经登记的永久解锁状态，不在登录路径转换库存或历史记录。"""
+    return sorted({int(key) for key in db.get_claimed(player_id, _NAMESPACE)} & _specs().keys())
 
 
 def send_login_notice(session):

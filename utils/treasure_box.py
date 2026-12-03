@@ -42,13 +42,6 @@ def first_clear_box_claimed(session):
     return str(session.dungeon[0]) in db.get_claimed(session.player_id, "dungeon_first_box")
 
 
-def normalize_refresh_time(timestamp):
-    """Return refresh timestamps in Unix seconds (older records may be ms)."""
-    if timestamp >= 100_000_000_000:
-        return timestamp // 1000
-    return timestamp
-
-
 def refresh_interval(box_id, is_dungeon=False):
     """Return configured interval, using the observed scene default if absent."""
     for row in res["TreasureBox"]["collection_treasure_box"]["datas"]:
@@ -65,24 +58,14 @@ def refresh_interval(box_id, is_dungeon=False):
 def expire_due_records(player_id, scene_id=0, dungeon_id=0, now=None):
     """删除目标场景中到期的静态刷新箱记录, 使其回到未开启状态。"""
     now = int(now if now is not None else time.time())
-    expired, normalized = [], []
+    expired = []
     for store_key, blob in db.get_scoped_treasure_boxes(player_id, scene_id, dungeon_id):
         saved = TreasureBoxData()
         saved.ParseFromString(blob)
-        normalized_time = normalize_refresh_time(saved.next_refresh_time)
-        changed = normalized_time != saved.next_refresh_time
-        if changed:
-            saved.next_refresh_time = normalized_time
         interval = refresh_interval(saved.box_id, is_dungeon=bool(dungeon_id))
-        is_expired = interval > 0 and (
-            (saved.next_refresh_time > 0 and saved.next_refresh_time <= now)
-            or (saved.next_refresh_time == 0 and not saved.rewards)
-        )
+        is_expired = interval > 0 and 0 < saved.next_refresh_time <= now
         if is_expired:
             expired.append(store_key)
-        elif changed:
-            normalized.append((store_key, saved.SerializeToString()))
-    db.set_treasure_boxes(player_id, normalized)
     db.delete_treasure_boxes(player_id, expired)
     return bool(expired)
 
@@ -96,24 +79,15 @@ def static_store_key(session, index, loc_type=0):
     return f"scene:{getattr(session, 'scene_id', 0)}:{int(index)}"
 
 
-def load_record(player_id, store_key, box_id, legacy_index=None):
-    """读取对应配置的状态；裸序号旧记录不得串用到其他地图的宝箱。"""
+def load_record(player_id, store_key, box_id):
+    """只读取当前场景/副本键下对应配置的宝箱状态。"""
     blob = db.get_treasure_box(player_id, store_key)
-    used_legacy = False
-    if (
-        not blob
-        and legacy_index is not None
-        and isinstance(store_key, str)
-        and not store_key.startswith("dungeon:")
-    ):
-        blob = db.get_treasure_box(player_id, legacy_index)
-        used_legacy = bool(blob)
     if blob:
         saved = TreasureBoxData()
         saved.ParseFromString(blob)
         if saved.box_id != box_id:
-            return None, False
-    return blob, used_legacy
+            return None
+    return blob
 
 
 def resolve(session, box_type, index, loc_type=0):

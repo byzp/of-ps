@@ -39,15 +39,8 @@ def abyss_stage(dungeon_id):
 
 
 def abyss_teams(data):
-    """读取压缩的上下半队伍，兼容旧进入逻辑保存的普通角色 ID。"""
-    character_ids = {
-        row["i_d"] for row in res["Character"]["character"]["datas"]
-        if isinstance(row, dict) and row.get("i_d")
-    }
-    pairs = [
-        (value, 0) if value in character_ids else char_unpack(value)
-        for value in (data.char1, data.char2, data.char3)
-    ]
+    """读取按char_pack保存的上下半队伍。"""
+    pairs = [char_unpack(value) for value in (data.char1, data.char2, data.char3)]
     return [abyss_active_team(pair[index] for pair in pairs) for index in (0, 1)]
 
 
