@@ -41,6 +41,12 @@ class Handler(PacketHandler):
                 if isinstance(info, dict) and info.get("achieve_condition_i_d")
             ]
             achieve_track.sync_scoped_progress(session, achieve_ids)
+            for achieve_id, finish_time in db.get_achievement_finish_times(
+                session.player_id, achieve_ids
+            ).items():
+                rsp.current_group_achieve_info.finish_achieve_lst.add(
+                    achieve_id=achieve_id, finish_time=finish_time
+                )
             for achieve_id in achieve_ids:
                 achieve = db.get_achieve(session.player_id, achieve_id)
                 if not achieve:

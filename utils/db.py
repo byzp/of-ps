@@ -2772,11 +2772,22 @@ def has_achievement_complete(player_id, achieve_id):
 
 
 def mark_achievement_complete(player_id, achieve_id):
-    _put(
-        "achievement_completions",
-        {"player_id": player_id, "achieve_id": achieve_id},
-        {},
+    """保留首次达成的秒级时间；重复登记不改变完成时间。"""
+    finish_time = int(time.time())
+    db.execute(
+        "INSERT INTO achievement_completions(player_id,achieve_id,finish_time) VALUES(?,?,?) "
+        "ON CONFLICT(player_id,achieve_id) DO NOTHING",
+        (player_id, achieve_id, finish_time),
     )
+    return finish_time
+
+
+def get_achievement_finish_times(player_id, achieve_ids):
+    return dict(db.execute_values(
+        "SELECT achieve_id,finish_time FROM achievement_completions WHERE player_id=? "
+        "AND achieve_id IN (VALUES ",
+        ((aid,) for aid in dict.fromkeys(achieve_ids)), ")", (player_id,),
+    ).fetchall())
 
 
 def clear_achievement_complete(player_id, achieve_id):

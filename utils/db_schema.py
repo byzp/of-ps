@@ -397,6 +397,7 @@ CREATE TABLE IF NOT EXISTS player_tutorials (
 CREATE TABLE IF NOT EXISTS achievement_completions (
     player_id INTEGER NOT NULL,
     achieve_id INTEGER NOT NULL,
+    finish_time INTEGER NOT NULL,
     PRIMARY KEY (player_id, achieve_id),
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );

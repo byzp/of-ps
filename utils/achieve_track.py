@@ -211,12 +211,11 @@ def _flush(session, acc):
         a.achieve_id = aid
         a.count = acc["prog"][aid]
     session.send(MsgId.AchieveNotice, n, 0)  # 1720 (多 achieves 同包)
-    ts = int(time.time())
-    for aid in acc["finished"]:
+    for aid, finish_time in acc["finished"]:
         f = AchieveFinishNotice()
         f.status = StatusCode.StatusCode_OK
         f.finish_info.achieve_id = aid
-        f.finish_info.finish_time = ts
+        f.finish_info.finish_time = finish_time
         session.send(MsgId.AchieveFinishNotice, f, 0)  # 1764
     _send_prepared(session, acc)
     if acc["quest"]:
@@ -251,7 +250,7 @@ def _finish_once(session, player_id, achieve_id):
         return False
     if db.has_achievement_complete(player_id, achieve_id):
         return False
-    db.mark_achievement_complete(player_id, achieve_id)
+    finish_time = db.mark_achievement_complete(player_id, achieve_id)
     # 元成就(类型137)以指定成就完成为条件；在同一动作帧内级联，
     # 这样主线/行为成就完成时不会留下永远无法触发的后置成就。
     with batch(session):
@@ -260,12 +259,12 @@ def _finish_once(session, player_id, achieve_id):
         return True
     if _acc() is not None:
         # 缓冲内: 防重标记照打, 1764 由 _flush 统一补发
-        _acc()["finished"].append(achieve_id)
+        _acc()["finished"].append((achieve_id, finish_time))
         return True
     n = AchieveFinishNotice()
     n.status = StatusCode.StatusCode_OK
     n.finish_info.achieve_id = achieve_id
-    n.finish_info.finish_time = int(time.time())
+    n.finish_info.finish_time = finish_time
 
     session.send(MsgId.AchieveFinishNotice, n, 0)  # 1764
     # 推进以该成就为条件的任务(镜像由 _write->quest_track.advance 完成,
