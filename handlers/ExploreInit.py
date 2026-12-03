@@ -10,9 +10,9 @@ from utils.res_loader import res
 
 """
 # 探索初始化 1819 1820
-探索进度统一走 utils/garden_state 内存态,
+探索进度统一走 utils/garden_state 持久化状态,
 与 Explore/ExploreCollectReward 等 handler 的读写口径保持一致;
-探索点清单/采集物取 Explore.json explore_area
+探索点清单取 Explore.json explore_area，采集物返回实际探索获得记录。
 """
 
 

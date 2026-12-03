@@ -736,6 +736,14 @@ CREATE TABLE IF NOT EXISTS explores (
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS explore_collections (
+    player_id INTEGER NOT NULL,
+    explore_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    PRIMARY KEY (player_id, explore_id, item_id),
+    FOREIGN KEY (player_id, explore_id) REFERENCES explores(player_id, explore_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS activity_explores (
     player_id INTEGER NOT NULL,
     activity_id INTEGER NOT NULL,

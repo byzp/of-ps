@@ -119,8 +119,6 @@ class Handler(PacketHandler):
         e["times"] += 1
         e["start_time"] = 0
         e["is_quick_finish"] = False
-        garden_state.fill_explore_info(rsp.explore, req.explore_id, e)
-        garden_state.set_explore(session.player_id, req.explore_id, e)
 
         # 发放产出物(explore_area.explore_area_item.rewar_item_i_d)
         pack = PackNotice()
@@ -133,6 +131,12 @@ class Handler(PacketHandler):
             )
             rsp.reward_item.add().CopyFrom(gain)
             pack.items.add().CopyFrom(total)
+            if item_id not in e["collect_item_id"]:
+                db.record_explore_item(session.player_id, req.explore_id, item_id)
+                e["collect_item_id"].append(item_id)
+
+        garden_state.set_explore(session.player_id, req.explore_id, e)
+        garden_state.fill_explore_info(rsp.explore, req.explore_id, e)
 
         rsp.interval_id = garden_state.discover_interval(session.player_id, req.explore_id)
 

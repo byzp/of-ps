@@ -112,7 +112,9 @@ def _discover_interval(player_id, explore_id):
 
 def get_explore(player_id, explore_id):
     """获取(必要时创建)玩家某探索点的进度 dict"""
-    return db.get_explore(player_id, explore_id)
+    state = db.get_explore(player_id, explore_id)
+    state["collect_item_id"] = db.get_explore_collections(player_id, explore_id)
+    return state
 
 
 def set_explore(player_id, explore_id, state):
@@ -121,13 +123,13 @@ def set_explore(player_id, explore_id, state):
 
 
 def fill_explore_info(info, explore_id, e):
-    """把进度写入 PlayerExploreInfo, 采集物取 Explore.json explore_area_item"""
+    """把进度写入 PlayerExploreInfo，只返回此探索点实际获得过的奖励类型。"""
     info.explore_id = explore_id
     info.times = e["times"]
     info.start_time = e["start_time"]
     info.is_quick_finish = e["is_quick_finish"]
     del info.collect_item_id[:]
-    for item_id in explore_collect_items(explore_id):
+    for item_id in e["collect_item_id"]:
         info.collect_item_id.append(item_id)
     info.collect_reward = e["collect_reward"]
 

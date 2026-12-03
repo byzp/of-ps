@@ -3331,6 +3331,23 @@ def get_all_explores(player_id):
     }
 
 
+def get_explore_collections(player_id, explore_id):
+    return [
+        row[0] for row in _rows(
+            "explore_collections", ("item_id",),
+            {"player_id": player_id, "explore_id": explore_id},
+        )
+    ]
+
+
+def record_explore_item(player_id, explore_id, item_id):
+    _put(
+        "explore_collections",
+        {"player_id": player_id, "explore_id": explore_id, "item_id": item_id},
+        {},
+    )
+
+
 def get_activity_explore(player_id, activity_id):
     return _explore_state(
         "activity_explores", player_id, "activity_id", activity_id, "collectable"
