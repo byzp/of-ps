@@ -12,7 +12,7 @@ from proto.net_pb2 import (
 from server import scene_data as _sd
 from server import furniture_state
 import utils.db as db
-from utils import achieve_track, furniture_inventory
+from utils import achieve_track
 from utils.res_loader import res
 
 """
@@ -137,7 +137,6 @@ class Handler(PacketHandler):
         session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
         if rsp1.items:
             session.send(MsgId.PackNotice, rsp1, 0)
-            furniture_inventory.notify(session.player_id, rsp1.items, session)
 
         # 场景广播: 家具更新(同场景频道玩家)
 

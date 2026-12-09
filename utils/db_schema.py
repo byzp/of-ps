@@ -223,6 +223,8 @@ CREATE TABLE IF NOT EXISTS furnitures (
     FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_furnitures_player ON furnitures(player_id);
+
 CREATE TABLE IF NOT EXISTS areas (
     player_id INTEGER NOT NULL,
     scene_id INTEGER NOT NULL,

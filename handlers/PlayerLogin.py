@@ -56,7 +56,9 @@ class Handler(PacketHandler):
             session.channel_id = player_id
         else:
             session.scene_id = scene_data.get_scene_id(player_id)
-            session.channel_id = scene_data.get_channel_id(player_id)
+            session.channel_id = player_id
+            if db.get_hot_channel_skip(player_id) == 0:
+                session.channel_id = scene_data.hottest_channel(session, session.scene_id)
         rsp.scene_id = session.scene_id
         rsp.channel_id = session.channel_id
         session.send(MsgId.PlayerLoginRsp, rsp, packet_id)  # 1003,1004

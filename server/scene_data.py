@@ -33,34 +33,40 @@ lock_chat_msg = threading.Lock()
 lock_session = threading.Lock()
 lock_rec_list = threading.Lock()
 lock_chair = threading.RLock()
-# 本服切频道的选址与落位必须串行，避免多人同时抢到第 50 个位置。
-lock_channel_switch = threading.RLock()
+HOT_CHANNEL_CAPACITY = 30
 
 
-def hottest_channel(session, scene_id: int) -> Optional[int]:
-    """调用方持切频道锁；选加入后至多 50 人的最热频道，无空位则开公共频道。"""
+def hottest_channel(session, scene_id: int) -> int:
+    """按在线人数选未满 30 人的最热频道，否则从 1 查找；允许并发时轻微超限。"""
     players = defaultdict(set)
-    if (in_scene(session, scene_id, session.channel_id) and session.channel_id
-            and not (scene_id == 9999 and session.channel_id > 1000000)):
-        players[session.channel_id]
-    for other in get_session():
+    with lock_session:
+        sessions = list(_session_list)
+    for other in sessions:
+        dungeon = getattr(other, "dungeon", None)
         if (other.player_id == session.player_id
-                or not in_scene(other, scene_id, other.channel_id)
-                or not other.channel_id):
+                or not other.running
+                or not other.logged_in
+                or (dungeon and dungeon[0])
+                or other.scene_id != scene_id
+                or other.channel_id <= 0):
             continue
         # 花园的 UID 频道属于私人空间，不纳入热门推荐。
         if scene_id == 9999 and other.channel_id > 1000000:
             continue
         players[other.channel_id].add(other.player_id)
-    candidates = [channel for channel, members in players.items() if len(members) < 50]
+    candidates = [channel for channel, members in players.items()
+                  if len(members) < HOT_CHANNEL_CAPACITY]
     if candidates:
         return min(candidates, key=lambda channel: (
             -len(players[channel]),
             0 if (scene_id, channel) == (session.scene_id, session.channel_id) else 1,
             channel,
         ))
-    # 已有频道全满或场景无人时，使用最小的空公共频道号。
-    return next((channel for channel in range(1, 100000) if channel not in players), None)
+    # 已有频道全满或场景无人时，从 1 开始找第一个有空位的公共频道。
+    channel = 1
+    while len(players.get(channel, ())) >= HOT_CHANNEL_CAPACITY:
+        channel += 1
+    return channel
 
 
 def fashion_chair_owner(chair_id):
@@ -301,9 +307,12 @@ def broadcast_scene(scene_id, channel_id, msg_id, notice, *, source=None, exclud
         send_scene(session, scene_id, channel_id, msg_id, notice, prepared=prepared)
 
 
-def up_scene_action(scene_id: int, channel_id: int, action: Any, *, source=None) -> None:
+def up_scene_action(scene_id: int, channel_id: int, action: Any, *, source=None, relay=True) -> None:
     with lock_scene_action:
-        _scene_action[scene_id][channel_id].append((action, source) if source is not None else action)
+        queued = (action, source) if source is not None else action
+        if not relay:
+            queued = (action, source, False)
+        _scene_action[scene_id][channel_id].append(queued)
 
 
 def up_chat_msg(chat_channel_id: int, scene_id: int, channel_id: int, notice) -> None:

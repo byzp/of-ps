@@ -143,10 +143,10 @@ class Handler(PacketHandler):
         session.drop_rate_values = drop_rates.fill_info(player_id, rsp.player_drop_rate_info)
         rsp.questionnaire_info.CopyFrom(PlayerQuestionnaireInfo())
         rsp.player_label = player_id
-        rsp.channel_label = player_id
+        rsp.channel_label = session.channel_id
         rsp.month_card_over_due_time = db.get_month_card_over_due_time(player_id)
         rsp.garden_likes_num, _, _, _, _ = db.get_garden_info(player_id)
-        rsp.furniture_item_info.extend(furniture_inventory.inventory(player_id))
+        rsp.furniture_item_info.extend(furniture_inventory.inventory(player_id, session))
         rsp.total_guarantee_dye_num = db.get_dye_guarantee(player_id)
         rsp.month_card_reward_days = db.get_month_card_reward_days(player_id)
         if daily_tasks:

@@ -1525,6 +1525,13 @@ def set_furniture(scene_id, channel_id, player_id, furniture_id, furniture_detai
     )
 
 
+def get_player_furnitures(player_id):
+    """本人在所有场景的实际家具，不包含保存的布置方案。"""
+    return db.execute(
+        "SELECT * FROM furnitures WHERE player_id=?", (player_id,)
+    ).fetchall()
+
+
 def get_furniture(scene_id, channel_id, player_id=None, furniture_id=None):
     if not player_id and not furniture_id:
         cur = db.execute(

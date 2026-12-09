@@ -29,9 +29,8 @@ class Handler(PacketHandler):
         req = ChangeSceneChannelReq()
         req.ParseFromString(data)
 
-        with scene_data.lock_channel_switch:
-            if not self._change_channel(session, req, packet_id):
-                return
+        if not self._change_channel(session, req, packet_id):
+            return
         self._sync_scene(session, packet_id)
 
     def _change_channel(self, session, req, packet_id):

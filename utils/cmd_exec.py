@@ -267,8 +267,12 @@ def _give_to_player(session, cmds):
                         0,
                         instance_id,
                     )
+        item_mgr.unlock_functions(session.player_id, (
+            item.main_item.item_id for item in items
+            if item.main_item.WhichOneof("item") == "base_item"
+            and item.main_item.base_item.num > 0
+        ), session)
         items_by_tag = {}
-        furniture_inventory.notify(session.player_id, items, session)
         for item in items:
             item_tag = item.main_item.item_tag
             if item_tag not in items_by_tag:
@@ -355,8 +359,10 @@ def _give_to_player(session, cmds):
                             0,
                             instance_id,
                         )
+                if (tmp.main_item.WhichOneof("item") == "base_item"
+                        and tmp.main_item.base_item.num > 0):
+                    item_mgr.unlock_functions(session.player_id, [tmp.main_item.item_id], session)
                 session.send(MsgId.PackNotice, rsp, 0)
-                furniture_inventory.notify(session.player_id, rsp.items, session)
                 if (tmp.main_item.WhichOneof("item") == "base_item"
                         and tmp.main_item.base_item.num > 0):
                     action_unlock.notify_granted(session.player_id, [tmp.main_item.item_id], session)

@@ -7,7 +7,7 @@ from proto.net_pb2 import FurnitureDetailsInfo, PackNotice, SceneGardenFurniture
 from network.msg_id import MsgId
 from server import scene_data
 import utils.db as db
-from utils import item_mgr
+from utils import furniture_inventory, item_mgr
 
 
 def is_temporary_location(session, scene_id=None, channel_id=None):
@@ -140,4 +140,8 @@ def _reclaim(session):
         scene_data.broadcast_scene(scene_id, channel_id, MsgId.SceneGardenFurnitureRemoveNotice, notice)
 
     if pack.items and getattr(session, "running", True):
+        released = {}
+        for _, _, _, item_id in removed:
+            released[item_id] = released.get(item_id, 0) + 1
+        furniture_inventory.notify_released(session, released)
         session.send(MsgId.PackNotice, pack, 0)

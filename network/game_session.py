@@ -53,6 +53,7 @@ class GameSession:
         "_send_task",
         "_seq_id",
         "_close_lock",
+        "_closed",
         "_ordered_submit_lock",
         "_ordered_tail",
         "_auth_packet_pending",
@@ -98,7 +99,7 @@ class GameSession:
         "activity_quest_day",
         "drop_rate_values",
         "part_time_week",
-        "running",
+        "_running",
         "verified",
         "logged_in",
         "remote",
@@ -124,6 +125,7 @@ class GameSession:
         self._send_task = None
         self._seq_id = 1
         self._close_lock = threading.Lock()
+        self._closed = False
         self._ordered_submit_lock = threading.Lock()
         self._ordered_tail = None
         self._auth_packet_pending = False
@@ -175,6 +177,22 @@ class GameSession:
         self.logged_in = False
         self.remote = False
 
+    @property
+    def running(self):
+        return self._running
+
+    @running.setter
+    def running(self, value):
+        self._running = value
+        if not value:
+            loop = getattr(self, "_loop", None)
+            event = getattr(self, "_send_event", None)
+            if loop is not None and event is not None:
+                try:
+                    loop.call_soon_threadsafe(event.set)
+                except RuntimeError:
+                    self.close()
+
     async def run(self):
         self._send_task = asyncio.create_task(
             self._send_loop(), name=f"sender-{self.address}"
@@ -196,6 +214,12 @@ class GameSession:
         except Exception:
             logger.exception("Session error for %s", self.address)
         finally:
+            if self._send_task is not None and not self.running and not self._closed:
+                # 旧连接读端同时结束时，也先送出已排队的踢下线通知。
+                try:
+                    await asyncio.wait_for(self._send_task, timeout=3)
+                except TimeoutError:
+                    logger.warning("Timed out draining stopped session %s", self.address)
             self.close()
             if self._send_task is not None:
                 self._send_task.cancel()
@@ -270,6 +294,9 @@ class GameSession:
     def send(self, msg_id: int, message: Message, packet_id: int, is_bin: bool = False):
         if not self.running:
             return
+        if not is_bin and msg_id in (MsgId.PackNotice, MsgId.PackNotShowNotice):
+            from utils import furniture_inventory
+            message = furniture_inventory.project_pack(self, message)
         data, flag = self.prepare_packet(message, is_bin)
         self.send_encoded(msg_id, data, packet_id, flag)
 
@@ -303,9 +330,9 @@ class GameSession:
         out_buf = bytearray(65536)
         head_proto = PacketHead()
         try:
-            while self.running:
+            while True:
                 await self._send_event.wait()
-                while self.running:
+                while True:
                     with self._send_lock:
                         tasks = []
                         while self._send_queue and len(tasks) < self._SEND_BATCH_LIMIT:
@@ -313,6 +340,9 @@ class GameSession:
                         if not self._send_queue:
                             self._send_event.clear()
                     if not tasks:
+                        if not self.running:
+                            self.close()
+                            return
                         break
 
                     current_offset = 0
@@ -347,7 +377,8 @@ class GameSession:
                         out_buf[body_start : body_start + body_len] = task.data
                         current_offset += total_len
 
-                    if not self.running or self.writer.is_closing():
+                    # 重复登录先入队踢下线通知再停止业务；排空旧队列后关闭 TCP。
+                    if getattr(self, "_closed", False) or self.writer.is_closing():
                         return
                     self.writer.write(memoryview(out_buf)[:current_offset])
                     await self.writer.drain()
@@ -361,9 +392,10 @@ class GameSession:
 
     def close(self):
         with self._close_lock:
-            if not self.running:
+            if getattr(self, "_closed", False):
                 return
-            self.running = False
+            self._closed = True
+            self._running = False
         from server.furniture_state import reclaim
         from server.scene_data import release_chair
 
