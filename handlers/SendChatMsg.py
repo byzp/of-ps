@@ -14,6 +14,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from server.scene_data import up_chat_msg, in_scene
+from network.remote_link import is_remote_player_id
 
 import utils.db as db
 from utils import achieve_track, cmd_exec
@@ -90,23 +91,24 @@ class Handler(PacketHandler):
         if req.type == ChatChannelType.ChatChannel_Private and req.player_id:
             a, b = sorted((session.player_id, req.player_id))
             pair_key = f"{a}:{b}"
-        append_chat_history(
-            req.type,
-            {
-                "player_id": tmp.msg.player_id,
-                "head": tmp.msg.head,
-                "badge": tmp.msg.badge,
-                "name": tmp.msg.name,
-                "text": tmp.msg.text,
-                "expression": tmp.msg.expression,
-                "send_time": tmp.msg.send_time,
-                "avatar_frame": tmp.msg.avatar_frame,
-            },
-            pair_key,
-            scene_id=session.scene_id,
-            channel_id=(session.chat_channel_id if req.type == ChatChannelType.ChatChannel_ChatRoom
-                        else session.channel_id),
-        )
+        if not (req.type == ChatChannelType.ChatChannel_Private and is_remote_player_id(req.player_id)):
+            append_chat_history(
+                req.type,
+                {
+                    "player_id": tmp.msg.player_id,
+                    "head": tmp.msg.head,
+                    "badge": tmp.msg.badge,
+                    "name": tmp.msg.name,
+                    "text": tmp.msg.text,
+                    "expression": tmp.msg.expression,
+                    "send_time": tmp.msg.send_time,
+                    "avatar_frame": tmp.msg.avatar_frame,
+                },
+                pair_key,
+                scene_id=session.scene_id,
+                channel_id=(session.chat_channel_id if req.type == ChatChannelType.ChatChannel_ChatRoom
+                            else session.channel_id),
+            )
 
         rsp = SendChatMsgRsp()
         rsp.status = StatusCode.StatusCode_OK

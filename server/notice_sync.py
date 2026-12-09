@@ -104,7 +104,8 @@ def _sync_scene_actions():
     sources = {s.player_id: s for s in get_session()}
     for (sid, cid), notices in pending.items():
         for queued in notices:
-            notice, origin = queued if isinstance(queued, tuple) else (queued, None)
+            notice, origin = queued[:2] if isinstance(queued, tuple) else (queued, None)
+            relay = queued[2] if isinstance(queued, tuple) and len(queued) > 2 else True
             filtered = ServerSceneSyncDataNotice(status=notice.status)
             local = ServerSceneSyncDataNotice(status=notice.status)
             for data in notice.data:
@@ -122,7 +123,7 @@ def _sync_scene_actions():
                         entry.server_data.add().CopyFrom(event)
                 if not entry.server_data:
                     del filtered.data[-1]
-                elif not is_remote_player_id(data.player_id):
+                elif relay and not is_remote_player_id(data.player_id):
                     local.data.add().CopyFrom(entry)
             if filtered.data:
                 broadcast_scene(sid, cid, MsgId.ServerSceneSyncDataNotice, filtered)
@@ -241,7 +242,7 @@ def notice_sync_loop():
                 if session.running and session.logged_in:
                     session.send(MsgId.PlayerOfflineRsp, rsp, 0)
             for session in shutdown_sessions:
-                if session.logged_in:
+                if session.logged_in and not getattr(session, "remote", False):
                     db.set_players_info(
                         session.player_id, "last_login_time", int(start_t * 1000)
                     )

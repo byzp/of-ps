@@ -8,6 +8,7 @@ import json
 import random
 import struct
 from datetime import datetime
+from functools import wraps
 from config import Config
 from network.msg_id import MsgId
 from network.game_session import GameSession, snappy
@@ -51,6 +52,13 @@ RECONNECT_MIN = 5.0
 RECONNECT_MAX = 60.0
 SEEN_MSG_TTL = 60.0
 MAX_QUEUED_MSGS = 256
+KCP_FRAGMENT_LIMIT = 16384
+LINK_PROTOCOL_VERSION = 2
+MAX_LINK_MESSAGE = 20 * 1024 * 1024
+RETIRED_CONV_TTL = 60.0
+MAX_RETIRED_CONVS = 64
+TOPOLOGY_TTL = 15.0
+MAX_TOPOLOGY_NODES = 4096
 
 DISCONNECTED = 0
 CONNECTING = 1
@@ -75,6 +83,10 @@ class _Link:
         "peer_names",
         "subs",
         "subs_valid",
+        "fragment_limit",
+        "retired_convs",
+        "retired_names",
+        "challenge",
     )
 
     def __init__(self, addr):
@@ -92,6 +104,10 @@ class _Link:
         self.peer_names = set()  # 对端心跳上报的直连服务器名(用于二跳路由)
         self.subs = set()  # 对端订阅的场景 (scene_id<<32|channel_id)
         self.subs_valid = False  # 未收到订阅上报时按"全订阅"处理
+        self.fragment_limit = KCP_FRAGMENT_LIMIT
+        self.retired_convs = {}  # conv -> 失效时间，阻止旧 PROPOSE 覆盖新会话
+        self.retired_names = {}
+        self.challenge = None
 
 
 # _lock 保护以下所有状态。
@@ -100,9 +116,16 @@ _links = {}  # addr -> _Link
 _conv_to_addr = {}  # conv -> addr (含握手中预留的conv)
 _remote_player_ids = {}  # (server_name, 原始玩家ID) -> 本服远程ID
 _remote_id_keys = {}
+_local_player_ids = set()
+_next_remote_id = 1000001
 _channel_owners = {}  # 本服可见私人频道编号 -> (所属服务器, 原始编号)
 _seen_msgs = {}  # msg.id -> time (广播去重)
+_topology = {}  # origin -> (state_version, neighbors, subscriptions, monotonic time)
+_state_version = 0
+_instance_id = uuid.uuid4().hex
+_player_versions = {}  # (origin, raw_player_id) -> last applied version, including offline
 _lock = threading.Lock()
+_identity_lock = threading.RLock()
 _cache_dirty = False
 _socket = None
 _kcp = None
@@ -117,19 +140,104 @@ except Exception:
     KCP_IMPORT_FAILED = True
 
 
+def _serialize_identity(callback):
+    @wraps(callback)
+    def run(*args, **kwargs):
+        with _identity_lock:
+            return callback(*args, **kwargs)
+    return run
+
+
+@_serialize_identity
 def _trans_id(server, pid):
     if not pid or server == _name:
         return pid
     with _lock:
         key = (server, pid)
         if key not in _remote_player_ids:
-            # 本地账号从1000001递增；固定加10000会与本地及其他服玩家相撞。
-            value = 0x80000000 + len(_remote_player_ids)
-            if value > 0xFFFFFFFF:
-                raise OverflowError("Remote player ID space exhausted")
+            value = _allocate_remote_id_locked()
             _remote_player_ids[key] = value
             _remote_id_keys[value] = key
         return _remote_player_ids[key]
+
+
+def _allocate_remote_id_locked():
+    """客户端别名只负责寻址；远端身份由来源节点和映射表标记。"""
+    global _next_remote_id
+    occupied = _local_player_ids | {s.player_id for s in tuple(session_list)
+                                    if not getattr(s, "remote", False)}
+    while _next_remote_id in occupied or _next_remote_id in _remote_id_keys:
+        _next_remote_id += 1
+    if _next_remote_id > 0xFFFFFFFF:
+        raise OverflowError("Remote player ID space exhausted")
+    value = _next_remote_id
+    _next_remote_id += 1
+    return value
+
+
+@_serialize_identity
+def _reserve_local_identity(player_id):
+    """本服登录优先；若占用了临时别名，迁移远端身份及私人频道。"""
+    with _lock:
+        _local_player_ids.add(player_id)
+        key = _remote_id_keys.pop(player_id, None)
+        if key is None:
+            return
+        new_id = _allocate_remote_id_locked()
+        _remote_player_ids[key] = new_id
+        _remote_id_keys[new_id] = key
+        owner = _channel_owners.pop(player_id, None)
+        if owner is not None:
+            _channel_owners[new_id] = owner
+    from server import scene_data
+    visitors = []
+    for actor in get_session():
+        if getattr(actor, "remote", False) and actor.player_id == player_id:
+            scene_data.release_chair(actor)
+            notice = ServerSceneSyncDataNotice(status=0)
+            notice.data.add(player_id=player_id).server_data.add(action_type=SceneActionType.SceneActionType_LEAVE)
+            up_scene_action(actor.scene_id, actor.channel_id, notice, relay=False)
+            actor.player_id = new_id
+            actor.scene_player.player_id = new_id
+        if owner is not None and actor.channel_id == player_id:
+            actor.channel_id = new_id
+            if not getattr(actor, "remote", False):
+                visitors.append(actor)
+    for actor in get_session():
+        if getattr(actor, "remote", False) and actor.player_id == new_id:
+            notice = ServerSceneSyncDataNotice(status=0)
+            notice.data.add(player_id=new_id).server_data.add(
+                action_type=SceneActionType.SceneActionType_ENTER).player.CopyFrom(actor.scene_player)
+            up_scene_action(actor.scene_id, actor.channel_id, notice, relay=False)
+    return new_id, visitors
+
+
+def reserve_local_player_id(player_id):
+    changed = _reserve_local_identity(player_id)
+    if changed is None:
+        return
+    new_id, visitors = changed
+    # 客户端刷新会读取本服场景锁；必须在身份锁之外执行。
+    from proto.net_pb2 import ChangeSceneChannelRsp
+    from utils.pb_create import make_SceneDataNotice
+    for actor in visitors:
+        actor.send(MsgId.ChangeSceneChannelRsp, ChangeSceneChannelRsp(status=0,
+                   scene_id=actor.scene_id, channel_id=new_id, channel_label=new_id), 0)
+        actor.send(MsgId.SceneDataNotice, make_SceneDataNotice(actor), 0)
+        sync_player(actor)
+
+
+@_serialize_identity
+def claim_local_player_id(minimum):
+    """注册时原子预留真实 UID，防止账号建好但尚未登录时被分配为别名。"""
+    with _lock:
+        player_id = minimum
+        while player_id in _local_player_ids or player_id in _remote_id_keys:
+            player_id += 1
+        if player_id > 0xFFFFFFFF:
+            raise OverflowError("Local player ID space exhausted")
+        _local_player_ids.add(player_id)
+        return player_id
 
 
 def is_remote_player_id(player_id):
@@ -146,12 +254,14 @@ def _send_raw(data, addr):
         logger.debug(f"sendto {addr} failed: {e}")
 
 
-def _send_neg(addr, ntype, conv):
+def _send_neg(addr, ntype, conv, challenge="", challenge_for=""):
     neg = LinkNegotiate(
         type=ntype,
         conv=conv,
         server_name=_name,
         is_public=bool(Config.SELF_ADDR_IS_PUBLIC),
+        protocol_version=LINK_PROTOCOL_VERSION,
+        instance_id=_instance_id, challenge=challenge, challenge_for=challenge_for,
     )
     _send_raw(struct.pack("!B", PACKET_NEGOTIATE) + neg.SerializeToString(), addr)
 
@@ -163,8 +273,17 @@ def _alloc_conv_locked():
             return conv
 
 
+def _retire_conv_locked(link, conv, now):
+    link.retired_convs = {conv: until for conv, until in link.retired_convs.items() if until > now}
+    if conv:
+        link.retired_convs[conv] = now + RETIRED_CONV_TTL
+        if len(link.retired_convs) > MAX_RETIRED_CONVS:
+            del link.retired_convs[min(link.retired_convs, key=link.retired_convs.get)]
+
+
 def _release_conv_locked(link):
     old = link.conv
+    _retire_conv_locked(link, old, time.monotonic())
     if old and _conv_to_addr.get(old) == link.addr:
         del _conv_to_addr[old]
     link.conv = 0
@@ -176,6 +295,8 @@ def _begin_connect_locked(link, now):
     _release_conv_locked(link)
     link.state = CONNECTING
     link.conv = _alloc_conv_locked()
+    while link.conv in link.retired_convs:
+        link.conv = _alloc_conv_locked()
     _conv_to_addr[link.conv] = link.addr
     link.tries = 1
     link.next_try = now + NEGOTIATE_INTERVAL
@@ -185,35 +306,48 @@ def _begin_connect_locked(link, now):
 def _establish_locked(link, conv, server_name, now, is_public):
     """置为已连接, 返回交给 _after_connected 在锁外执行的上下文"""
     global _cache_dirty
+    reachable = _reachable_servers_locked()
     prev_name = link.server_name if link.state == CONNECTED else ""
+    if link.server_name and link.server_name != server_name:
+        link.retired_names = {name: until for name, until in link.retired_names.items() if until > now}
+        link.retired_names[link.server_name] = now + RETIRED_CONV_TTL
+        if len(link.retired_names) > MAX_RETIRED_CONVS:
+            del link.retired_names[min(link.retired_names, key=link.retired_names.get)]
     old_conv = _release_conv_locked(link)
     link.state = CONNECTED
     link.conv = conv
+    link.retired_convs.pop(conv, None)
     link.server_name = server_name
     link.last_seen = now
     link.tries = 0
     link.reconnect_delay = RECONNECT_MIN
     link.is_public = is_public
+    link.fragment_limit = KCP_FRAGMENT_LIMIT
     # 每次建立连接都是新的会话, 路由/订阅信息等对方心跳重新上报
     link.peer_names = set()
     link.subs = set()
     link.subs_valid = False
+    link.challenge = None
+    _topology.pop(server_name, None)
     if not link.ever_connected:
         link.ever_connected = True
         _cache_dirty = True
     _conv_to_addr[conv] = link.addr
     queued, link.queued = link.queued, []
-    return (link.addr, conv, server_name, queued, old_conv, prev_name)
+    departed = reachable - _reachable_servers_locked()
+    if prev_name == server_name:
+        departed.add(prev_name)
+    return (link.addr, conv, server_name, queued, old_conv, departed, link.fragment_limit)
 
 
 def _after_connected(ctx):
-    addr, conv, server_name, queued, old_conv, prev_name = ctx
+    addr, conv, server_name, queued, old_conv, departed, fragment_limit = ctx
     if old_conv and old_conv != conv:
         _kcp.remove(old_conv)
-    if prev_name:
-        # 已连接状态下对方提议了新conv => 对端重启过, 旧远程会话作废等待重新同步
-        _drop_remote_sessions(prev_name)
-    session = _kcp.get_or_create(conv)
+    for origin in departed:
+        # 连接代际改变后，清理已不可达的旧身份，等待各源服重新同步。
+        _drop_remote_sessions(origin)
+    session = _kcp.get_or_create(conv, max_fragments=fragment_limit)
     for data in queued:
         session.send(data)
     logger.info(f"Server connected: {server_name} at {addr}")
@@ -241,6 +375,25 @@ def _connect(addr, force=False):
     _send_neg(addr, LinkNegotiate.PROPOSE, conv)
 
 
+def connect_server(endpoint):
+    """手动添加 IPv4 节点并立即握手；已连接或握手中时不重建会话。"""
+    host, separator, port_text = endpoint.rpartition(":")
+    if (not separator or "\x00" in host or not port_text.isascii() or not port_text.isdecimal()
+            or len(port_text) > 5 or not 1 <= int(port_text) <= 65535):
+        return "Invalid node address; use IPv4:port (port 1..65535)."
+    try:
+        socket.inet_pton(socket.AF_INET, host)
+    except OSError:
+        return "Invalid node address; use IPv4:port (port 1..65535)."
+    if not Config.LINK_OTHER_SERVER or _socket is None or _kcp is None:
+        return "Interconnection is disabled."
+    addr = (host, int(port_text))
+    if addr == tuple(Config.SELF_ADDR):
+        return "Cannot connect to this node itself."
+    _connect(addr, force=True)
+    return f"Connection requested: {host}:{addr[1]}."
+
+
 def _disconnect(addr, reason, conv=None):
     now = time.monotonic()
     with _lock:
@@ -249,6 +402,7 @@ def _disconnect(addr, reason, conv=None):
             return
         if conv is not None and link.conv != conv:
             return
+        reachable = _reachable_servers_locked()
         old_conv = _release_conv_locked(link)
         name = link.server_name
         link.state = DISCONNECTED
@@ -256,19 +410,79 @@ def _disconnect(addr, reason, conv=None):
         link.tries = 0
         link.next_try = now + link.reconnect_delay
         link.reconnect_delay = min(link.reconnect_delay * 2, RECONNECT_MAX)
+        departed = reachable - _reachable_servers_locked()
     logger.warning(f"Server disconnected: {name or addr} ({reason})")
     if old_conv:
         _kcp.remove(old_conv)
-    if name:
-        _drop_remote_sessions(name)
+    for origin in departed:
+        _drop_remote_sessions(origin)
+    heartbeat, _ = _make_state_heartbeat()
+    _broadcast(heartbeat)
 
 
+def _reachable_servers_locked():
+    return set(_route_tree_locked(_name)) - {_name}
+
+
+def _route_tree_locked(root):
+    """以来源节点为根的确定性最短路径树；调用方持 _lock。"""
+    graph = {origin: state[1] for origin, state in _topology.items()}
+    direct = {peer.server_name for peer in _links.values() if peer.state == CONNECTED}
+    graph[_name] = direct
+    for peer in _links.values():
+        if peer.state == CONNECTED and peer.subs_valid and peer.server_name not in _topology:
+            graph[peer.server_name] = peer.peer_names
+    parents, queue = {root: None}, [root]
+    for origin in queue:
+        for target in sorted(graph.get(origin, ())):
+            if target in parents:
+                continue
+            # 已知双方状态时，任一端撤销边即停止使用，防止旧通告保活离线节点。
+            if origin != _name and target in graph and origin not in graph[target]:
+                continue
+            parents[target] = origin
+            queue.append(target)
+    return parents
+
+
+def _data_plan_locked(origin, targets):
+    parents = _route_tree_locked(origin)
+    if origin not in _topology:
+        # v2 旧端不会转发状态；其二跳指令仍可经本服直连目标执行。
+        for peer in _links.values():
+            if peer.state == CONNECTED and peer.server_name == origin:
+                parents[_name] = origin
+        if _name in parents:
+            for peer in _links.values():
+                if peer.state == CONNECTED and peer.server_name != origin:
+                    parents.setdefault(peer.server_name, _name)
+    plan = {}
+    for target in sorted(targets - {_name, origin}):
+        hop = target
+        while hop in parents and parents[hop] not in (None, _name):
+            hop = parents[hop]
+        if hop in parents and parents[hop] == _name:
+            plan.setdefault(hop, []).append(target)
+    return [(peer.conv, [target for target in plan[peer.server_name] if target != peer.server_name])
+            for peer in _links.values() if peer.state == CONNECTED and peer.server_name in plan]
+
+
+@_serialize_identity
 def _drop_remote_sessions(name):
     with lock_session:
-        for s in session_list:
-            if getattr(s, "remote", False) and getattr(s, "server_name", "") == name:
-                s.running = False
-        session_list[:] = [s for s in session_list if s.running]
+        departed = [s for s in session_list
+                    if getattr(s, "remote", False) and getattr(s, "server_name", "") == name]
+        session_list[:] = [s for s in session_list
+                           if not (getattr(s, "remote", False) and getattr(s, "server_name", "") == name)]
+    from server import scene_data
+    for session in departed:
+        scene_data.release_chair(session)
+        if in_scene(session, session.scene_id, session.channel_id):
+            notice = ServerSceneSyncDataNotice(status=0)
+            notice.data.add(player_id=session.player_id).server_data.add(
+                action_type=SceneActionType.SceneActionType_LEAVE)
+            up_scene_action(session.scene_id, session.channel_id, notice, relay=False)
+        session.running = False
 
 
 def _on_negotiate(payload, addr):
@@ -276,6 +490,23 @@ def _on_negotiate(payload, addr):
     neg = LinkNegotiate()
     neg.ParseFromString(payload)
     now = time.monotonic()
+
+    if not neg.conv or not neg.server_name:
+        return
+    if neg.protocol_version != LINK_PROTOCOL_VERSION:
+        if neg.type != LinkNegotiate.REJECT_VERSION:
+            _send_neg(addr, LinkNegotiate.REJECT_VERSION, neg.conv)
+        with _lock:
+            peer = _links.get(addr)
+            current = peer is not None and peer.conv == neg.conv
+        if current:
+            _disconnect(addr, "protocol version mismatch", conv=neg.conv)
+        logger.warning("Rejected link %s: protocol version %s, expected %s",
+                       addr, neg.protocol_version, LINK_PROTOCOL_VERSION)
+        return
+    if neg.type == LinkNegotiate.REJECT_VERSION:
+        _disconnect(addr, "peer rejected protocol version", conv=neg.conv)
+        return
 
     if neg.type == LinkNegotiate.PROPOSE:
         reply = None
@@ -290,14 +521,25 @@ def _on_negotiate(payload, addr):
                 if link is None:
                     link = _Link(addr)
                     _links[addr] = link
-                if link.state == CONNECTED and link.conv == neg.conv:
+                if (link.retired_convs.get(neg.conv, 0) > now
+                        or (neg.server_name != link.server_name and link.retired_names.get(neg.server_name, 0) > now)):
+                    reply = (LinkNegotiate.CONFLICT, neg.conv)
+                elif link.state == CONNECTED and link.conv == neg.conv:
                     # 对方没收到ACCEPT重发了PROPOSE, 幂等应答
                     reply = (LinkNegotiate.ACCEPT, neg.conv)
                 elif link.state == CONNECTING and neg.conv < link.conv:
                     # 双方同时PROPOSE: 统一采用较大的conv, 对方会接受我们的提议
-                    pass
+                    _retire_conv_locked(link, neg.conv, now)
                 elif link.state == CONNECTING and neg.conv == link.conv:
                     reply = (LinkNegotiate.CONFLICT, neg.conv)
+                elif neg.instance_id and not (
+                    link.challenge is not None and link.challenge[:3] == (neg.conv, neg.instance_id, neg.challenge)
+                    and now < link.challenge[3]
+                ):
+                    if (link.challenge is None or link.challenge[:2] != (neg.conv, neg.instance_id)
+                            or now >= link.challenge[3]):
+                        link.challenge = (neg.conv, neg.instance_id, uuid.uuid4().hex, now + 5)
+                    reply = (LinkNegotiate.CHALLENGE, neg.conv, link.challenge[2], neg.instance_id)
                 else:
                     # 未连接 / 同时PROPOSE中对方conv更大 / 对端重启换了conv
                     established = _establish_locked(
@@ -305,15 +547,23 @@ def _on_negotiate(payload, addr):
                     )
                     reply = (LinkNegotiate.ACCEPT, neg.conv)
         if reply is not None:
-            _send_neg(addr, reply[0], reply[1])
+            _send_neg(addr, *reply)
         if established is not None:
             _after_connected(established)
+
+    elif neg.type == LinkNegotiate.CHALLENGE:
+        with _lock:
+            peer = _links.get(addr)
+            valid = (neg.challenge_for == _instance_id and bool(neg.challenge) and peer is not None
+                     and peer.state in (CONNECTING, CONNECTED) and peer.conv == neg.conv)
+        if valid:
+            _send_neg(addr, LinkNegotiate.PROPOSE, neg.conv, neg.challenge)
 
     elif neg.type == LinkNegotiate.ACCEPT:
         established = None
         with _lock:
             link = _links.get(addr)
-            if link is not None and link.state == CONNECTING:
+            if link is not None and link.state == CONNECTING and link.conv == neg.conv:
                 other = _conv_to_addr.get(neg.conv)
                 if other is None or other == addr:
                     established = _establish_locked(
@@ -326,7 +576,7 @@ def _on_negotiate(payload, addr):
         conv = None
         with _lock:
             link = _links.get(addr)
-            if link is not None and link.state == CONNECTING:
+            if link is not None and link.state == CONNECTING and link.conv == neg.conv:
                 conv = _begin_connect_locked(link, now)
         if conv is not None:
             _send_neg(addr, LinkNegotiate.PROPOSE, conv)
@@ -348,14 +598,20 @@ def _pack(msg):
 
 
 def _unpack(data):
+    if snappy.decompress_raw_len(data) > MAX_LINK_MESSAGE:
+        raise ValueError("Link message exceeds 20 MiB")
     msg = LinkMessage()
     msg.ParseFromString(bytes(snappy.decompress_raw(data)))
     return msg
 
 
 def _make_msg(mtype):
+    global _state_version
     with _lock:
         msg = LinkMessage(id=uuid.uuid4().hex, origin=_name, type=mtype)
+        if mtype == LinkMessage.PLAYER:
+            _state_version = max(_state_version + 1, time.time_ns())
+            msg.state_version = _state_version
         _seen_msgs[msg.id] = time.time()
     return msg
 
@@ -397,6 +653,7 @@ def _sub_key(scene_id, channel_id):
     return (int(scene_id) << 32) | (int(channel_id) & 0xFFFFFFFF)
 
 
+@_serialize_identity
 def _channel_owner(channel_id):
     if channel_id < 1000000:
         return "", 0
@@ -404,6 +661,7 @@ def _channel_owner(channel_id):
         return _channel_owners.get(channel_id, (_name, channel_id))
 
 
+@_serialize_identity
 def _import_channel(origin, channel_id, owner_server="", owner_id=0):
     """公共频道共享；私人频道必须同时携带服务器与原始编号。"""
     if not owner_server and channel_id < 1000000:
@@ -426,71 +684,35 @@ def _local_subs():
     return subs
 
 
-def _broadcast_data(msg, interest=None):
-    """数据面按需直发, 不做盲目泛洪:
-    - 直连对端: interest为场景key时只发给订阅了该场景的(未上报订阅的按全订阅处理);
-    - 只能二跳到达的服务器(NAT-NAT): 确定性地(名字最小者)指派一个共同邻居中转,
-      写进relay_to字段, 中转方只转发给点名的目标; 订阅未知, 一律发送。
-    每条消息共发送 <= N-1 次, 取代原来 (N-1)^2 次的泛洪。"""
-    with _lock:
-        my = _name
-        connected = {}  # name -> conv (全部直连)
-        wanted = set()  # 其中按订阅需要接收的
-        for l in _links.values():
-            if l.state != CONNECTED:
-                continue
-            connected[l.server_name] = l.conv
-            if interest is None or not l.subs_valid or interest in l.subs:
-                wanted.add(l.server_name)
-        relay_plan = {}  # 中转方name -> [二跳目标name]
-        assigned = set()
-        for l in sorted(
-            (x for x in _links.values() if x.state == CONNECTED),
-            key=lambda x: x.server_name,
-        ):
-            for pn in sorted(l.peer_names):
-                if pn == my or pn in connected or pn in assigned:
-                    continue
-                assigned.add(pn)
-                relay_plan.setdefault(l.server_name, []).append(pn)
-
-    targets = []  # (conv, relay_to)
-    for name, conv in connected.items():
-        rt = relay_plan.get(name, ())
-        if rt or name in wanted:
-            targets.append((conv, rt))
-    if not targets:
-        return
-    plain = None
-    for conv, rt in targets:
-        if rt:
-            del msg.relay_to[:]
-            msg.relay_to.extend(rt)
-            _kcp.send(conv, _pack(msg))
-        else:
-            if plain is None:
-                del msg.relay_to[:]
-                plain = _pack(msg)
-            _kcp.send(conv, plain)
+def _send_data_plan(msg, plan):
+    for conv, targets in plan:
+        del msg.relay_to[:]
+        msg.relay_to.extend(targets)
+        _kcp.send(conv, _pack(msg))
     del msg.relay_to[:]
+
+
+def _broadcast_data(msg, interest=None):
+    """按来源节点的最短路径树发送；中转节点无需订阅目标场景。"""
+    with _lock:
+        targets = _reachable_servers_locked()
+        if interest is not None:
+            for peer in _links.values():
+                if (peer.state == CONNECTED and peer.subs_valid and peer.server_name not in _topology
+                        and interest not in peer.subs):
+                    targets.discard(peer.server_name)
+            for origin, state in _topology.items():
+                if interest not in state[2]:
+                    targets.discard(origin)
+        plan = _data_plan_locked(_name, targets)
+    _send_data_plan(msg, plan)
 
 
 def _relay_data(msg):
-    """执行DATA消息里的中转指令: 只转发给relay_to点名且当前直连的服务器"""
-    targets = set(msg.relay_to)
-    if not targets:
-        return
-    del msg.relay_to[:]
+    """沿同一来源树继续转发最终目标，避免环路及多路径重复。"""
     with _lock:
-        convs = [
-            l.conv
-            for l in _links.values()
-            if l.state == CONNECTED and l.server_name in targets
-        ]
-    if convs:
-        data = _pack(msg)
-        for conv in convs:
-            _kcp.send(conv, data)
+        plan = _data_plan_locked(msg.origin, set(msg.relay_to))
+    _send_data_plan(msg, plan)
 
 
 def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
@@ -523,7 +745,7 @@ def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
                             and in_scene(s, datas[0], datas[1])):
                         s.scene_player.CopyFrom(sd.player)
                     break
-        up_scene_action(datas[0], datas[1], rsp)
+        up_scene_action(datas[0], datas[1], rsp, relay=False)
     elif mid == 1936:
         rsp = ChatMsgNotice()
         rsp.ParseFromString(payload)
@@ -616,24 +838,50 @@ def sync_player(session):
 
 def _on_new_server(name, addr):
     _share_servers(addr)
+    # 让已有邻居立即发现新增的二跳节点，并由各源服补发自己的玩家目录。
+    heartbeat, _ = _make_state_heartbeat()
+    _broadcast(heartbeat)
     _sync_players(addr)
 
 
+def _remote_scene_event(session, action_type):
+    notice = ServerSceneSyncDataNotice(status=0)
+    event = notice.data.add(player_id=session.player_id).server_data.add(action_type=action_type)
+    if action_type == SceneActionType.SceneActionType_ENTER:
+        event.player.CopyFrom(session.scene_player)
+    up_scene_action(session.scene_id, session.channel_id, notice, relay=False)
+
+
+@_serialize_identity
 def _add_remote_player(origin, info):
     # RemoteSession构造内会拿 _lock(_trans_id), 必须在 lock_session 之外完成
     session = RemoteSession(origin, info)
     with lock_session:
-        for s in session_list:
-            if s.player_id == session.player_id and s.running and s.logged_in:
-                with s.scene_lock:
-                    for attr in ("player_name", "scene_id", "channel_id", "chat_channel_id",
-                                 "avatar_id", "badge_id", "dungeon", "running"):
-                        setattr(s, attr, getattr(session, attr))
-                    s.scene_player.CopyFrom(session.scene_player)
-                return True
-        if info.offline:
-            return True
-        session_list.append(session)
+        existing = next((s for s in session_list if s.player_id == session.player_id
+                         and s.running and s.logged_in), None)
+        if existing is None and not info.offline:
+            session_list.append(session)
+    # 座位清理会读取会话快照，必须在全局会话锁之外执行。
+    if existing is not None:
+        with existing.scene_lock:
+            was_visible = in_scene(existing, existing.scene_id, existing.channel_id)
+            changed = (existing.scene_id, existing.channel_id, existing.dungeon[0]) != (
+                session.scene_id, session.channel_id, session.dungeon[0])
+            if was_visible and (changed or info.offline):
+                from server.scene_data import release_chair
+                release_chair(existing)
+                _remote_scene_event(existing, SceneActionType.SceneActionType_LEAVE)
+            for attr in ("player_name", "scene_id", "channel_id", "chat_channel_id",
+                         "avatar_id", "badge_id", "dungeon", "running"):
+                setattr(existing, attr, getattr(session, attr))
+            existing.scene_player.CopyFrom(session.scene_player)
+            if in_scene(existing, existing.scene_id, existing.channel_id) and (not was_visible or changed):
+                _remote_scene_event(existing, SceneActionType.SceneActionType_ENTER)
+        return True
+    if info.offline:
+        return True
+    if in_scene(session, session.scene_id, session.channel_id):
+        _remote_scene_event(session, SceneActionType.SceneActionType_ENTER)
     logger.info(f"Remote player {info.player_name}({info.player_id}) from {origin}")
     return True
 
@@ -643,20 +891,14 @@ def _process(data, addr):
     msg = _unpack(data)
     now = time.monotonic()
     with _lock:
+        # 只刷新实际收包的直连，间接收到来源节点心跳不能证明直连仍可用。
+        link = _links.get(addr)
+        if link is not None and link.state == CONNECTED:
+            link.last_seen = now
         if msg.id in _seen_msgs:
             return
         _seen_msgs[msg.id] = time.time()
         my_name = _name
-        # 能从该地址收到KCP数据即证明对端存活
-        link = _links.get(addr)
-        if link is not None and link.state == CONNECTED:
-            link.last_seen = now
-        # 中转来的消息同样刷新原始服务器的存活时间
-        if msg.origin != my_name:
-            for l in _links.values():
-                if l.state == CONNECTED and l.server_name == msg.origin:
-                    l.last_seen = now
-                    break
 
     if msg.origin == my_name:
         _send_to(_make_msg(LinkMessage.NAME_CONFLICT), addr)
@@ -664,17 +906,32 @@ def _process(data, addr):
 
     if msg.type == LinkMessage.HEARTBEAT:
         if msg.has_state:
-            # 心跳携带对端的直连列表和场景订阅, 用于二跳路由与数据面过滤
             with _lock:
                 link = _links.get(addr)
-                if (
-                    link is not None
-                    and link.state == CONNECTED
-                    and link.server_name == msg.origin
-                ):
+                if not msg.state_version and (link is None or link.server_name != msg.origin):
+                    return
+                previous = _topology.get(msg.origin)
+                if previous is not None and previous[0] and msg.state_version <= previous[0]:
+                    return
+                if previous is None and len(_topology) >= MAX_TOPOLOGY_NODES:
+                    return
+                reachable = _reachable_servers_locked()
+                _topology[msg.origin] = (msg.state_version, set(msg.peer_names), set(msg.subs), now)
+                link = _links.get(addr)
+                if link is not None and link.state == CONNECTED and link.server_name == msg.origin:
                     link.peer_names = set(msg.peer_names)
                     link.subs = set(msg.subs)
                     link.subs_valid = True
+                current = _reachable_servers_locked()
+                departed = reachable - current
+                discovered = bool(current - reachable)
+            for origin in departed:
+                _drop_remote_sessions(origin)
+            if discovered:
+                _sync_players(addr)
+            # 旧版心跳只在直连使用；新版状态沿控制面传播到任意跳数。
+            if msg.state_version:
+                _broadcast(msg, exclude=link.server_name if link is not None else msg.origin)
 
     elif msg.type == LinkMessage.NAME_CONFLICT:
         with _lock:
@@ -686,9 +943,18 @@ def _process(data, addr):
             sa_tuple = (sa.host, sa.port)
             if sa_tuple != tuple(Config.SELF_ADDR):
                 _connect(sa_tuple)
+        # 地址发现同时是新链路的目录同步请求，空地址列表（NAT）也必须处理。
+        # 同名节点快速重连时邻居名不变，不能仅靠心跳中的新增名字触发补发。
+        _sync_players(addr)
         _broadcast(msg, exclude=msg.origin)
 
     elif msg.type == LinkMessage.PLAYER:
+        if msg.state_version:
+            with _lock:
+                key = (msg.origin, msg.player_info.player_id)
+                if msg.state_version <= _player_versions.get(key, 0):
+                    return
+                _player_versions[key] = msg.state_version
         if _add_remote_player(msg.origin, msg.player_info):
             _broadcast(msg, exclude=msg.origin)
 
@@ -706,7 +972,7 @@ def _on_recv(conv, data):
     try:
         _process(data, addr)
     except Exception:
-        # KCPManager会静默吞掉回调异常, 在这里记录
+        # 在网络分发边界记录错误，避免终止 KCP 更新循环。
         logger.exception(f"Error processing link message from {addr}")
 
 
@@ -728,6 +994,7 @@ def _on_kcp_packet(payload, addr):
             and link.state == CONNECTED
             and link.conv == pkt.conv
             and len(pkt.kcp_data) >= OVERHEAD
+            and len(pkt.kcp_data) <= 1400
             and get_conv(pkt.kcp_data) == pkt.conv
         )
     if ok:
@@ -758,11 +1025,14 @@ def _listen():
 
 def _make_state_heartbeat():
     """携带直连列表+场景订阅的心跳"""
+    global _state_version
     subs = _local_subs()
     msg = _make_msg(LinkMessage.HEARTBEAT)
     msg.has_state = True
     msg.subs.extend(subs)
     with _lock:
+        _state_version = max(_state_version + 1, time.time_ns())
+        msg.state_version = _state_version
         msg.peer_names.extend(
             l.server_name for l in _links.values() if l.state == CONNECTED
         )
@@ -808,6 +1078,14 @@ def _maintenance():
                 _send_neg(addr, LinkNegotiate.PROPOSE, conv)
             for addr in timeouts:
                 _disconnect(addr, "heartbeat timeout")
+
+            with _lock:
+                reachable = _reachable_servers_locked()
+                for origin in [origin for origin, state in _topology.items() if now - state[3] > TOPOLOGY_TTL]:
+                    del _topology[origin]
+                departed = reachable - _reachable_servers_locked()
+            for origin in departed:
+                _drop_remote_sessions(origin)
 
             # 订阅集变化(玩家换场景/上下线)时立即发心跳, 缩短对端过滤表的滞后
             if now - last_heartbeat >= HEARTBEAT_INTERVAL or (
@@ -866,6 +1144,11 @@ def init():
         logger.warning("KCP import failed. Link module disabled.")
         return
 
+    from utils import db
+    local_ids = db.get_local_identity_ids()
+    with _lock:
+        _local_player_ids.update(local_ids)
+
     global _socket, _kcp
     _socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     _socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -922,6 +1205,7 @@ def get_server_count():
 class RemoteSession(GameSession):
     def __init__(self, server_name, info):
         self.server_name = server_name
+        self.raw_player_id = info.player_id
         self.player_id = _trans_id(server_name, info.player_id)
         self.player_name = info.player_name
         self.scene_id = info.scene_id

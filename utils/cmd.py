@@ -166,7 +166,7 @@ def _prompt_loop():
                             "tpd player_id/all dungeon_id\n",
                             "kick player_id/all\n",
                             "players\n",
-                            "link",
+                            "link [conn ip:port]\n",
                             "save",
                             "py (Python console; exit() to return)",
                         )

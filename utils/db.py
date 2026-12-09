@@ -654,10 +654,12 @@ def get_sdk_user_info(username, password, *, password_is_md5=False):
 
 def _next_sdk_user_id():
     """网页及 SDK 注册共用 UID 空间，避开尚无账号的导入玩家。"""
-    return db.execute(
+    player_id = db.execute(
         "SELECT MAX(1000000,COALESCE((SELECT MAX(id) FROM users),0),"
         "COALESCE((SELECT MAX(player_id) FROM players),0))+1"
     ).fetchone()[0]
+    from network.remote_link import claim_local_player_id
+    return claim_local_player_id(player_id)
 
 
 @operation
@@ -2154,6 +2156,11 @@ def get_player_ids():
     """全部已知玩家 id(榜单等跨玩家聚合用)"""
     cur = db.execute("SELECT player_id FROM players;")
     return [r[0] for r in cur.fetchall()]
+
+
+def get_local_identity_ids():
+    """本服已占用的账号和玩家 UID；互联别名只在内存中避让。"""
+    return [r[0] for r in db.execute("SELECT id FROM users UNION SELECT player_id FROM players").fetchall()]
 
 
 # ============ 领域状态访问（通过顶层 db 执行） ============

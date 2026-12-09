@@ -36,14 +36,14 @@ extern "C" {
  */
 
 
-static constexpr int KCP_OVERHEAD = 24;
+static constexpr int KCP_OVERHEAD = 25;
 static constexpr uint32_t DEAD_TIMEOUT_MS = 10000;
 static constexpr int KCP_NODELAY = 1;        // Enable nodelay mode
 static constexpr int KCP_INTERVAL = 10;      // Internal update interval (ms)
 static constexpr int KCP_RESEND = 2;         // Fast resend trigger count
 static constexpr int KCP_NC = 1;             // Disable congestion control
-static constexpr int KCP_SNDWND = 128;       // Send window size
-static constexpr int KCP_RCVWND = 128;       // Receive window size
+static constexpr int KCP_SNDWND = 1024;       // Send window size
+static constexpr int KCP_RCVWND = 16384;       // Receive window size
 static constexpr int KCP_MTU = 1400;         // Maximum transmission unit
 
 
@@ -235,14 +235,15 @@ static PyObject* KCPSession_new(PyTypeObject* type, PyObject* args, PyObject* kw
  *     output: Callable that takes bytes and sends as UDP packet
  */
 static int KCPSession_init(KCPSessionObject* self, PyObject* args, PyObject* kwds) {
-    static const char* kwlist[] = {"conv", "output", nullptr};
+    static const char* kwlist[] = {"conv", "output", "max_fragments", nullptr};
+    unsigned int max_fragments = 16384;
     unsigned int conv;
     PyObject* output_callback;
     
     if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "IO", 
+            args, kwds, "IO|I",
             const_cast<char**>(kwlist), 
-            &conv, &output_callback)) {
+            &conv, &output_callback, &max_fragments)) {
         return -1;
     }
     
@@ -275,6 +276,11 @@ static int KCPSession_init(KCPSessionObject* self, PyObject* args, PyObject* kwd
         return -1;
     }
     
+    if (ikcp_set_max_fragments(self->kcp, max_fragments) < 0) {
+        PyErr_SetString(PyExc_ValueError, "max_fragments must be 1..65535");
+        return -1;
+    }
+
     // Store callback with reference
     Py_INCREF(output_callback);
     self->output_callback = output_callback;
@@ -289,7 +295,8 @@ static int KCPSession_init(KCPSessionObject* self, PyObject* args, PyObject* kwd
     // Configure KCP with hardcoded parameters
     // These settings optimize for low latency
     ikcp_nodelay(self->kcp, KCP_NODELAY, KCP_INTERVAL, KCP_RESEND, KCP_NC);
-    ikcp_wndsize(self->kcp, KCP_SNDWND, KCP_RCVWND);
+    ikcp_wndsize(self->kcp, KCP_SNDWND,
+                 max_fragments > KCP_RCVWND ? max_fragments : KCP_RCVWND);
     ikcp_setmtu(self->kcp, KCP_MTU);
     
     return 0;
@@ -409,12 +416,18 @@ static PyObject* KCPSession_send(KCPSessionObject* self, PyObject* args) {
         return nullptr;
     }
     
+    if (buffer.len > 20 * 1024 * 1024) {
+        PyBuffer_Release(&buffer);
+        PyErr_SetString(PyExc_ValueError, "KCP message exceeds 20 MiB");
+        return nullptr;
+    }
+    int sent = -1;
     // Send under mutex
     {
         std::lock_guard<std::mutex> guard(*self->mtx);
         
         if (self->kcp != nullptr) {
-            ikcp_send(
+            sent = ikcp_send(
                 self->kcp,
                 static_cast<const char*>(buffer.buf),
                 static_cast<int>(buffer.len)
@@ -425,6 +438,10 @@ static PyObject* KCPSession_send(KCPSessionObject* self, PyObject* args) {
     
     PyBuffer_Release(&buffer);
     
+    if (sent < 0) {
+        PyErr_SetString(PyExc_ValueError, "KCP message exceeds fragment limit");
+        return nullptr;
+    }
     // Process any queued output (without mutex)
     process_output_queue(self);
     

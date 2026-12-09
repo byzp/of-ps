@@ -77,12 +77,12 @@ class KCPManager:
         self._running = False
         self._update_thread: Optional[threading.Thread] = None
 
-    def get_or_create(self, conv: int) -> KCPSession:
+    def get_or_create(self, conv: int, max_fragments: int = 16384) -> KCPSession:
         """Get existing session or create new one."""
         with self._lock:
             if conv not in self._sessions:
                 output = self._output_factory(conv)
-                session = KCPSession(conv, output)
+                session = KCPSession(conv, output, max_fragments=max_fragments)
                 self._sessions[conv] = session
             return self._sessions[conv]
 
@@ -161,10 +161,7 @@ class KCPManager:
         for conv in dead_convs:
             self.remove(conv)
             if self._on_dead:
-                try:
-                    self._on_dead(conv)
-                except Exception:
-                    pass
+                self._on_dead(conv)
 
         return dead_convs
 
@@ -187,10 +184,7 @@ class KCPManager:
 
                     for conv in convs:
                         for msg in self.recv_all(conv):
-                            try:
-                                self._on_recv(conv, msg)
-                            except Exception:
-                                pass
+                            self._on_recv(conv, msg)
 
                 time.sleep(interval)
 

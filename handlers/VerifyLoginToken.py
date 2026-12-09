@@ -11,6 +11,7 @@ import utils.db as db
 from server.scene_data import _session_list as session_list, lock_session
 from config import Config
 from server import furniture_state
+from network.remote_link import reserve_local_player_id
 
 
 @packet_handler(MsgId.VerifyLoginTokenReq)
@@ -32,12 +33,14 @@ class Handler(PacketHandler):
             session.send(MsgId.VerifyLoginTokenRsp, rsp, packet_id)
             return
 
+        reserve_local_player_id(user_id)
         player_id = db.get_player_id(user_id)
         previous_session = None
         # 只在维护列表时持锁；家具回收会广播并再次读取会话列表。
         with lock_session:
             for i in session_list:
-                if i.player_id == player_id and i.running and i.logged_in:
+                if (not getattr(i, "remote", False) and i.player_id == player_id
+                        and i.running and i.logged_in):
                     previous_session = i
                     session_list.remove(i)
                     break

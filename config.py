@@ -26,13 +26,11 @@ class Config:
     GAME_SERVER_PORT = 11033
 
     # 联服连接
-    LINK_OTHER_SERVER = False
+    LINK_OTHER_SERVER = True
     SELF_ADDR_IS_PUBLIC = False  # NAT 后设为 False
     LINK_LISTEN = ("0.0.0.0", 11000)
     SELF_ADDR = ("0.0.0.0", 11000)
-    LINK_POOL = [
-        ("139.196.113.128", 11000),
-    ]
+    LINK_POOL = []
     LINK_POOL_CACHE = "./link_pool.json"
 
     # 数据库

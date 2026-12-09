@@ -33,11 +33,11 @@ const IUINT32 IKCP_CMD_WINS = 84;		// cmd: window size (tell)
 const IUINT32 IKCP_ASK_SEND = 1;		// need to send IKCP_CMD_WASK
 const IUINT32 IKCP_ASK_TELL = 2;		// need to send IKCP_CMD_WINS
 const IUINT32 IKCP_WND_SND = 32;
-const IUINT32 IKCP_WND_RCV = 128;       // must >= max fragment size
+const IUINT32 IKCP_WND_RCV = 16384;       // must >= max fragment size
 const IUINT32 IKCP_MTU_DEF = 1400;
 const IUINT32 IKCP_ACK_FAST	= 3;
 const IUINT32 IKCP_INTERVAL	= 100;
-const IUINT32 IKCP_OVERHEAD = 24;
+const IUINT32 IKCP_OVERHEAD = 25;
 const IUINT32 IKCP_DEADLINK = 20;
 const IUINT32 IKCP_THRESH_INIT = 2;
 const IUINT32 IKCP_THRESH_MIN = 2;
@@ -251,10 +251,12 @@ ikcpcb* ikcp_create(IUINT32 conv, void *user)
 	kcp->incr = 0;
 	kcp->probe = 0;
 	kcp->mtu = IKCP_MTU_DEF;
-	kcp->mss = kcp->mtu - IKCP_OVERHEAD;
+	kcp->overhead = IKCP_OVERHEAD;
+	kcp->max_fragments = 16384;
+	kcp->mss = kcp->mtu - kcp->overhead;
 	kcp->stream = 0;
 
-	kcp->buffer = (char*)ikcp_malloc((kcp->mtu + IKCP_OVERHEAD) * 3);
+	kcp->buffer = (char*)ikcp_malloc((kcp->mtu + kcp->overhead) * 3);
 	if (kcp->buffer == NULL) {
 		ikcp_free(kcp);
 		return NULL;
@@ -509,7 +511,7 @@ int ikcp_send(ikcpcb *kcp, const char *buffer, int len)
 	if (len <= (int)kcp->mss) count = 1;
 	else count = (len + kcp->mss - 1) / kcp->mss;
 
-	if (count >= (int)IKCP_WND_RCV) {
+	if (count > (int)kcp->max_fragments || count > (int)kcp->rcv_wnd) {
 		if (kcp->stream != 0 && sent > 0) 
 			return sent;
 		return -2;
@@ -763,28 +765,30 @@ int ikcp_input(ikcpcb *kcp, const char *data, long size)
 		ikcp_log(kcp, IKCP_LOG_INPUT, "[RI] %d bytes", (int)size);
 	}
 
-	if (data == NULL || (int)size < (int)IKCP_OVERHEAD) return -1;
+	if (data == NULL || (int)size < (int)kcp->overhead || size > (long)kcp->mtu) return -1;
 
 	while (1) {
 		IUINT32 ts, sn, len, una, conv;
 		IUINT16 wnd;
-		IUINT8 cmd, frg;
+		IUINT8 cmd;
+		IUINT16 frg;
 		IKCPSEG *seg;
 
-		if (size < (int)IKCP_OVERHEAD) break;
+		if (size < (int)kcp->overhead) break;
 
 		data = ikcp_decode32u(data, &conv);
 		if (conv != kcp->conv) return -1;
 
 		data = ikcp_decode8u(data, &cmd);
-		data = ikcp_decode8u(data, &frg);
+		data = ikcp_decode16u(data, &frg);
+		if ((IUINT32)frg >= kcp->max_fragments) return -4;
 		data = ikcp_decode16u(data, &wnd);
 		data = ikcp_decode32u(data, &ts);
 		data = ikcp_decode32u(data, &sn);
 		data = ikcp_decode32u(data, &una);
 		data = ikcp_decode32u(data, &len);
 
-		size -= IKCP_OVERHEAD;
+		size -= kcp->overhead;
 
 		if ((long)size < (long)len || (int)len < 0) return -2;
 
@@ -910,11 +914,11 @@ int ikcp_input(ikcpcb *kcp, const char *data, long size)
 //---------------------------------------------------------------------
 // ikcp_encode_seg
 //---------------------------------------------------------------------
-static char *ikcp_encode_seg(char *ptr, const IKCPSEG *seg)
+static char *ikcp_encode_seg(char *ptr, const IKCPSEG *seg, const ikcpcb *kcp)
 {
 	ptr = ikcp_encode32u(ptr, seg->conv);
 	ptr = ikcp_encode8u(ptr, (IUINT8)seg->cmd);
-	ptr = ikcp_encode8u(ptr, (IUINT8)seg->frg);
+	ptr = ikcp_encode16u(ptr, (IUINT16)seg->frg);
 	ptr = ikcp_encode16u(ptr, (IUINT16)seg->wnd);
 	ptr = ikcp_encode32u(ptr, seg->ts);
 	ptr = ikcp_encode32u(ptr, seg->sn);
@@ -964,12 +968,12 @@ void ikcp_flush(ikcpcb *kcp)
 	count = kcp->ackcount;
 	for (i = 0; i < count; i++) {
 		size = (int)(ptr - buffer);
-		if (size + (int)IKCP_OVERHEAD > (int)kcp->mtu) {
+		if (size + (int)kcp->overhead > (int)kcp->mtu) {
 			ikcp_output(kcp, buffer, size);
 			ptr = buffer;
 		}
 		ikcp_ack_get(kcp, i, &seg.sn, &seg.ts);
-		ptr = ikcp_encode_seg(ptr, &seg);
+		ptr = ikcp_encode_seg(ptr, &seg, kcp);
 	}
 
 	kcp->ackcount = 0;
@@ -1000,22 +1004,22 @@ void ikcp_flush(ikcpcb *kcp)
 	if (kcp->probe & IKCP_ASK_SEND) {
 		seg.cmd = IKCP_CMD_WASK;
 		size = (int)(ptr - buffer);
-		if (size + (int)IKCP_OVERHEAD > (int)kcp->mtu) {
+		if (size + (int)kcp->overhead > (int)kcp->mtu) {
 			ikcp_output(kcp, buffer, size);
 			ptr = buffer;
 		}
-		ptr = ikcp_encode_seg(ptr, &seg);
+		ptr = ikcp_encode_seg(ptr, &seg, kcp);
 	}
 
 	// flush window probing commands
 	if (kcp->probe & IKCP_ASK_TELL) {
 		seg.cmd = IKCP_CMD_WINS;
 		size = (int)(ptr - buffer);
-		if (size + (int)IKCP_OVERHEAD > (int)kcp->mtu) {
+		if (size + (int)kcp->overhead > (int)kcp->mtu) {
 			ikcp_output(kcp, buffer, size);
 			ptr = buffer;
 		}
-		ptr = ikcp_encode_seg(ptr, &seg);
+		ptr = ikcp_encode_seg(ptr, &seg, kcp);
 	}
 
 	kcp->probe = 0;
@@ -1094,14 +1098,14 @@ void ikcp_flush(ikcpcb *kcp)
 			segment->una = kcp->rcv_nxt;
 
 			size = (int)(ptr - buffer);
-			need = IKCP_OVERHEAD + segment->len;
+			need = kcp->overhead + segment->len;
 
 			if (size + need > (int)kcp->mtu) {
 				ikcp_output(kcp, buffer, size);
 				ptr = buffer;
 			}
 
-			ptr = ikcp_encode_seg(ptr, segment);
+			ptr = ikcp_encode_seg(ptr, segment, kcp);
 
 			if (segment->len > 0) {
 				memcpy(ptr, segment->data, segment->len);
@@ -1230,15 +1234,33 @@ IUINT32 ikcp_check(const ikcpcb *kcp, IUINT32 current)
 int ikcp_setmtu(ikcpcb *kcp, int mtu)
 {
 	char *buffer;
-	if (mtu < 50 || mtu < (int)IKCP_OVERHEAD) 
+	if (mtu < 50 || mtu < (int)kcp->overhead)
 		return -1;
-	buffer = (char*)ikcp_malloc((mtu + IKCP_OVERHEAD) * 3);
+	buffer = (char*)ikcp_malloc((mtu + kcp->overhead) * 3);
 	if (buffer == NULL) 
 		return -2;
 	kcp->mtu = mtu;
-	kcp->mss = kcp->mtu - IKCP_OVERHEAD;
+	kcp->mss = kcp->mtu - kcp->overhead;
 	ikcp_free(kcp->buffer);
 	kcp->buffer = buffer;
+	return 0;
+}
+
+int ikcp_set_max_fragments(ikcpcb *kcp, IUINT32 limit)
+{
+	IUINT32 previous_limit, previous_overhead;
+	if (limit < 1 || limit > 65535 || kcp->nsnd_que || kcp->nsnd_buf ||
+		kcp->nrcv_que || kcp->nrcv_buf) return -1;
+	previous_limit = kcp->max_fragments;
+	previous_overhead = kcp->overhead;
+	kcp->max_fragments = limit;
+	kcp->overhead = IKCP_OVERHEAD;
+	if (ikcp_setmtu(kcp, kcp->mtu) < 0) {
+		kcp->max_fragments = previous_limit;
+		kcp->overhead = previous_overhead;
+		return -1;
+	}
+	if (kcp->rcv_wnd < limit) kcp->rcv_wnd = limit;
 	return 0;
 }
 

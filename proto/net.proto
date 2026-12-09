@@ -6566,11 +6566,17 @@ message LinkNegotiate {
         PROPOSE = 0;
         ACCEPT = 1;
         CONFLICT = 2;
+        REJECT_VERSION = 3;
+        CHALLENGE = 4; // 新端在接受提议前确认发送进程仍存活；旧端继续原有握手。
     }
     Type type = 1;
     uint32 conv = 2;
     string server_name = 3;
     bool is_public = 4; // 本机地址是否可被其他服务器直连(用于gossip分享地址)
+    uint32 protocol_version = 5; // 必须与本机互联协议版本完全相同。
+    string instance_id = 6;
+    string challenge = 7;
+    string challenge_for = 8;
 }
 
 message LinkPacket {
@@ -6614,11 +6620,12 @@ message LinkMessage {
     repeated uint32 datas = 6;
     uint32 msg_id = 7;
     bytes payload = 8;
-    repeated string relay_to = 9;   // DATA: 要求接收方转发给这些服务器(用于NAT-NAT二跳中转)
+    repeated string relay_to = 9;   // DATA: 最终目标节点，沿来源节点的最短路径树中转
     repeated string peer_names = 10; // HEARTBEAT: 发送方当前直连的服务器名
     repeated uint64 subs = 11;       // HEARTBEAT: 发送方订阅的场景 (scene_id<<32|channel_id)
     bool has_state = 12;             // HEARTBEAT: 本条心跳携带 peer_names/subs
     string channel_owner_server = 13; // DATA: 场景频道的全局归属
     uint32 channel_owner_id = 14;
+    uint64 state_version = 15;      // HEARTBEAT/PLAYER: 来源节点递增版本，拒绝多路径迟到旧状态；0 为旧版
 }
 //////////////////////

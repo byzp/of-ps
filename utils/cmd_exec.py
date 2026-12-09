@@ -24,10 +24,10 @@ from server.scene_data import get_session, get_verified_sessions
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 import utils.db as db
-from utils import action_unlock, chat_expression, furniture_inventory, item_mgr, player_ability, quest_command
+from utils import action_unlock, chat_expression, item_mgr, player_ability, quest_command
 from utils.pb_create import has_client_config, make_item
 from utils.pb_create import make_SceneDataNotice
-from network.remote_link import get_connected_servers
+from network.remote_link import connect_server, get_connected_servers
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +87,12 @@ def cmd_exec(cmd: str, readfunc=None):
 
 
 def link(cmds):
-    logger.info(str(get_connected_servers()))
+    if len(cmds) == 1:
+        logger.info(str(get_connected_servers()))
+    elif len(cmds) == 3 and cmds[1] == "conn":
+        logger.info(connect_server(cmds[2]))
+    else:
+        logger.warning("Usage: link [conn ip:port]")
 
 
 def players(cmds):
