@@ -140,7 +140,21 @@ def build_notice(player_id, life_type, status=StatusCode.StatusCode_OK):
         a = la.life_achieve_.add()
         a.achieve_id = ach_id
         a.count = cur
+    la.rewarded_life_achieve_id_lst.extend(
+        int(key) for key in db.get_claimed(player_id, "life_achieve")
+    )
     return n
+
+
+def notify_rewarded(session, life_type, achieve_id):
+    """只刷新本次已领取条目，避免整表重放已完成条件及其提示。"""
+    notice = LifeAchieveNotice(status=StatusCode.StatusCode_OK)
+    life = notice.life_achieves.add(life_type=life_type)
+    life.life_achieve_.add(
+        achieve_id=achieve_id, count=achieve_track.progress(session.player_id, achieve_id),
+    )
+    life.rewarded_life_achieve_id_lst.append(achieve_id)
+    session.send(MsgId.LifeAchieveNotice, notice, 0)
 
 
 def notify(session, life_type, previous=None):

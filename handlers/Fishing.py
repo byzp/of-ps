@@ -136,6 +136,11 @@ class Handler(PacketHandler):
                     session.send(MsgId.FishingResultNotice, result, 0)
                     return
                 if has_fish:
+                    previous = {
+                        aid: achieve_track.progress(session.player_id, aid)
+                        for aid, _ in life_achieve.conditions_of(LifeType.LIFE_TYPE_Fishing)
+                        if aid
+                    }
                     item_mgr.grant_items(session.player_id, [(fish_id, 1)],
                         pack_notice=result, session=session)
                     db.add_life_craft_count(session.player_id, LifeType.LIFE_TYPE_Fishing, fish_id, 1)
@@ -144,6 +149,8 @@ class Handler(PacketHandler):
                 # 只有有效结算才更新鱼获、熟练度和成就。
                 if has_fish:
                     make_Achieve(session, fish_id)
+                    achieve_track.report(session, "fish", fish=fish_id, day=fish_s.get("new_day_type"),
+                                         classify=fish_s.get("new_fish_classify_type"))
                     life_blob = db.get_life(session.player_id, LifeType.LIFE_TYPE_Fishing)
                     if life_blob:
                         life_info = LifeBaseInfo.FromString(life_blob)
@@ -153,9 +160,7 @@ class Handler(PacketHandler):
                         prof_notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Fishing
                         prof_notice.life_proficiency.proficiency_value = life_info.proficiency_value
                         session.send(MsgId.LifeProficiencyNotice, prof_notice, 0)
-                        life_achieve.notify(session, LifeType.LIFE_TYPE_Fishing)
-                    achieve_track.report(session, "fish", fish=fish_id, day=fish_s.get("new_day_type"),
-                                         classify=fish_s.get("new_fish_classify_type"))
+                        life_achieve.notify(session, LifeType.LIFE_TYPE_Fishing, previous)
                 else:
                     achieve_track.report(session, "fish_fail")
 

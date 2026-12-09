@@ -8,7 +8,8 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr, achieve_track
+from config import Config
+from utils import item_mgr, achieve_track, life_achieve
 from utils.reward_resolver import resolve_reward
 
 """
@@ -36,6 +37,20 @@ class Handler(PacketHandler):
             return
         reward_id, target = entry
 
+        life_type = next((kind for kind in Config.LIFE_ACHIEVE_LIFE_ITEM_FAMILIES
+                          if req.achieve_id in life_achieve.item_family_conditions(kind)), 0)
+        if not life_type or (req.life_type and req.life_type != life_type):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.GetLifeAchievementRewardRsp, rsp, packet_id)
+            return
+
+        if db.has_claimed(session.player_id, "life_achieve", req.achieve_id):
+            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+            rsp.rewarded_achieve_ids.append(req.achieve_id)
+            session.send(MsgId.GetLifeAchievementRewardRsp, rsp, packet_id)
+            life_achieve.notify_rewarded(session, life_type, req.achieve_id)
+            return
+
         # 须已达成
         if achieve_track.progress(session.player_id, req.achieve_id) < target:
             rsp.status = StatusCode.StatusCode_FAIL  # 成就未达成
@@ -50,7 +65,9 @@ class Handler(PacketHandler):
             return
         if not db.try_claim(session.player_id, "life_achieve", str(req.achieve_id)):
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+            rsp.rewarded_achieve_ids.append(req.achieve_id)
             session.send(MsgId.GetLifeAchievementRewardRsp, rsp, packet_id)
+            life_achieve.notify_rewarded(session, life_type, req.achieve_id)
             return
         item_mgr.grant_items(
             session.player_id, reward_list, session=session, rsp_items=rsp.items
@@ -59,3 +76,4 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         rsp.rewarded_achieve_ids.append(req.achieve_id)
         session.send(MsgId.GetLifeAchievementRewardRsp, rsp, packet_id)  # 1387,1388
+        life_achieve.notify_rewarded(session, life_type, req.achieve_id)
