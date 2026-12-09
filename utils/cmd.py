@@ -124,9 +124,27 @@ else:
 sys.excepthook = _handle_uncaught_main
 
 
+def _stdin_is_interactive():
+    try:
+        if sys.stdin is None:
+            return False
+        return sys.stdin.isatty()
+    except Exception:
+        return False
+
+
 def _prompt_loop():
     global _sigint_count, _sigint_deadline, _session
-    session = PromptSession()
+    if not _stdin_is_interactive():
+        logging.info("stdin is not a terminal; interactive console disabled")
+        return
+    try:
+        session = PromptSession()
+    except Exception:
+        logging.exception(
+            "Failed to initialize interactive console; running without it"
+        )
+        return
     _session = session
     try:
         with patch_stdout():
