@@ -445,8 +445,8 @@ def _route_tree_locked(root):
     return parents
 
 
-def _data_plan_locked(origin, targets):
-    parents = _route_tree_locked(origin)
+def _data_plan_locked(origin, targets, parents=None):
+    parents = dict(_route_tree_locked(origin) if parents is None else parents)
     if origin not in _topology:
         # v2 旧端不会转发状态；其二跳指令仍可经本服直连目标执行。
         for peer in _links.values():
@@ -457,11 +457,21 @@ def _data_plan_locked(origin, targets):
                 if peer.state == CONNECTED and peer.server_name != origin:
                     parents.setdefault(peer.server_name, _name)
     plan = {}
+    first_hops = {}
     for target in sorted(targets - {_name, origin}):
         hop = target
+        path = []
         while hop in parents and parents[hop] not in (None, _name):
+            cached = first_hops.get(hop)
+            if cached is not None:
+                hop = cached
+                break
+            path.append(hop)
             hop = parents[hop]
         if hop in parents and parents[hop] == _name:
+            first_hops[hop] = hop
+            for node in reversed(path):
+                first_hops[node] = hop
             plan.setdefault(hop, []).append(target)
     return [(peer.conv, [target for target in plan[peer.server_name] if target != peer.server_name])
             for peer in _links.values() if peer.state == CONNECTED and peer.server_name in plan]
@@ -695,7 +705,8 @@ def _send_data_plan(msg, plan):
 def _broadcast_data(msg, interest=None):
     """按来源节点的最短路径树发送；中转节点无需订阅目标场景。"""
     with _lock:
-        targets = _reachable_servers_locked()
+        parents = _route_tree_locked(_name)
+        targets = set(parents) - {_name}
         if interest is not None:
             for peer in _links.values():
                 if (peer.state == CONNECTED and peer.subs_valid and peer.server_name not in _topology
@@ -704,7 +715,7 @@ def _broadcast_data(msg, interest=None):
             for origin, state in _topology.items():
                 if interest not in state[2]:
                     targets.discard(origin)
-        plan = _data_plan_locked(_name, targets)
+        plan = _data_plan_locked(_name, targets, parents)
     _send_data_plan(msg, plan)
 
 
@@ -731,20 +742,22 @@ def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
     elif mid == 1208:
         rsp = ServerSceneSyncDataNotice()
         rsp.ParseFromString(payload)
+        remote_sessions = {
+            s.player_id: s for s in get_session() if getattr(s, "remote", False)
+        }
         for d in rsp.data:
             d.player_id = _trans_id(origin, d.player_id)
             for sd in d.server_data:
                 if sd.player.player_id:
                     sd.player.player_id = _trans_id(origin, sd.player.player_id)
-                for s in get_session():
-                    if s.player_id != d.player_id or not getattr(s, "remote", False):
-                        continue
-                    # 位置/副本归属只由 PLAYER 目录更新，排队到达的旧事件不能
-                    # 把已切换的玩家重新放回旧场景。
-                    if (sd.action_type == SceneActionType.SceneActionType_ENTER
-                            and in_scene(s, datas[0], datas[1])):
-                        s.scene_player.CopyFrom(sd.player)
-                    break
+                s = remote_sessions.get(d.player_id)
+                if s is None:
+                    continue
+                # 位置/副本归属只由 PLAYER 目录更新，排队到达的旧事件不能
+                # 把已切换的玩家重新放回旧场景。
+                if (sd.action_type == SceneActionType.SceneActionType_ENTER
+                        and in_scene(s, datas[0], datas[1])):
+                    s.scene_player.CopyFrom(sd.player)
         up_scene_action(datas[0], datas[1], rsp, relay=False)
     elif mid == 1936:
         rsp = ChatMsgNotice()
@@ -929,6 +942,9 @@ def _process(data, addr):
                 _drop_remote_sessions(origin)
             if discovered:
                 _sync_players(addr)
+                # 各节点观察到的断路时序不同；本服目录被清理后，来源服可能
+                # 从未丢失本服路由。请求来源服补发，不能只发送自己的目录。
+                _send_to(_make_msg(LinkMessage.SERVERS), addr)
             # 旧版心跳只在直连使用；新版状态沿控制面传播到任意跳数。
             if msg.state_version:
                 _broadcast(msg, exclude=link.server_name if link is not None else msg.origin)

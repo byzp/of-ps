@@ -109,6 +109,11 @@ class Handler(PacketHandler):
             session.send(MsgId.CookingFoodRsp, rsp, packet_id)
             return
 
+        # 成功和失败任务共用每日基线，必须在事件计数递增前记录。
+        conditions = life_achieve.proficiency_conditions(
+            LifeType.LIFE_TYPE_Cooking, _life_level(session.player_id)
+        )
+        previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
         # 按 successful_probability 判定成败, 成功发放成品 get_item_i_d
         if random.random() < food.get("successful_probability", 1):
             result.is_success = True
@@ -123,10 +128,6 @@ class Handler(PacketHandler):
             )
             # result_items 里填 num=1 的获得量(展示用), 上面 grant_items 已处理
             # 成就: 烹饪成功一次上报(制作/菜谱成品/炉具由事件层归族)
-            conditions = life_achieve.proficiency_conditions(
-                LifeType.LIFE_TYPE_Cooking, _life_level(session.player_id)
-            )
-            previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
             achieve_track.report(
                 session,
                 "cook",
@@ -134,23 +135,6 @@ class Handler(PacketHandler):
                 tool=3 if req.has_camp_fire else 2,
             )
 
-            life_blob = db.get_life(session.player_id, LifeType.LIFE_TYPE_Cooking)
-            if life_blob:
-                info = LifeBaseInfo()
-                info.ParseFromString(life_blob)
-                info.proficiency_value += life_achieve.proficiency_gain(
-                    session.player_id, conditions, previous
-                )
-                db.set_life(
-                    session.player_id,
-                    LifeType.LIFE_TYPE_Cooking,
-                    info.SerializeToString(),
-                )
-                prof_notice = LifeProficiencyNotice()
-                prof_notice.status = StatusCode.StatusCode_OK
-                prof_notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Cooking
-                prof_notice.life_proficiency.proficiency_value = info.proficiency_value
-                session.send(MsgId.LifeProficiencyNotice, prof_notice, 0)
         else:
             # 成就: 烹饪失败
             achieve_track.report(session, "cook_fail")
@@ -181,6 +165,21 @@ class Handler(PacketHandler):
             # 黑暗料理属于已获得的烹饪成品，推进其专属菜谱成就；
             # 失败本身不计入普通成功烹饪次数。
             achieve_track.add(session, 20, match=_DARK_FOOD_ID)
+
+        life_blob = db.get_life(session.player_id, LifeType.LIFE_TYPE_Cooking)
+        if life_blob:
+            info = LifeBaseInfo.FromString(life_blob)
+            info.proficiency_value += life_achieve.proficiency_gain(
+                session.player_id, conditions, previous
+            )
+            db.set_life(
+                session.player_id, LifeType.LIFE_TYPE_Cooking, info.SerializeToString()
+            )
+            prof_notice = LifeProficiencyNotice(status=StatusCode.StatusCode_OK)
+            prof_notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Cooking
+            prof_notice.life_proficiency.proficiency_value = info.proficiency_value
+            session.send(MsgId.LifeProficiencyNotice, prof_notice, 0)
+            life_achieve.notify(session, LifeType.LIFE_TYPE_Cooking, previous)
 
         session.send(MsgId.CookingFoodRsp, rsp, packet_id)
         session.send(MsgId.PackNotice, rsp1, 0)

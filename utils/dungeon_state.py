@@ -1,11 +1,11 @@
-"""副本持久进度；收集/击杀事实按点位去重，任务仍查询通用成就计数。"""
+"""副本持久进度；场景状态按点位保存，缺少点位表的击杀任务逐次计数。"""
 
 import threading
 
 from proto.net_pb2 import DungeonData, SceneTeam
 from server import scene_data
 from utils import achieve_track, db
-from utils.res_loader import res
+from utils.res_loader import find_row, res
 from utils.algo import char_pack, char_unpack
 
 _locks = {}
@@ -129,23 +129,38 @@ def save(session, data):
 
 
 def record_monster(session, monster_index, monster_id, monster_tag):
-    """讨伐只计配置点位与怪物ID均匹配的击杀；场景怪物状态仍按索引保存。"""
+    """有点位表时精确匹配并去重；缺失时按本副本讨伐目标逐次计数。"""
     dungeon_id = session.dungeon[0]
     if not dungeon_id:
         return
+    asset = res.get("ScenesConfigAsset")
+    dungeons = asset.get("Dungeons") if isinstance(asset, dict) else None
     config = next(
         (
             row
-            for row in res["ScenesConfigAsset"]["Dungeons"]
-            if row["ID"] == dungeon_id
+            for row in (dungeons if isinstance(dungeons, (list, tuple)) else ())
+            if isinstance(row, dict) and row.get("ID") == dungeon_id
         ),
         None,
     )
+    monsters = config.get("MonsterInfos") if config else None
     points = {
-        (row["Index"], row["UnitID"])
-        for row in (config.get("MonsterInfos", ()) if config else ())
+        (row.get("Index", 0), row["UnitID"])
+        for row in (monsters if isinstance(monsters, (list, tuple)) else ())
+        if isinstance(row, dict) and row.get("UnitID")
     }
     task_monster = (monster_index, monster_id) in points
+    if not points:
+        # 11102等场景导出没有MonsterInfos，不能据此拒绝真实目标怪的击杀。
+        for aid in task_ids(dungeon_id):
+            condition = find_row("Achieve", "achieve", aid)
+            if condition is None or condition.get("new_achieve_condition") != 42:
+                continue
+            param = condition.get("param")
+            if isinstance(param, (list, tuple)) and len(param) >= 2:
+                if param[0] == dungeon_id and param[1] == monster_id:
+                    task_monster = True
+                    break
     data = load(session.player_id, dungeon_id)
     # 抓包包含任务表外的普通小怪索引0；它们保存场景状态，但不计讨伐目标。
     # 同索引的临时怪物不能提前标记该索引上配置的任务怪已被击败。
@@ -153,12 +168,15 @@ def record_monster(session, monster_index, monster_id, monster_tag):
         task_monster or not any(index == monster_index for index, _ in points)
     ):
         data.monsters.append(monster_index)
-    first_task_monster = task_monster and db.try_claim(
-        session.player_id,
-        "dungeon_monster_points",
-        f"{dungeon_id}:{monster_index}:{monster_id}",
+    # 没有点位表时，多个真实怪物可能上报相同索引，不能按该索引去重。
+    count_task_monster = task_monster and (
+        not points or db.try_claim(
+            session.player_id,
+            "dungeon_monster_points",
+            f"{dungeon_id}:{monster_index}:{monster_id}",
+        )
     )
-    if monster_tag == 3 and not db.try_claim(
+    if points and monster_tag == 3 and not db.try_claim(
         session.player_id,
         "dungeon_boss_points",
         f"{dungeon_id}:{monster_index}:{monster_id}",
@@ -168,7 +186,7 @@ def record_monster(session, monster_index, monster_id, monster_tag):
         session,
         "dungeon_kill",
         dungeon_id=dungeon_id,
-        monster_id=monster_id if first_task_monster else None,
+        monster_id=monster_id if count_task_monster else None,
         monster_tag=monster_tag,
     )
     save(session, data)

@@ -19,10 +19,21 @@ from utils.res_loader import res
 
 def _valid_area_ids():
     ids = set()
-    for e in res.get("Area", {}).get("area_data", {}).get("datas", ()) or ():
-        for g in e.get("area_data_group") or ():
-            if g.get("area_id"):
-                ids.add(g["area_id"])
+    rows = res.get("Area", {}).get("area_data", {}).get("datas")
+    if not isinstance(rows, (list, tuple)):
+        return ids
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        groups = row.get("area_data_group")
+        if not isinstance(groups, (list, tuple)):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            area_id = group.get("area_i_d")
+            if isinstance(area_id, int) and area_id > 0:
+                ids.add(area_id)
     return ids
 
 

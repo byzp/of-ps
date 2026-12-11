@@ -129,7 +129,7 @@ def give(cmds: list):
 
 
 def _positive_id(value):
-    return isinstance(value, str) and value.isascii() and value.isdecimal() and int(value) > 0
+    return isinstance(value, str) and value.isascii() and value.isdecimal()
 
 
 def _give_args(parts):
