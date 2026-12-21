@@ -45,7 +45,7 @@ class Handler(PacketHandler):
                 return
 
         rsp.status = StatusCode.StatusCode_OK
-        session.send(MsgId.MultipleActionAcceptRsp, rsp, packet_id)  # 1977,1978
+        session.send(MsgId.MultipleActionAcceptRsp, rsp, packet_id)
 
         # 接受多人动作邀请后, 向同场景频道广播动作达成。Req.status
         # 不是接受结果；收到此请求本身就是客户端的接受动作。

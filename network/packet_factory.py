@@ -166,7 +166,7 @@ class PacketFactory:
         handler = cls._handlers.get(msg_id)
 
         if handler:
-            if msg_id in (1003, 1005) and not session.verified:
+            if msg_id in (MsgId.PlayerLoginReq, MsgId.PlayerMainDataReq) and not session.verified:
                 session.close()
             else:
                 cls._handle_packet(handler, session, data, packet_id, msg_id)

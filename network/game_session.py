@@ -14,8 +14,10 @@ from network.packet_factory import PacketFactory
 logger = logging.getLogger(__name__)
 
 _HEADER_STRUCT = struct.Struct(">H")
-_UNAUTH_CMDS = frozenset((1001, 1007, 2201, 2203))
-_NOSEQ_CMDS = frozenset((1002, 1004, 1006, 1008))
+_UNAUTH_CMDS = frozenset((MsgId.VerifyLoginTokenReq, MsgId.PlayerPingReq,
+                        MsgId.ClientLogAuthReq, MsgId.ClientLogMessageReq))
+_NOSEQ_CMDS = frozenset((MsgId.VerifyLoginTokenRsp, MsgId.PlayerLoginRsp,
+                       MsgId.PlayerMainDataRsp, MsgId.PlayerPingRsp))
 _COMPRESS_THRESHOLD = Config.COMPRESS_THRESHOLD
 _MAX_HEADER_LENGTH = 64 * 1024
 _MAX_BODY_LENGTH = 16 * 1024 * 1024
@@ -265,11 +267,11 @@ class GameSession:
             if msg_id not in Config.DEBUG_PACKET_PASS:
                 logger.debug("Received message: %s", id_to_name.get(msg_id))
             if not self.verified and msg_id not in _UNAUTH_CMDS:
-                if not (self._auth_packet_pending and msg_id in (1003, 1005)):
+                if not (self._auth_packet_pending and msg_id in (MsgId.PlayerLoginReq, MsgId.PlayerMainDataReq)):
                     self.close()
                     return
 
-            if msg_id == 1001:
+            if msg_id == MsgId.VerifyLoginTokenReq:
                 self._auth_packet_pending = True
 
             body = bytes(self._recv_buf[hend:pend])

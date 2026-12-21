@@ -710,12 +710,12 @@ def _handle_data(origin, datas, mid, payload, player_servers=()):
         logger.warning("Invalid scene scope from %s for message %s: %r", origin, mid, datas)
         return
     datas = list(datas)
-    if mid == 1970:
+    if mid == MsgId.SendActionNotice:
         rsp = SendActionNotice()
         rsp.ParseFromString(payload)
         rsp.from_player_id = _trans_id(origin, rsp.from_player_id)
         up_action(datas[0], datas[1], rsp)
-    elif mid == 1208:
+    elif mid == MsgId.ServerSceneSyncDataNotice:
         rsp = ServerSceneSyncDataNotice()
         rsp.ParseFromString(payload)
         remote_sessions = {
@@ -740,17 +740,17 @@ def _handle_data(origin, datas, mid, payload, player_servers=()):
                         s.scene_player.pet_item_id = sd.player.pet_item_id
                         s.scene_player.pet_name = sd.player.pet_name
         up_scene_action(datas[0], datas[1], rsp, relay=False)
-    elif mid == 1936:
+    elif mid == MsgId.ChatMsgNotice:
         rsp = ChatMsgNotice()
         rsp.ParseFromString(payload)
         rsp.msg.player_id = _trans_id(origin, rsp.msg.player_id)
         up_chat_msg(datas[0], datas[1], datas[2], rsp)
-    elif mid == 1922:
+    elif mid == MsgId.SceneInterActionPlayStatusNotice:
         rsp = SceneInterActionPlayStatusNotice()
         rsp.ParseFromString(payload)
         rsp.player_id = _trans_id(origin, rsp.player_id)
         broadcast_scene(datas[0], datas[1], MsgId.SceneInterActionPlayStatusNotice, rsp)
-    elif mid == 1980:
+    elif mid == MsgId.SendMultipleActionCompleteNotice:
         rsp = SendMultipleActionCompleteNotice()
         rsp.ParseFromString(payload)
         resolved = _resolve_multi_action_players(datas[0], datas[1], rsp, player_servers)
@@ -765,7 +765,7 @@ def _handle_data(origin, datas, mid, payload, player_servers=()):
         rsp = PlayMusicNoteRsp.FromString(payload)
         rsp.player_id = _trans_id(origin, rsp.player_id)
         broadcast_scene(datas[0], datas[1], MsgId.PlayMusicNoteRsp, rsp)
-    elif mid == 1206:
+    elif mid == MsgId.PlayerSceneSyncDataNotice:
         rsp = PlayerSceneSyncDataNotice()
         rsp.ParseFromString(payload)
         for d in rsp.data:
@@ -1182,10 +1182,10 @@ def rsend(msg_id, proto_msg, datas=None):
         notice.action_player_ids.extend(pid for _, pid in owners[1:])
         proto_msg = notice
     msg.payload = proto_msg.SerializeToString()
-    # 高频的动作(1970)/位置同步(1206)只发给对该场景感兴趣的服务器;
-    # 1208(含进场事件,维护全局玩家目录)和1936(聊天,漏一条就是永久丢失)不过滤
+    # 高频的动作和位置同步只发给对该场景感兴趣的服务器；
+    # 场景事件(含进场事件,维护全局玩家目录)和聊天不过滤。
     interest = None
-    if msg_id in (1970, 1206) and datas and len(datas) >= 2:
+    if msg_id in (MsgId.SendActionNotice, MsgId.PlayerSceneSyncDataNotice) and datas and len(datas) >= 2:
         interest = _sub_key(datas[0], datas[1])
     _broadcast_data(msg, interest)
 

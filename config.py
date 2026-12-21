@@ -1,4 +1,5 @@
 from proto.net_pb2 import EArchaeologyType, EBagItemTag, LifeType, QuestStatus
+from network.msg_id import MsgId
 from utils import resource_config as resources
 
 
@@ -49,8 +50,12 @@ class Config:
     SCENE_STATE_SYNC_INTERVAL = 60.0
     STAMINA_SYNC_INTERVAL = 5
     COMPRESS_THRESHOLD = 0
-    # 家具库存可能一次同步数百种，跳过 2312 的逐包调试日志。
-    DEBUG_PACKET_PASS = [1007, 1008, 1203, 1206, 2201, 2202, 2312]
+    # 家具库存可能一次同步数百种，跳过家具库存通知的逐包调试日志。
+    DEBUG_PACKET_PASS = [
+        MsgId.PlayerPingReq, MsgId.PlayerPingRsp,
+        MsgId.PlayerSceneRecordReq, MsgId.PlayerSceneSyncDataNotice,
+        MsgId.ClientLogAuthReq, MsgId.ClientLogAuthRsp, MsgId.FurnitureItemChangeNotice,
+    ]
     # 连续中断信号确认退出的时间窗口，单位：秒。
     CMD_SIGINT_WINDOW = 10.0
 
