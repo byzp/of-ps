@@ -219,6 +219,32 @@ def is_remote_player_id(player_id):
         return player_id in _remote_id_keys
 
 
+def _resolve_multi_action_players(scene_id, channel_id, rsp, player_servers):
+    """按归属服务器和原始 UID 还原动作参与者；缺少映射时不创建别名。"""
+    player_ids = (rsp.from_player_id, *rsp.action_player_ids)
+    if not rsp.action_player_ids or len(player_servers) != len(player_ids):
+        return None
+    local_ids = {
+        s.player_id for s in get_session()
+        if not getattr(s, "remote", False) and in_scene(s, scene_id, channel_id)
+    }
+    mapped = []
+    with _lock:
+        for server, pid in zip(player_servers, player_ids):
+            if not server or not pid:
+                return None
+            if server == _name:
+                if pid not in local_ids:
+                    return None
+                mapped.append(pid)
+            else:
+                alias = _remote_player_ids.get((server, pid))
+                if alias is None:
+                    return None
+                mapped.append(alias)
+    return mapped[0], mapped[1:]
+
+
 def _send_raw(data, addr):
     # UDP发送失败不能把异常抛给调用线程(心跳/监听/KCP更新线程)
     try:
@@ -678,7 +704,7 @@ def _relay_data(msg):
     _send_data_plan(msg, plan)
 
 
-def _handle_data(origin, datas, mid, payload):
+def _handle_data(origin, datas, mid, payload, player_servers=()):
     expected = 3 if mid == MsgId.ChatMsgNotice else 2
     if len(datas) != expected:
         logger.warning("Invalid scene scope from %s for message %s: %r", origin, mid, datas)
@@ -727,8 +753,11 @@ def _handle_data(origin, datas, mid, payload):
     elif mid == 1980:
         rsp = SendMultipleActionCompleteNotice()
         rsp.ParseFromString(payload)
-        rsp.from_player_id = _trans_id(origin, rsp.from_player_id)
-        ids = [_trans_id(origin, player_id) for player_id in rsp.action_player_ids]
+        resolved = _resolve_multi_action_players(datas[0], datas[1], rsp, player_servers)
+        if resolved is None:
+            logger.warning("Invalid player ownership from %s for message %s", origin, mid)
+            return
+        rsp.from_player_id, ids = resolved
         del rsp.action_player_ids[:]
         rsp.action_player_ids.extend(ids)
         broadcast_scene(datas[0], datas[1], MsgId.SendMultipleActionCompleteNotice, rsp)
@@ -925,7 +954,8 @@ def _process(data, addr):
             _broadcast(msg, exclude=msg.origin)
 
     elif msg.type == LinkMessage.DATA:
-        _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload)
+        _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload,
+                     msg.player_servers)
         _relay_data(msg)
 
 
@@ -1140,6 +1170,17 @@ def rsend(msg_id, proto_msg, datas=None):
     if datas:
         msg.datas.extend(datas)
     msg.msg_id = msg_id
+    if msg_id == MsgId.SendMultipleActionCompleteNotice:
+        notice = SendMultipleActionCompleteNotice()
+        notice.CopyFrom(proto_msg)
+        with _lock:
+            owners = [_remote_id_keys.get(pid, (_name, pid))
+                      for pid in (notice.from_player_id, *notice.action_player_ids)]
+        msg.player_servers.extend(server for server, _ in owners)
+        notice.from_player_id = owners[0][1]
+        del notice.action_player_ids[:]
+        notice.action_player_ids.extend(pid for _, pid in owners[1:])
+        proto_msg = notice
     msg.payload = proto_msg.SerializeToString()
     # 高频的动作(1970)/位置同步(1206)只发给对该场景感兴趣的服务器;
     # 1208(含进场事件,维护全局玩家目录)和1936(聊天,漏一条就是永久丢失)不过滤

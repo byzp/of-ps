@@ -6627,5 +6627,8 @@ message LinkMessage {
     string channel_owner_server = 13; // DATA: 场景频道的全局归属
     uint32 channel_owner_id = 14;
     uint64 state_version = 15;      // HEARTBEAT/PLAYER: 来源节点递增版本，拒绝多路径迟到旧状态；0 为旧版
+    // DATA(SendMultipleActionCompleteNotice): 对应 [from_player_id, action_player_ids...]。
+    // payload 使用原始 UID，每个字符串只存归属服务器名。
+    repeated string player_servers = 16;
 }
 //////////////////////
