@@ -11,7 +11,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr, player_effects
+from utils import item_mgr, pet_state, player_effects
 from utils.res_loader import res
 from utils.pb_create import make_item
 
@@ -57,6 +57,7 @@ class Handler(PacketHandler):
         if equipped and equipped in pets:
             db.set_players_info(session.player_id, "pet_instance_id", 0)
             session.send(MsgId.ChangePetRsp, ChangePetRsp(status=StatusCode.StatusCode_OK), 0)
+            pet_state.update_scene_pet(session, notify=True)
             player_effects.refresh_player(session.player_id, session)
 
         for item_id, total_num in reward_items.items():

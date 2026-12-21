@@ -5,10 +5,12 @@ from proto.net_pb2 import (
     PetRenameReq,
     PetRenameRsp,
     PackNotice,
+    ItemDetail,
     StatusCode,
 )
 
 import utils.db as db
+from utils import pet_state
 
 
 @packet_handler(MsgId.PetRenameReq)
@@ -30,10 +32,15 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_PET_NOT_FOUND
             session.send(MsgId.PetRenameRsp, rsp, packet_id)
             return
+        detail = ItemDetail.FromString(pet_b)
+        if detail.main_item.WhichOneof("item") != "pet":
+            rsp.status = StatusCode.StatusCode_PET_NOT_FOUND
+            session.send(MsgId.PetRenameRsp, rsp, packet_id)
+            return
         rsp1 = PackNotice()
         rsp1.status = StatusCode.StatusCode_OK
         tmp = rsp1.items.add()
-        tmp.ParseFromString(pet_b)
+        tmp.CopyFrom(detail)
         tmp.main_item.pet.name = req.name
         db.set_item_detail(
             session.player_id,
@@ -43,3 +50,4 @@ class Handler(PacketHandler):
         )
         session.send(MsgId.PackNotice, rsp1, 0)
         session.send(MsgId.PetRenameRsp, rsp, packet_id)
+        pet_state.update_scene_pet(session, notify=True)

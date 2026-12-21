@@ -41,6 +41,8 @@ from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
 from utils import refresh, scene_progress
 from utils import furniture_capacity
+from utils import pet_state
+from utils.poster_config import valid_poster_item_ids
 
 
 def make_ScenePlayer(session):
@@ -49,6 +51,7 @@ def make_ScenePlayer(session):
     had_fashion_chair = scene_data.has_fashion_chair(session)
     player.player_id = session.player_id
     player.player_name = session.player_name
+    player.phone_case = db.get_phone_case(session.player_id)
 
     player.food_buff_ids.clear()
     player.global_buff_ids.clear()
@@ -111,6 +114,7 @@ def make_ScenePlayer(session):
     if had_fashion_chair and not scene_data.has_fashion_chair(session):
         scene_data.release_fashion_chair_passengers(session)
     update_scene_vehicle(session)
+    pet_state.update_scene_pet(session)
 
 
 def update_scene_vehicle(session):
@@ -442,26 +446,50 @@ def _box_equipment_level(item_id, max_level):
     return lowest["min_level"]
 
 
+_item_indexes = {}
+
+
+def _indexed_item_rows(resource, table, row_id):
+    """配置按真实 i_d 建索引；资源重载后按表对象重新建立，保留重复行顺序。"""
+    rows = table_rows(resource, table)
+    key = (resource, table)
+    cached = _item_indexes.get(key)
+    if cached is None or cached[0] is not rows:
+        index = {}
+        for row in rows:
+            if isinstance(row, dict) and "i_d" in row:
+                index.setdefault(row["i_d"], []).append(row)
+        cached = (rows, index)
+        _item_indexes[key] = cached
+    return cached[1].get(row_id, ())
+
+
 def has_client_config(item_id, item_tag):
-    """功能/被动能力物品必须有配套表行，其余物品保持原有处理。"""
+    """功能、能力及映像物品必须有客户端可用的配套资源。"""
     if item_tag == EBagItemTag.EBagItemTag_UnlockItem:
-        rows = table_rows("PlayerUnlock", "player_unlock")
+        rows = _indexed_item_rows("PlayerUnlock", "player_unlock", item_id)
     elif item_tag == EBagItemTag.EBagItemTag_AbilityItem:
-        rows = table_rows("PlayerAbility", "player_ability")
+        rows = _indexed_item_rows("PlayerAbility", "player_ability", item_id)
+    elif item_tag == EBagItemTag.EBagItemTag_Poster:
+        return item_id in valid_poster_item_ids(res)
     else:
         return True
     return any(isinstance(row, dict) and row.get("i_d") == item_id for row in rows)
 
 
 def make_item(
-    item_id, num=1, player_id=0, item_detail=None, is_all=False, equipment_level=None
+    item_id, num=1, player_id=0, item_detail=None, is_all=False, equipment_level=None,
+    *, item_rows=None,
 ) -> list:
     if equipment_level is not None:
         equipment_level = min(equipment_level, Config.EQUIPMENT_MAX_LEVEL)
     r = []
     if item_detail == None:
         item_detail = ItemDetail()
-    for i in res["Item"]["item"]["datas"]:
+    rows = item_rows if item_rows is not None else (
+        table_rows("Item", "item") if is_all else _indexed_item_rows("Item", "item", item_id)
+    )
+    for i in rows:
         if is_all or i["i_d"] == item_id:
             # Item表保留了已移除的功能/能力道具，全物品发放不能把它们带进背包。
             if is_all and not has_client_config(i["i_d"], i["new_bag_item_tag"]):
@@ -469,7 +497,7 @@ def make_item(
             item_detail.extra_quality = i.get("quality", 0)
             match i["new_bag_item_tag"]:
                 case EBagItemTag.EBagItemTag_Weapon:  # 武器 tag:2
-                    for weapon_i in res["Weapon"]["weapon"]["datas"]:
+                    for weapon_i in _indexed_item_rows("Weapon", "weapon", i["i_d"]):
                         if weapon_i["i_d"] == i["i_d"]:
                             tmp = item_detail.main_item
                             if not weapon_i.get("item_i_d"):
@@ -480,7 +508,7 @@ def make_item(
                             weapon.weapon_id = weapon_i["item_i_d"]
                             weapon.instance_id = db.get_instance_id(player_id)
                             f = True
-                            for prop in res["Weapon"]["weapon_property"]["datas"]:
+                            for prop in _indexed_item_rows("Weapon", "weapon_property", weapon_i["weapon_property_i_d"]):
                                 if weapon_i["weapon_property_i_d"] == prop["i_d"]:
                                     weapon.property_index = _property_group_index(
                                         prop["weapon_property_group_info"],
@@ -491,9 +519,8 @@ def make_item(
                                     ]
                                     if "max_attack" not in group_s:
                                         continue
-                                    # 三项均为0–100插值参数；客户端先按等级求基础值，
-                                    # 再在min_float_value/max_float_value之间浮动。
-                                    weapon.attack = random.randint(0, Config.WEAPON_PROPERTY_ROLL_MAX)
+                                    # 客户端按等级和浮动区间计算属性；攻击参数最低为1。
+                                    weapon.attack = random.randint(1, Config.WEAPON_PROPERTY_ROLL_MAX)
                                     weapon.damage_balance = random.randint(0, Config.WEAPON_PROPERTY_ROLL_MAX)
                                     weapon.critical_ratio = random.randint(0, Config.WEAPON_PROPERTY_ROLL_MAX)
                                     weapon.level = (
@@ -524,7 +551,7 @@ def make_item(
                                 break
                             return item_detail
                 case EBagItemTag.EBagItemTag_Armor:  # 防具 tag:3
-                    for armor_i in res["Armor"]["armor"]["datas"]:
+                    for armor_i in _indexed_item_rows("Armor", "armor", i["i_d"]):
                         if armor_i["i_d"] == i["i_d"]:
                             tmp = item_detail.main_item
                             tmp.item_id = armor_i["i_d"]
@@ -533,7 +560,7 @@ def make_item(
                             armor = tmp.armor
                             armor.armor_id = armor_i["i_d"]
                             armor.instance_id = db.get_instance_id(player_id)
-                            for prop in res["Armor"]["armor_property"]["datas"]:
+                            for prop in _indexed_item_rows("Armor", "armor_property", armor_i["armor_property_i_d"]):
                                 if armor_i["armor_property_i_d"] == prop["i_d"]:
                                     armor.property_index = _property_group_index(
                                         prop["armor_property_group_info"],

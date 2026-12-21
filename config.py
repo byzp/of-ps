@@ -134,7 +134,7 @@ class Config:
     EQUIPMENT_MAX_LEVEL = 100
     # 防具主、副属性按0–100随机参数下发，客户端结合等级配置计算实际数值。
     ARMOR_PROPERTY_ROLL_MAX = 100
-    # 武器攻击/平衡/暴击及副属性均下发0–100插值参数。
+    # 武器攻击下发1–100插值参数，平衡、暴击及副属性下发0–100。
     WEAPON_PROPERTY_ROLL_MAX = 100
     # 服务端装备掉落规则；客户端资源未提供对应的结构化字段。
     WORLD_EQUIPMENT_LEVEL_CAPS = (39, 49, 59, 79, 89, 100)

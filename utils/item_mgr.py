@@ -1,4 +1,4 @@
-"""可堆叠物品按玩家粒度加锁的统一收支入口。"""
+"""物品按玩家粒度加锁的统一收支入口。"""
 
 from config import Config
 
@@ -20,7 +20,7 @@ import utils.db as db
 from utils import achieve_track, action_unlock, chat_expression, player_ability, player_effects
 from utils import stamina
 from utils import pb_create
-from utils.res_loader import res
+from utils.res_loader import res, table_rows
 
 logger = logging.getLogger(__name__)
 
@@ -242,9 +242,29 @@ def _unlock_outfit_schemes(detail, count):
         schemes.add(scheme_index=len(schemes), is_un_lock=True)
 
 
+def _upgrade_inscription(detail, count):
+    """每件重复铭文提升一级，保留武器绑定并遵守该铭文的配置上限。"""
+    if count <= 0:
+        return
+    config = next((row for row in table_rows("Inscription", "inscription")
+                   if isinstance(row, dict)
+                   and row.get("item_i_d") == detail.main_item.item_id), None)
+    groups = config.get("inscription_group_info") if config is not None else None
+    if not isinstance(groups, (list, tuple)):
+        return
+    levels = [int(group["level"]) for group in groups
+              if isinstance(group, dict) and isinstance(group.get("level"), (int, str))]
+    if not levels:
+        return
+    limit = max(levels)
+    inscription = detail.main_item.inscription
+    if inscription.level < limit:
+        inscription.level = min(limit, max(1, inscription.level) + count)
+
+
 def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=None, *, equipment_level=None, session=None):
     """礼包/商店等奖励的安全发放入口:
-    可堆叠物品合并入背包; 实例类(武器/映像/防具等)新分配 instance_id 单独落库。"""
+    可堆叠物品合并入背包；重复铭文升级；实例类新分配 instance_id 单独落库。"""
     with db.player_scope(player_id):
         return _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level, session)
 
@@ -267,6 +287,8 @@ def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipmen
                 detail.main_item.base_item.num += num
             elif detail.main_item.WhichOneof("item") == "outfit":
                 _unlock_outfit_schemes(detail, num)
+            elif detail.main_item.WhichOneof("item") == "inscription":
+                _upgrade_inscription(detail, num)
             detail.main_item.is_new = gained_new
             db.set_item_detail(player_id, detail.SerializeToString(), item_id, None)
         else:
@@ -276,6 +298,8 @@ def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipmen
             if which == "outfit":
                 # 首件已包含默认槽位，同批多件中的其余件按重复获取处理。
                 _unlock_outfit_schemes(detail, num - 1)
+            elif which == "inscription":
+                _upgrade_inscription(detail, num - 1)
             if which and _is_instance(detail):
                 db.set_item_detail(
                     player_id,
@@ -392,7 +416,7 @@ def _grant_items(player_id, reward_list, rsp_items, pack_notice, session, unlock
             if pack_notice is not None:
                 pack_notice.items.add().CopyFrom(det)
             continue
-        if _tag_of(item_id) == EBagItemTag.EBagItemTag_Fashion:
+        if _tag_of(item_id) in (EBagItemTag.EBagItemTag_Fashion, EBagItemTag.EBagItemTag_Inscription):
             totals.append(
                 grant_single_item(
                     player_id, item_id, num,
