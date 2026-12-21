@@ -36,6 +36,7 @@ class Handler(PacketHandler):
     def _change_channel(self, session, req, packet_id):
         # 定向加入他人频道: 先验目标可达性, 失败回 BAD_REQ + 场景/频道
         # 回显, 且不得产生离开广播
+        old_scene_id, old_channel_id = session.scene_id, session.channel_id
         target_sid = None
         if req.target_player_label:
             for other in scene_data.get_session():
@@ -77,18 +78,6 @@ class Handler(PacketHandler):
                 rsp = ChangeSceneChannelRsp(status=StatusCode.StatusCode_SCENE_CHANNEL_IS_FULL)
                 session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
                 return
-        # 公共频道不对应玩家；仅UID范围内的私人花园需要确认主人存在。
-        if scene_id == 9999 and channel_id > 1000000 and not db.get_players_info(channel_id, "player_id"):
-            owner_online = any(
-                other.player_id == channel_id for other in scene_data.get_session()
-            )
-            if not owner_online:
-                rsp = ChangeSceneChannelRsp(
-                    status=StatusCode.StatusCode_SCENE_CHANNEL_NOT_EXIST,
-                    scene_id=scene_id, channel_id=channel_id, channel_label=channel_id,
-                )
-                session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
-                return
         preserve_position = target_sid is not None or scene_id == session.scene_id
         if target_sid is not None:
             target_pos, target_rot = Vector3(), Vector3()
@@ -109,12 +98,6 @@ class Handler(PacketHandler):
         sd.action_type = SceneActionType.SceneActionType_LEAVE
         scene_data.up_scene_action(session.scene_id, session.channel_id, notice, source=session)
 
-        if scene_id == 9999:
-            mail_rewards.settle_temp_pack(session)
-        if (scene_id, channel_id) != (session.scene_id, session.channel_id):
-            furniture_state.reclaim(session)
-        if scene_id != session.scene_id:
-            mail_rewards.recover_drops(session)
         rsp = ChangeSceneChannelRsp(status=StatusCode.StatusCode_OK)
         rsp.scene_id = scene_id
         rsp.channel_id = channel_id
@@ -129,6 +112,15 @@ class Handler(PacketHandler):
                 session.pos[scene_id] = target_pos
                 session.scene_player.team.char1.rot.CopyFrom(target_rot)
             session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
+
+        # 先把切换响应入队，再做可能等待数据库锁的结算和回收。
+        # 同一连接的请求串行处理，因此后续场景请求仍会等本次切换完整结束。
+        if scene_id == 9999:
+            mail_rewards.settle_temp_pack(session)
+        if (scene_id, channel_id) != (old_scene_id, old_channel_id):
+            furniture_state.reclaim(session)
+        if scene_id != old_scene_id:
+            mail_rewards.recover_drops(session)
         return True
 
     def _sync_scene(self, session, packet_id):

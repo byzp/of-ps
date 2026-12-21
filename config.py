@@ -11,19 +11,20 @@ class Config:
     VERIFY_TOKEN = False
     HANDLERS_PACKAGE = "handlers"
 
-    # HTTP、资源与文件存储
-    HTTP_HOST = "0.0.0.0"
-    HTTP_PORT = 21000
-    CLIENT_VERSIONS_PATH = "resources/client_versions.json"
-    RES_URL = "http://127.0.0.1:21000/Resources"
-    # 照片原始WebP数据的本地保存目录，与客户端按分享码读取的HTTP接口共用。
-    PHOTO_STORAGE_DIR = "data/photos"
-
     # 游戏服务监听与对外地址
     GAME_SERVER_GADGET_IP = "127.0.0.1"  # access
     GAME_SERVER_GADGET_PORT = 11033
     GAME_SERVER_IP = "0.0.0.0"  # listen
     GAME_SERVER_PORT = 11033
+
+    # HTTP、资源与文件存储
+    HTTP_HOST = "0.0.0.0"
+    HTTP_PORT = 21000
+    OPEN_GM = False  # HTTP dispatch 下发的客户端 GM 开关。
+    CLIENT_VERSIONS_PATH = "resources/client_versions.json"
+    RES_URL = f"http://{GAME_SERVER_GADGET_IP}:{HTTP_PORT}/Resources"
+    # 照片原始WebP数据的本地保存目录，与客户端按分享码读取的HTTP接口共用。
+    PHOTO_STORAGE_DIR = "data/photos"
 
     # 联服连接
     LINK_OTHER_SERVER = True
@@ -35,7 +36,7 @@ class Config:
 
     # 数据库
     DB_PATH = "./data/player.db"
-    IN_MEMORY = True  # False=文件库；True=内存库+save命令/退出快照
+    IN_MEMORY = False  # False=文件库；True=内存库+save命令/退出快照
 
     # 线程、同步与调试
     PACKET_POOL_MIN_WORKERS = 4

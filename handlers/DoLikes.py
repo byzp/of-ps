@@ -22,10 +22,13 @@ class Handler(PacketHandler):
 
         # 玩家当前所在频道即花园主人的 player_id
         target_id = garden_state.channel_owner_id(session)
-
         left, like_nums = db.give_garden_like(
             session.player_id, target_id, Config.DAILY_LIKE_LIMIT
         )
+        if like_nums is None:
+            rsp.status = StatusCode.StatusCode_PLAYER_NOT_FOUND
+            session.send(MsgId.DoLikesRsp, rsp, packet_id)
+            return
         if left is None:
             # 今日点赞次数已用尽
             rsp.status = StatusCode.StatusCode_TIPS_LIKES_NUM_LIMIT

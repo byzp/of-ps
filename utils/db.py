@@ -580,16 +580,30 @@ def verify_sdk_user_info(user_id, login_token):
     return False
 
 
+def _sdk_login_uid(account):
+    """仅将 int32 范围内的 ASCII 十进制输入识别为 UID，超范围保留为账号文本。"""
+    if not account.isascii() or not account.isdecimal():
+        return None
+    digits = account.lstrip("0") or "0"
+    if len(digits) < 10 or (len(digits) == 10 and digits <= "2147483647"):
+        return int(digits)
+    return None
+
+
 def _sdk_login_targets(account, *, players_only=False):
     """UID 优先，其次登录账号，最后唯一昵称；多条结果代表昵称有歧义。"""
     columns = "p.player_id,COALESCE(u.username,p.player_name),u.password,u.user_token"
-    if account.isascii() and account.isdecimal():
-        # 超出 SQLite 整数范围的输入仍可能是普通账号名。
-        digits = account.lstrip("0") or "0"
-        if len(digits) < 19 or (len(digits) == 19 and digits <= "9223372036854775807"):
+    uid = _sdk_login_uid(account)
+    if uid is not None:
+        rows = db.execute(
+            f"SELECT {columns} FROM players p LEFT JOIN users u ON u.id=p.player_id "
+            "WHERE p.player_id=?", (uid,),
+        ).fetchall()
+        if rows:
+            return rows
+        if not players_only:
             rows = db.execute(
-                f"SELECT {columns} FROM players p LEFT JOIN users u ON u.id=p.player_id "
-                "WHERE p.player_id=?", (int(digits),),
+                "SELECT id,username,password,user_token FROM users WHERE id=?", (uid,),
             ).fetchall()
             if rows:
                 return rows
@@ -616,12 +630,18 @@ def _available_sdk_username(name, user_id):
 
 
 def _authenticate_sdk_target(targets, password):
-    """首次认领空密码；已有密码 MD5 须匹配；成功后令牌非空且保持稳定。"""
-    if len(targets) != 1 or not password:
-        return None
+    """返回 (账号, 错误消息)；首次认领空密码，已有密码须匹配，令牌保持稳定。"""
+    if not targets:
+        return None, "Account does not exist."
+    if len(targets) != 1:
+        return None, "Player name is ambiguous. Please log in with your UID or account name."
+    if not password:
+        return None, "Enter a password."
     user_id, username, stored_password, token = targets[0]
+    if not 0 < user_id <= 0x7FFFFFFF:
+        return None, "Account UID is outside the int32 range. Please repair this account."
     if stored_password and stored_password != password:
-        return None
+        return None, "Incorrect password."
     token = token or secrets.token_hex(16)
     if stored_password is None:
         username = _available_sdk_username(username, user_id)
@@ -632,46 +652,58 @@ def _authenticate_sdk_target(targets, password):
     else:
         db.execute("UPDATE users SET password=?,user_token=? WHERE id=?",
                    (password, token, user_id))
-    return {"id": user_id, "username": username, "user_token": token, "is_new": False}
+    return {"id": user_id, "username": username, "user_token": token, "is_new": False}, None
+
+
+def get_sdk_user_info(username, password, *, password_is_md5=False):
+    """按 UID/账号/昵称登录或注册；失败返回 None，供原有调用方使用。"""
+    return get_sdk_login_result(username, password, password_is_md5=password_is_md5)[0]
 
 
 @operation
-def get_sdk_user_info(username, password, *, password_is_md5=False):
-    """按 UID/账号/昵称登录或注册；统一存储 SDK 密码 MD5，空密码可认领。"""
-    if not username or not password:
-        return None
+def get_sdk_login_result(username, password, *, password_is_md5=False):
+    """返回 (账号, 错误消息)；不存在的 UID 报错，新字符串账号自动注册。"""
+    if not username:
+        return None, "Enter an account name, UID, or player name."
+    if not password or not password.strip():
+        return None, "Enter a password."
     if not password_is_md5:
         password = hashlib.md5(password.encode("utf-8")).hexdigest()
     targets = _sdk_login_targets(username)
     if targets:
         return _authenticate_sdk_target(targets, password)
+    if _sdk_login_uid(username) is not None:
+        return None, "Account does not exist."
     auth_token = secrets.token_hex(16)
     user_id = _next_sdk_user_id()
     db.execute("INSERT INTO users(id,username,password,user_token) VALUES(?,?,?,?)",
                (user_id, username, password, auth_token))
-    return {"id": user_id, "username": username, "user_token": auth_token, "is_new": True}
+    return {"id": user_id, "username": username, "user_token": auth_token, "is_new": True}, None
 
 
 def _next_sdk_user_id():
     """网页及 SDK 注册共用 UID 空间，避开尚无账号的导入玩家。"""
-    player_id = db.execute(
-        "SELECT MAX(1000000,COALESCE((SELECT MAX(id) FROM users),0),"
-        "COALESCE((SELECT MAX(player_id) FROM players),0))+1"
-    ).fetchone()[0]
     from network.remote_link import claim_local_player_id
-    return claim_local_player_id(player_id)
+    return claim_local_player_id(get_local_identity_ids())
+
+
+def get_phone_sdk_user_info(phone, password):
+    """UID/昵称按密码登录或注册；失败返回 None，11 位手机号沿用独立测试账号。"""
+    return get_phone_sdk_login_result(phone, password)[0]
 
 
 @operation
-def get_phone_sdk_user_info(phone, password):
-    """UID/昵称按密码登录或注册；11 位手机号沿用独立测试账号。"""
-    if not phone or not password:
-        return None
+def get_phone_sdk_login_result(phone, password):
+    """手机号登录返回 (账号, 错误消息)，与网页及账号登录共用 UID 范围规则。"""
+    if not phone:
+        return None, "Enter a phone number, UID, or player name."
+    if not password or not password.strip():
+        return None, "Enter a password or verification code."
     targets = _sdk_login_targets(phone, players_only=True)
     if targets:
         return _authenticate_sdk_target(targets, hashlib.md5(password.encode("utf-8")).hexdigest())
-    if len(phone) != 11 or not phone.isascii() or not phone.isdecimal():
-        return get_sdk_user_info(phone, password)
+    if _sdk_login_uid(phone) is not None or len(phone) != 11 or not phone.isascii() or not phone.isdecimal():
+        return get_sdk_login_result(phone, password)
     username = f"phone:{phone}"
     created = db.execute(
         "INSERT INTO users (id,username,password,user_token) VALUES (?,?,?,?) "
@@ -681,7 +713,7 @@ def get_phone_sdk_user_info(phone, password):
     row = db.execute(
         "SELECT id,user_token FROM users WHERE username=?", (username,),
     ).fetchone()
-    return {"id": row[0], "username": username, "user_token": row[1], "is_new": bool(created)}
+    return {"id": row[0], "username": username, "user_token": row[1], "is_new": bool(created)}, None
 
 
 def get_sdk_user_info_by_token(auth_token):
@@ -2133,12 +2165,12 @@ def has_turntable_drawn(player_id, activity_id):
 
 @operation
 def give_garden_like(player_id, target_player_id, limit=10):
-    """串行更新剩余次数、花园累计赞数及记录，返回 (剩余次数或None, 总赞数)。"""
+    """串行更新点赞数据，返回 (剩余次数或None, 总赞数)。主人不存在时返回 (None, None)。"""
     row = db.execute(
         "SELECT 1 FROM players WHERE player_id=?", (target_player_id,)
     ).fetchone()
     if row is None:
-        raise ValueError("garden owner does not exist")
+        return None, None
     total = get_garden_info(target_player_id)[0]
     left = consume_like(player_id, target_player_id, limit)
     if left is None:

@@ -12,6 +12,7 @@ from functools import wraps
 from config import Config
 from network.msg_id import MsgId
 from network.game_session import GameSession, snappy
+from utils.player_identity import random_available_id
 from proto.net_pb2 import (
     LinkNegotiate,
     LinkPacket,
@@ -118,7 +119,6 @@ _remote_player_ids = {}  # (server_name, 原始玩家ID) -> 本服远程ID
 _remote_id_keys = {}
 _local_player_ids = set()
 _next_remote_id = 1000001
-_channel_owners = {}  # 本服可见私人频道编号 -> (所属服务器, 原始编号)
 _seen_msgs = {}  # msg.id -> time (广播去重)
 _topology = {}  # origin -> (state_version, neighbors, subscriptions, monotonic time)
 _state_version = 0
@@ -176,8 +176,8 @@ def _allocate_remote_id_locked():
 
 
 @_serialize_identity
-def _reserve_local_identity(player_id):
-    """本服登录优先；若占用了临时别名，迁移远端身份及私人频道。"""
+def reserve_local_player_id(player_id):
+    """本服登录优先；若占用了临时别名，仅迁移远端玩家身份。"""
     with _lock:
         _local_player_ids.add(player_id)
         key = _remote_id_keys.pop(player_id, None)
@@ -186,11 +186,7 @@ def _reserve_local_identity(player_id):
         new_id = _allocate_remote_id_locked()
         _remote_player_ids[key] = new_id
         _remote_id_keys[new_id] = key
-        owner = _channel_owners.pop(player_id, None)
-        if owner is not None:
-            _channel_owners[new_id] = owner
     from server import scene_data
-    visitors = []
     for actor in get_session():
         if getattr(actor, "remote", False) and actor.player_id == player_id:
             scene_data.release_chair(actor)
@@ -199,43 +195,21 @@ def _reserve_local_identity(player_id):
             up_scene_action(actor.scene_id, actor.channel_id, notice, relay=False)
             actor.player_id = new_id
             actor.scene_player.player_id = new_id
-        if owner is not None and actor.channel_id == player_id:
-            actor.channel_id = new_id
-            if not getattr(actor, "remote", False):
-                visitors.append(actor)
     for actor in get_session():
         if getattr(actor, "remote", False) and actor.player_id == new_id:
             notice = ServerSceneSyncDataNotice(status=0)
             notice.data.add(player_id=new_id).server_data.add(
                 action_type=SceneActionType.SceneActionType_ENTER).player.CopyFrom(actor.scene_player)
             up_scene_action(actor.scene_id, actor.channel_id, notice, relay=False)
-    return new_id, visitors
-
-
-def reserve_local_player_id(player_id):
-    changed = _reserve_local_identity(player_id)
-    if changed is None:
-        return
-    new_id, visitors = changed
-    # 客户端刷新会读取本服场景锁；必须在身份锁之外执行。
-    from proto.net_pb2 import ChangeSceneChannelRsp
-    from utils.pb_create import make_SceneDataNotice
-    for actor in visitors:
-        actor.send(MsgId.ChangeSceneChannelRsp, ChangeSceneChannelRsp(status=0,
-                   scene_id=actor.scene_id, channel_id=new_id, channel_label=new_id), 0)
-        actor.send(MsgId.SceneDataNotice, make_SceneDataNotice(actor), 0)
-        sync_player(actor)
 
 
 @_serialize_identity
-def claim_local_player_id(minimum):
+def claim_local_player_id(occupied_ids):
     """注册时原子预留真实 UID，防止账号建好但尚未登录时被分配为别名。"""
     with _lock:
-        player_id = minimum
-        while player_id in _local_player_ids or player_id in _remote_id_keys:
-            player_id += 1
-        if player_id > 0xFFFFFFFF:
-            raise OverflowError("Local player ID space exhausted")
+        occupied = set(occupied_ids) | _local_player_ids | set(_remote_id_keys)
+        occupied.update(s.player_id for s in tuple(session_list) if not getattr(s, "remote", False))
+        player_id = random_available_id(occupied)
         _local_player_ids.add(player_id)
         return player_id
 
@@ -663,28 +637,6 @@ def _sub_key(scene_id, channel_id):
     return (int(scene_id) << 32) | (int(channel_id) & 0xFFFFFFFF)
 
 
-@_serialize_identity
-def _channel_owner(channel_id):
-    if channel_id < 1000000:
-        return "", 0
-    with _lock:
-        return _channel_owners.get(channel_id, (_name, channel_id))
-
-
-@_serialize_identity
-def _import_channel(origin, channel_id, owner_server="", owner_id=0):
-    """公共频道共享；私人频道必须同时携带服务器与原始编号。"""
-    if not owner_server and channel_id < 1000000:
-        return channel_id
-    owner_server, owner_id = owner_server or origin, owner_id or channel_id
-    if owner_server == _name:
-        return owner_id
-    local_id = _trans_id(owner_server, owner_id)
-    with _lock:
-        _channel_owners[local_id] = (owner_server, owner_id)
-    return local_id
-
-
 def _local_subs():
     """本服有本地玩家的场景集合"""
     subs = set()
@@ -726,14 +678,12 @@ def _relay_data(msg):
     _send_data_plan(msg, plan)
 
 
-def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
+def _handle_data(origin, datas, mid, payload):
     expected = 3 if mid == MsgId.ChatMsgNotice else 2
     if len(datas) != expected:
         logger.warning("Invalid scene scope from %s for message %s: %r", origin, mid, datas)
         return
     datas = list(datas)
-    index = 2 if mid == MsgId.ChatMsgNotice else 1
-    datas[index] = _import_channel(origin, datas[index], owner_server, owner_id)
     if mid == 1970:
         rsp = SendActionNotice()
         rsp.ParseFromString(payload)
@@ -758,6 +708,11 @@ def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
                 if (sd.action_type == SceneActionType.SceneActionType_ENTER
                         and in_scene(s, datas[0], datas[1])):
                     s.scene_player.CopyFrom(sd.player)
+                elif (sd.action_type == SceneActionType.SceneActionType_UPDATA_PET
+                        and in_scene(s, datas[0], datas[1])):
+                    with s.scene_lock:
+                        s.scene_player.pet_item_id = sd.player.pet_item_id
+                        s.scene_player.pet_name = sd.player.pet_name
         up_scene_action(datas[0], datas[1], rsp, relay=False)
     elif mid == 1936:
         rsp = ChatMsgNotice()
@@ -817,8 +772,6 @@ def _sync_players(addr):
                     avatar_id=s.avatar_id,
                     badge_id=s.badge_id,
                     scene_player=s.scene_player.SerializeToString(),
-                    channel_owner_server=_channel_owner(s.channel_id)[0],
-                    channel_owner_id=_channel_owner(s.channel_id)[1],
                     dungeon_id=s.dungeon[0],
                 )
             )
@@ -828,7 +781,6 @@ def _sync_players(addr):
 def sync_player(session):
     if not Config.LINK_OTHER_SERVER or getattr(session, "remote", False):
         return
-    owner_server, owner_id = _channel_owner(session.channel_id)
     msg = _make_msg(LinkMessage.PLAYER)
     msg.player_info.CopyFrom(
         PlayerInfo(
@@ -840,8 +792,6 @@ def sync_player(session):
             avatar_id=session.avatar_id,
             badge_id=session.badge_id,
             scene_player=session.scene_player.SerializeToString(),
-            channel_owner_server=owner_server,
-            channel_owner_id=owner_id,
             dungeon_id=session.dungeon[0],
             offline=not session.running,
         )
@@ -975,8 +925,7 @@ def _process(data, addr):
             _broadcast(msg, exclude=msg.origin)
 
     elif msg.type == LinkMessage.DATA:
-        _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload,
-                     msg.channel_owner_server, msg.channel_owner_id)
+        _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload)
         _relay_data(msg)
 
 
@@ -1190,9 +1139,6 @@ def rsend(msg_id, proto_msg, datas=None):
     msg = _make_msg(LinkMessage.DATA)
     if datas:
         msg.datas.extend(datas)
-        index = 2 if msg_id == MsgId.ChatMsgNotice else 1
-        if len(datas) > index:
-            msg.channel_owner_server, msg.channel_owner_id = _channel_owner(datas[index])
     msg.msg_id = msg_id
     msg.payload = proto_msg.SerializeToString()
     # 高频的动作(1970)/位置同步(1206)只发给对该场景感兴趣的服务器;
@@ -1200,9 +1146,6 @@ def rsend(msg_id, proto_msg, datas=None):
     interest = None
     if msg_id in (1970, 1206) and datas and len(datas) >= 2:
         interest = _sub_key(datas[0], datas[1])
-        # 各服务器的私人频道使用本地映射号，不能拿本服编号查对端订阅。
-        if msg.channel_owner_server:
-            interest = None
     _broadcast_data(msg, interest)
 
 
@@ -1225,8 +1168,8 @@ class RemoteSession(GameSession):
         self.player_id = _trans_id(server_name, info.player_id)
         self.player_name = info.player_name
         self.scene_id = info.scene_id
-        self.channel_id = _import_channel(server_name, info.channel_id,
-                                          info.channel_owner_server, info.channel_owner_id)
+        # 所有世界和花园均按原始频道号互通；只有玩家身份需要映射。
+        self.channel_id = info.channel_id
         self.chat_channel_id = info.chat_channel_id
         self.avatar_id = info.avatar_id
         self.badge_id = info.badge_id

@@ -62,9 +62,9 @@ async def login_by_phone(request):
     if not password.strip():
         return _failure("Enter a password or verification code.")
 
-    user = db.get_phone_sdk_user_info(account, password)
+    user, error = db.get_phone_sdk_login_result(account, password)
     if user is None:
-        return _failure("Account not found, ambiguous player name, or incorrect password. Try your UID.")
+        return _failure(error)
     phone = account if user["username"].startswith("phone:") else ""
     return _login_response(user, account, phone)
 
@@ -78,13 +78,14 @@ async def login_by_name(request):
     password = params.get("password", "").lower()
     if not account:
         return _failure("Enter an account name, UID, or player name.")
-    if (len(password) != 32 or any(char not in "0123456789abcdef" for char in password)
-            or password == "d41d8cd98f00b204e9800998ecf8427e"):
+    if not password.strip() or password == "d41d8cd98f00b204e9800998ecf8427e":
+        return _failure("Enter a password.")
+    if len(password) != 32 or any(char not in "0123456789abcdef" for char in password):
         return _failure("Enter a valid password MD5.")
 
-    user = db.get_sdk_user_info(account, password, password_is_md5=True)
+    user, error = db.get_sdk_login_result(account, password, password_is_md5=True)
     if user is None:
-        return _failure("Account not found, ambiguous player name, or incorrect password. Try your UID.")
+        return _failure(error)
     return _login_response(user, user["username"])
 
 
@@ -95,7 +96,7 @@ async def auto_login(request):
         return _failure("Invalid request parameters.")
     token = params.get("authtoken", "").strip()
     if not token:
-        return _failure("Please log in again.")
+        return _failure("Login token is required. Please log in again.")
     user = db.get_sdk_user_info_by_token(token)
     if user is None:
         return _failure("Invalid login token. Please log in again.")
@@ -111,7 +112,7 @@ async def user_info(request):
         return _failure("Invalid request parameters.")
     token = params.get("authtoken", "").strip()
     if not token:
-        return _failure("Please log in again.")
+        return _failure("Login token is required. Please log in again.")
     user = db.get_sdk_user_info_by_token(token)
     if user is None:
         return _failure("Invalid login token. Please log in again.")
@@ -156,7 +157,7 @@ async def check_login(request):
         return _failure("Invalid request parameters.")
     token = payload.get("token")
     if not isinstance(token, str) or not token:
-        return _failure("Please log in again.")
+        return _failure("Login token is required. Please log in again.")
     user = db.get_sdk_user_info_by_token(token)
     if user is None:
         return _failure("Invalid login token. Please log in again.")

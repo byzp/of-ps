@@ -208,10 +208,10 @@ async def open_oauth():
 @app.post("/api/login")
 async def api_login(login: LoginRequest):
     username = login.username.strip()
-    user = db.get_sdk_user_info(username, login.password) if username and login.password.strip() else None
-    if not user:
+    user, error = db.get_sdk_login_result(username, login.password)
+    if user is None:
         return JSONResponse(
-            {"success": False, "msg": "Invalid account or password. Try your UID if player names are duplicated."}, status_code=200
+            {"success": False, "msg": error}, status_code=200
         )
 
     uid = str(user["id"])

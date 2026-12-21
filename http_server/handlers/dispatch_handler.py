@@ -10,7 +10,7 @@ class DispatchHandler:
             "status": True, "message": "success",
             "hotOssUrl": resources["hotOssUrl"], "currentVersion": resources["currentVersion"],
             "server": resources["server"], "ssAppId": "c969ebf346794cc797ed6eb6c3eac089",
-            "ssServerUrl": "https://te-of.inutan.com", "open_gm": True,
+            "ssServerUrl": "https://te-of.inutan.com", "open_gm": Config.OPEN_GM,
             "open_error_log": True, "open_netConnecting_log": True,
             "ipAddress": "127.0.0.1", "payUrl": "http://api-callback-of.inutan.com:19701",
             "isTestServer": True, "error_log_level": 2, "server_id": "10001", "open_cs": True,
