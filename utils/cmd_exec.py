@@ -1,9 +1,15 @@
 from network.msg_id import MsgId
+from config import Config
+import network.remote_link as remote_link
 import code
 import logging
+import sqlite3
 import sys
 import time
 import traceback
+import threading
+
+from utils import command_runtime
 
 from proto.net_pb2 import (
     FireworksStartNotice,
@@ -19,7 +25,7 @@ from proto.net_pb2 import (
     EBagItemTag,
 )
 
-from utils.res_loader import res
+from utils.res_loader import res, table_rows
 from server.scene_data import get_session, get_verified_sessions
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
@@ -74,6 +80,8 @@ def cmd_exec(cmd: str, readfunc=None):
             players(cmds)
         case "save":
             db.save()
+        case "sql":
+            sql(cmd.lstrip()[3:].lstrip())
         case "py":
             console = _PythonConsole(locals=globals().copy(), local_exit=True)
             if readfunc is not None:
@@ -84,6 +92,31 @@ def cmd_exec(cmd: str, readfunc=None):
             )
         case _:
             logger.warning("Unknow command.")
+
+
+def sql(statement):
+    """执行一条 SQL；仅在命令边界报告数据库语句错误。"""
+    if not statement:
+        logger.warning("Usage: sql <statement>")
+        return
+    if db.db is None:
+        logger.warning("Database is not initialized")
+        return
+    try:
+        result = db.db.execute_console(statement)
+        rows = result.fetchall()
+    except sqlite3.Error as error:
+        logger.error("SQL error: %s", error)
+        return
+    if result.columns:
+        logger.info(" | ".join(result.columns))
+        for row in rows:
+            logger.info(str(row))
+        logger.info(f"SQL: {len(rows)} row(s)")
+    elif result.rowcount >= 0:
+        logger.info(f"SQL: {result.rowcount} row(s) affected")
+    else:
+        logger.info("SQL executed")
 
 
 def link(cmds):
@@ -99,18 +132,27 @@ def players(cmds):
     online_players = get_verified_sessions()
     logger.info("Online players: %s", len(online_players))
     for player in online_players:
-        logger.info(f"{player.player_name}({player.player_id})")
+        prefix = ""
+        if Config.LINK_OTHER_SERVER:
+            server_name = player.server_name if getattr(player, "remote", False) else remote_link._name
+            prefix = f"[{server_name[:8]}] "
+        logger.info(f"{prefix}{player.player_name}({player.player_id})")
 
 
 def give(cmds: list):
-    """增发物品：材料累加，实例新增；已有角色和铭文保留养成，服装解锁染色槽。"""
+    """增发物品；全部物品排队分批执行，status/cancel 查询或取消剩余批次。"""
     match = False
     target_session = []
-    if not 3 <= len(cmds) <= 4 or _give_args(cmds[2:]) is None:
-        logger.warning("give player_id/all item_id/all [num]")
+    if len(cmds) == 3 and cmds[2] in ("status", "cancel"):
+        _give_job_control(cmds[1], cmds[2])
         return
-    else:
-        cmds = list(map(lambda x: int(x) if x.lstrip("+-").isdigit() else x, cmds))
+    args = _give_args(cmds[2:]) if 3 <= len(cmds) <= 4 else None
+    if args is None or (cmds[1] != "all" and not _positive_id(cmds[1])):
+        logger.warning("give player_id/all item_id/all [num]; give player_id/all status/cancel")
+        return
+    selector, count = args
+    target = "all" if cmds[1] == "all" else int(cmds[1])
+    cmds = [cmds[0], target, selector, count]
     for session in get_session():
         if cmds[1] == "all":
             target_session.append(session)
@@ -123,13 +165,132 @@ def give(cmds: list):
     if not match:
         logger.warning("No matching players found.")
         return
-    with db.player_scope(*(session.player_id for session in target_session)):
+    if cmds[2] == "all":
         for session in target_session:
+            _queue_give_all(session, cmds[3] if len(cmds) == 4 else 1)
+        return
+    for session in target_session:
+        with db.player_scope(session.player_id):
             _give_to_player(session, cmds)
+
+
+# 一个批次只处理一名玩家；任务间交错，玩家锁内完成库存及对应通知。
+_GIVE_BATCH_SIZE = 64
+_GIVE_ITEM_LIMIT = 2_000_000_000
+_GIVE_NON_STACKABLE_TAGS = frozenset((
+    EBagItemTag.EBagItemTag_Weapon,
+    EBagItemTag.EBagItemTag_Armor,
+    EBagItemTag.EBagItemTag_Poster,
+    EBagItemTag.EBagItemTag_Card,
+    EBagItemTag.EBagItemTag_Fashion,
+    EBagItemTag.EBagItemTag_Inscription,
+    EBagItemTag.EBagItemTag_TreasureMap,
+    EBagItemTag.EBagItemTag_Pet,
+))
+_give_jobs = {}
+_give_jobs_lock = threading.Lock()
+
+
+def _queue_give_all(session, count):
+    rows = table_rows("Item", "item")
+    if not rows:
+        return False
+    job = {"session": session, "count": count, "rows": rows, "offset": 0,
+           "database": db.db}
+    with _give_jobs_lock:
+        if session.player_id in _give_jobs:
+            logger.warning("give all already running: player=%s", session.player_id)
+            return False
+        _give_jobs[session.player_id] = job
+    command_runtime.submit(lambda: _give_job_step(job), lambda: _give_job_failed(job))
+    logger.info("give all queued: player=%s items=%s", session.player_id, len(rows))
+    return True
+
+
+def _give_job_failed(job):
+    player_id = job["session"].player_id
+    with _give_jobs_lock:
+        if _give_jobs.get(player_id) is job:
+            del _give_jobs[player_id]
+    logger.error("give all stopped after error: player=%s offset=%s", player_id, job["offset"])
+
+
+def _give_job_step(job):
+    session = job["session"]
+    with db.player_scope(session.player_id):
+        with _give_jobs_lock:
+            if _give_jobs.get(session.player_id) is not job:
+                return
+            if (db.db is not job["database"] or db.db is None
+                    or not getattr(session, "running", True)
+                    or not getattr(session, "logged_in", True)):
+                del _give_jobs[session.player_id]
+                logger.info("give all cancelled: player=%s", session.player_id)
+                return
+        start = job["offset"]
+        end = min(start + _GIVE_BATCH_SIZE, len(job["rows"]))
+        _give_to_player(session, ["give", session.player_id, "all", job["count"]],
+                        item_rows=job["rows"][start:end])
+        with _give_jobs_lock:
+            if _give_jobs.get(session.player_id) is not job:
+                return
+            job["offset"] = end
+            if end == len(job["rows"]):
+                del _give_jobs[session.player_id]
+                logger.info("give all completed: player=%s items=%s", session.player_id, end)
+                return
+    command_runtime.submit(lambda: _give_job_step(job), lambda: _give_job_failed(job))
+
+
+def _give_job_control(target, action):
+    if target != "all" and not _positive_id(target):
+        logger.warning("give player_id/all status/cancel")
+        return "Usage: give player_id/all status/cancel"
+    messages = []
+    with _give_jobs_lock:
+        jobs = [(pid, job) for pid, job in _give_jobs.items()
+                if target == "all" or pid == int(target)]
+        for pid, job in jobs:
+            messages.append(f"give all {action}: player={pid} progress={job['offset']}/{len(job['rows'])}")
+            if action == "cancel":
+                del _give_jobs[pid]
+    for message in messages:
+        logger.info(message)
+    return "; ".join(messages) if messages else "No matching give jobs."
 
 
 def _positive_id(value):
     return isinstance(value, str) and value.isascii() and value.isdecimal()
+
+
+def _give_quantity(value):
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    digits = value[1:] if value[:1] in ("+", "-") else value
+    if not digits or not digits.isdecimal():
+        return None
+    normalized = digits.lstrip("0")
+    if not normalized:
+        return None
+    sign = -1 if value.startswith("-") else 1
+    if len(normalized) > 10:
+        return sign * _GIVE_ITEM_LIMIT
+    return max(-_GIVE_ITEM_LIMIT, min(_GIVE_ITEM_LIMIT, int(value)))
+
+
+def _bounded_give_total(current, delta):
+    return max(-_GIVE_ITEM_LIMIT, min(_GIVE_ITEM_LIMIT, current + delta))
+
+
+def _bound_give_detail(session, detail):
+    if detail.main_item.WhichOneof("item") != "base_item":
+        return
+    base = detail.main_item.base_item
+    bounded = _bounded_give_total(base.num, 0)
+    if base.num == bounded:
+        return
+    base.num = bounded
+    db.set_item_detail(session.player_id, detail.SerializeToString(), detail.main_item.item_id)
 
 
 def _give_args(parts):
@@ -137,9 +298,10 @@ def _give_args(parts):
         return None
     if parts[0] != "all" and not _positive_id(parts[0]):
         return None
-    if len(parts) == 2 and not _positive_id(parts[1]):
+    count = _give_quantity(parts[1]) if len(parts) == 2 else 1
+    if count is None:
         return None
-    return ("all" if parts[0] == "all" else int(parts[0]), int(parts[1]) if len(parts) == 2 else 1)
+    return ("all" if parts[0] == "all" else int(parts[0]), count)
 
 
 def _quest_args(parts):
@@ -176,7 +338,9 @@ def chat_command(session, text):
     """聊天命令只修改发送者，返回状态及文本，由调用方私下反馈。"""
     parts = text[1:].split()
     status = StatusCode.StatusCode_BAD_REQ
-    message = "Commands: /give item_id/all [num]; /quest quest_id/all 0/1"
+    message = "Commands: /give item_id/all [num]; /give status/cancel; /quest quest_id/all 0/1"
+    if len(parts) == 2 and parts[0] == "give" and parts[1] in ("status", "cancel"):
+        return StatusCode.StatusCode_OK, _give_job_control(str(session.player_id), parts[1])
     if parts and parts[0] == "give":
         args = _give_args(parts[1:])
         if args is None:
@@ -185,13 +349,18 @@ def chat_command(session, text):
             selector, count = args
             item = next((row for row in res.get("Item", {}).get("item", {}).get("datas", ())
                          if isinstance(row, dict) and row.get("i_d") == selector), None)
-            if selector != "all" and (item is None or not has_client_config(selector, item["new_bag_item_tag"])):
+            if ((selector == "all" and not table_rows("Item", "item"))
+                    or (selector != "all" and (item is None or not has_client_config(selector, item["new_bag_item_tag"])))):
                 status = StatusCode.StatusCode_CFG_NOT_FOUND
                 message = "Item configuration not found."
             else:
-                _give_to_player(session, ["give", session.player_id, selector, count])
                 status = StatusCode.StatusCode_OK
-                message = f"give {selector} {count}: OK"
+                if selector == "all":
+                    queued = _queue_give_all(session, count)
+                    message = "give all: queued" if queued else "give all: already running"
+                else:
+                    _give_to_player(session, ["give", session.player_id, selector, count])
+                    message = f"give {selector} {count}: OK"
     elif parts and parts[0] == "quest":
         args = _quest_args(parts[1:])
         if args is None:
@@ -209,16 +378,33 @@ def chat_command(session, text):
     return status, message
 
 
-def _give_to_player(session, cmds):
+def _give_to_player(session, cmds, *, item_rows=None):
+    count = _give_quantity(str(cmds[3])) if len(cmds) >= 4 else 1
+    if count is None:
+        logger.warning("give count must be between -2000000000 and 2000000000")
+        return
     chrs = []
     for i in res["Character"]["character"]["datas"]:
         chrs.append(i["i_d"])
     if cmds[2] == "all":
+        rows = item_rows if item_rows is not None else table_rows("Item", "item")
+        if count < 0:
+            rows = [
+                row for row in rows
+                if isinstance(row, dict)
+                and row.get("new_bag_item_tag") not in _GIVE_NON_STACKABLE_TAGS
+                and row.get("i_d") not in chrs
+            ]
         # 被动能力按数量叠加效果，全物品发放会把移速等属性放大到异常值。
         items = [
-            item for item in make_item(0, 0, session.player_id, None, True)
+            item for item in make_item(0, 0, session.player_id, None, True, item_rows=rows)
             if item.main_item.item_tag != EBagItemTag.EBagItemTag_AbilityItem
         ]
+        inventory = db.get_stack_items(session.player_id, (
+            item.main_item.item_id for item in items
+            if item.main_item.WhichOneof("item") == "base_item"
+        ))
+        records, instances = [], []
         for tmp in items:
             if tmp.main_item.item_id in chrs:
                 db.add_character(
@@ -226,12 +412,14 @@ def _give_to_player(session, cmds):
                     tmp.main_item.item_id,
                     tmp.main_item.character,
                 )
-            elif tmp.main_item.item_tag in (EBagItemTag.EBagItemTag_Fashion, EBagItemTag.EBagItemTag_PlayerExp):
+            elif tmp.main_item.item_tag in (EBagItemTag.EBagItemTag_Fashion, EBagItemTag.EBagItemTag_PlayerExp,
+                                           EBagItemTag.EBagItemTag_Inscription):
                 tmp.CopyFrom(item_mgr.grant_single_item(
                     session.player_id, tmp.main_item.item_id,
-                    1 if len(cmds) < 4 else cmds[3],
+                    count,
                     session=session,
                 ))
+                _bound_give_detail(session, tmp)
             else:
                 if tmp.main_item.item_tag not in [
                     EBagItemTag.EBagItemTag_Weapon,
@@ -240,20 +428,13 @@ def _give_to_player(session, cmds):
                     EBagItemTag.EBagItemTag_Pet,
                     EBagItemTag.EBagItemTag_TreasureMap,
                 ]:
-                    item_b = db.get_item_detail(
-                        session.player_id, tmp.main_item.item_id
-                    )
+                    item_b = inventory.get(tmp.main_item.item_id)
                     if item_b:
                         tmp.ParseFromString(item_b)
                     if tmp.main_item.WhichOneof("item") == "base_item":
-                        tmp.main_item.base_item.num += (
-                            1 if len(cmds) < 4 else cmds[3]
-                        )
-                    db.set_item_detail(
-                        session.player_id,
-                        tmp.SerializeToString(),
-                        tmp.main_item.item_id,
-                    )
+                        base = tmp.main_item.base_item
+                        base.num = _bounded_give_total(base.num, count)
+                    records.append((tmp.main_item.item_id, tmp.SerializeToString()))
                 else:
                     match tmp.main_item.item_tag:
                         case EBagItemTag.EBagItemTag_Weapon:
@@ -266,12 +447,9 @@ def _give_to_player(session, cmds):
                             instance_id = tmp.main_item.pet.instance_id
                         case EBagItemTag.EBagItemTag_TreasureMap:
                             instance_id = tmp.main_item.treasure.instance_id
-                    db.set_item_detail(
-                        session.player_id,
-                        tmp.SerializeToString(),
-                        0,
-                        instance_id,
-                    )
+                    instances.append((instance_id, tmp.SerializeToString()))
+        db.set_item_details(session.player_id, records)
+        db.set_item_details(session.player_id, instances, instances=True)
         item_mgr.unlock_functions(session.player_id, (
             item.main_item.item_id for item in items
             if item.main_item.WhichOneof("item") == "base_item"
@@ -312,6 +490,11 @@ def _give_to_player(session, cmds):
                 if not has_client_config(i["i_d"], i["new_bag_item_tag"]):
                     logger.warning("Item %s has no client unlock/ability configuration.", i["i_d"])
                     return
+                if count < 0 and (
+                    i["new_bag_item_tag"] in _GIVE_NON_STACKABLE_TAGS or i["i_d"] in chrs
+                ):
+                    logger.warning("Negative give counts are supported only for stackable items: %s", i["i_d"])
+                    return
                 rsp = PackNotice()
                 rsp.status = StatusCode.StatusCode_OK
                 tmp = rsp.items.add()
@@ -322,12 +505,14 @@ def _give_to_player(session, cmds):
                         tmp.main_item.item_id,
                         tmp.main_item.character,
                     )
-                elif tmp.main_item.item_tag in (EBagItemTag.EBagItemTag_Fashion, EBagItemTag.EBagItemTag_PlayerExp):
+                elif tmp.main_item.item_tag in (EBagItemTag.EBagItemTag_Fashion, EBagItemTag.EBagItemTag_PlayerExp,
+                                               EBagItemTag.EBagItemTag_Inscription):
                     tmp.CopyFrom(item_mgr.grant_single_item(
                         session.player_id, tmp.main_item.item_id,
-                        1 if len(cmds) < 4 else cmds[3],
+                        count,
                         session=session,
                     ))
+                    _bound_give_detail(session, tmp)
                 else:
                     if tmp.main_item.item_tag not in [
                         EBagItemTag.EBagItemTag_Weapon,
@@ -340,9 +525,8 @@ def _give_to_player(session, cmds):
                         if item_b:
                             tmp.ParseFromString(item_b)
                         if tmp.main_item.WhichOneof("item") == "base_item":
-                            tmp.main_item.base_item.num += (
-                                1 if len(cmds) < 4 else cmds[3]
-                            )
+                            base = tmp.main_item.base_item
+                            base.num = _bounded_give_total(base.num, count)
                         db.set_item_detail(
                             session.player_id, tmp.SerializeToString(), i["i_d"]
                         )

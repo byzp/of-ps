@@ -17,6 +17,7 @@ from proto.net_pb2 import (
     SceneWeatherChangeNotice,
 )
 from network.msg_id import MsgId
+from utils import command_runtime
 from network.remote_link import rsend, sync_player, is_remote_player_id
 from server.scene_data import (
     _chat_msg as chat_msg,
@@ -198,6 +199,7 @@ def start_loop():
         status_code = 1
     finally:
         stop_action_workers()
+        command_runtime.stop()
         db.exit()
         os._exit(status_code)
 

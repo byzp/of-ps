@@ -42,13 +42,14 @@ db = None
 
 
 class _PlayerLockState:
-    __slots__ = ("readers", "writer", "depth", "waiting_writers")
+    __slots__ = ("readers", "writer", "depth", "waiting_writers", "writer_queue")
 
     def __init__(self):
         self.readers = {}
         self.writer = None
         self.depth = 0
         self.waiting_writers = 0
+        self.writer_queue = []
 
 
 class _PlayerLockWaiter:
@@ -64,6 +65,8 @@ class _PlayerLockWaiter:
         else:
             for state in self.states:
                 state.waiting_writers += 1
+                state.writer_queue.append(self)
+        return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self.states is None:
@@ -71,6 +74,7 @@ class _PlayerLockWaiter:
         else:
             for state in self.states:
                 state.waiting_writers -= 1
+                state.writer_queue.remove(self)
         self.manager.condition.notify_all()
 
 
@@ -101,7 +105,7 @@ class _AllPlayerLockScope:
 
 
 class _PlayerLockManager:
-    """按玩家可重入读写锁；多玩家一次取得，保存独占全部已登记及后续玩家。"""
+    """按玩家可重入读写锁，写者按顺序等待；多玩家一次取得，保存独占全体。"""
 
     def __init__(self):
         self.condition = threading.Condition(threading.RLock())
@@ -136,13 +140,16 @@ class _PlayerLockManager:
                 if state is None:
                     state = self.states[pid] = _PlayerLockState()
                 states.append(state)
-            with _PlayerLockWaiter(self, [] if read_only else states):
+            with _PlayerLockWaiter(self, [] if read_only else states) as waiter:
                 while (
                     (self.saving_owner is not None and self.saving_owner != owner)
                     or (self.waiting_saves and not held and self.saving_owner != owner)
                     or any(
                         (state.writer is not None and state.writer != owner)
                         or (not read_only and any(reader != owner for reader in state.readers))
+                        # 新写者不能绕过已等待的写者；重入不排队，避免持锁等待自己。
+                        or (not read_only and state.writer != owner
+                            and state.writer_queue[0] is not waiter)
                         or (read_only and state.waiting_writers and pid not in held)
                         for pid, state in zip(player_ids, states)
                     )
@@ -242,12 +249,13 @@ def operation(callback):
 class db_result:
     """已脱离 SQLite 游标的查询结果，保留调用方使用的取值接口。"""
 
-    __slots__ = ("_rows", "_position", "rowcount")
+    __slots__ = ("_rows", "_position", "rowcount", "columns")
 
-    def __init__(self, rows, rowcount=-1):
+    def __init__(self, rows, rowcount=-1, columns=()):
         self._rows = rows
         self._position = 0
         self.rowcount = rowcount
+        self.columns = columns
 
     def fetchone(self):
         if self._position >= len(self._rows):
@@ -285,8 +293,14 @@ class db_warp:
             cur = self._conn.execute(*args, **kwargs)
             rows = cur.fetchall()
             rowcount = cur.rowcount
+            columns = tuple(column[0] for column in cur.description) if cur.description else ()
             cur.close()
-            return db_result(rows, rowcount)
+            return db_result(rows, rowcount, columns)
+
+    def execute_console(self, statement):
+        """控制台 SQL 等当前业务操作结束后执行，结果取完即释放全部锁。"""
+        with _player_locks.all():
+            return self.execute(statement)
 
     def run(self, operation, *args, **kwargs):
         """统一执行一次组合读改写；不提交、不备份，异常原样传播。"""

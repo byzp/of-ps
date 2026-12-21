@@ -12,7 +12,7 @@ from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.application import get_app_or_none
 
 import utils.log as log_module
-import utils.cmd_exec as cmd_exec
+from utils import command_runtime
 
 _stop_event = threading.Event()
 _prompt_thread = None
@@ -133,7 +133,7 @@ def _stdin_is_interactive():
         return False
 
 
-def _prompt_loop():
+def _prompt_loop(command_executor):
     global _sigint_count, _sigint_deadline, _session
     if not _stdin_is_interactive():
         logging.info("stdin is not a terminal; interactive console disabled")
@@ -177,6 +177,7 @@ def _prompt_loop():
                     if cmd == "help":
                         print(
                             "give player_id/all item_id/all [num]\n",
+                            "give player_id/all status/cancel\n",
                             "quest player_id/all quest_id/all 0/1\n",
                             "firework id [dur_time] [start_time]\n",
                             "time 1-86400\n",
@@ -185,21 +186,26 @@ def _prompt_loop():
                             "kick player_id/all\n",
                             "players\n",
                             "link [conn ip:port]\n",
-                            "save",
+                            "save\n",
+                            "sql <statement>\n",
                             "py (Python console; exit() to return)",
                         )
                         continue
-                    cmd_exec.cmd_exec(cmd, readfunc=session.prompt)
+                    command_executor(cmd, readfunc=session.prompt)
 
     finally:
         _session = None
         _restore_terminal()
 
 
-def start():
+def start(command_executor=None):
     global _prompt_thread
     log_module.start(_stop_event)
-    _prompt_thread = threading.Thread(target=_prompt_loop, daemon=True)
+    if command_executor is None:
+        command_executor = command_runtime.execute
+    _prompt_thread = threading.Thread(
+        target=_prompt_loop, args=(command_executor,), daemon=True,
+    )
     _prompt_thread.start()
     return _stop_event
 

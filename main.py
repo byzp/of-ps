@@ -11,6 +11,7 @@ import network.remote_link as remote_link
 import utils.res_loader as res_loader
 import utils.cmd as cmd
 import utils.db as db
+from utils import command_runtime
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -31,6 +32,7 @@ def _graceful_exit(signum, frame):
         return
     _stop_once.set()
     try:
+        command_runtime.stop()
         db.exit()
     except Exception:
         logging.getLogger(__name__).exception("graceful save failed")
@@ -74,6 +76,7 @@ def main():
         stop_event.set()
 
     game_server.stop()
+    command_runtime.stop()
 
     db.save()  # 退出前落盘(IN_MEMORY 模式回写磁盘快照)
     logger.info("Exited cleanly")
