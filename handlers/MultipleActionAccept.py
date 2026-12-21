@@ -11,7 +11,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils.res_loader import res
 from server.scene_data import broadcast_scene, in_scene
-from network.remote_link import rsend
+from network.remote_link import is_remote_player_id, rsend
 
 
 @packet_handler(MsgId.MultipleActionAcceptReq)
@@ -34,7 +34,7 @@ class Handler(PacketHandler):
             None,
         )
         limit = int(row.get("intimacy_limit", -1)) if row else -1
-        if limit >= 0:
+        if limit >= 0 and not is_remote_player_id(req.from_player_id):
             _friend = db.get_friend_info(
                 session.player_id, req.from_player_id, "friend_intimacy"
             )

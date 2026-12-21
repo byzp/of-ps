@@ -124,6 +124,8 @@ _topology = {}  # origin -> (state_version, neighbors, subscriptions, monotonic 
 _state_version = 0
 _instance_id = uuid.uuid4().hex
 _player_versions = {}  # (origin, raw_player_id) -> last applied version, including offline
+_recent_local_actions = {}  # local player_id -> (scene_id, channel_id, action_id, monotonic time)
+RECENT_ACTION_TTL = 60.0
 _lock = threading.Lock()
 _identity_lock = threading.RLock()
 _cache_dirty = False
@@ -243,6 +245,138 @@ def claim_local_player_id(minimum):
 def is_remote_player_id(player_id):
     with _lock:
         return player_id in _remote_id_keys
+
+
+def _lookup_remote_id(server, pid):
+    if not pid or server == _name:
+        return pid
+    with _lock:
+        return _remote_player_ids.get((server, pid))
+
+
+def _player_owner(player_id):
+    """解析本服视角下的玩家 ID 到 (归属服务器名, 原始玩家 ID)。"""
+    with _lock:
+        owner = _remote_id_keys.get(player_id)
+        if owner is not None:
+            return owner
+        return _name, player_id
+
+
+def _session_pos(actor, scene_id):
+    if actor is None:
+        return None
+    pos = getattr(actor, "pos", None)
+    if isinstance(pos, dict) and scene_id in pos:
+        return pos[scene_id]
+    sp = getattr(actor, "scene_player", None)
+    if sp is not None and sp.HasField("team") and sp.team.HasField("char1") and sp.team.char1.HasField("pos"):
+        return sp.team.char1.pos
+    return None
+
+
+def _pos_distance_sq(pa, pb):
+    if pa is None or pb is None:
+        return None
+    dx = pa.x - pb.x
+    dy = pa.y - pb.y
+    dz = pa.z - pb.z
+    return dx * dx + dy * dy + dz * dz
+
+
+def _record_local_action(player_id, scene_id, channel_id, action_id):
+    now = time.monotonic()
+    with _lock:
+        for pid, rec in list(_recent_local_actions.items()):
+            if now - rec[3] > RECENT_ACTION_TTL:
+                _recent_local_actions.pop(pid, None)
+        if action_id:
+            _recent_local_actions[player_id] = (scene_id, channel_id, action_id, now)
+        else:
+            _recent_local_actions.pop(player_id, None)
+
+
+def _match_local_action_starter(scene_id, channel_id, action_id, peer_id=0):
+    """兼容未升级旧节点：对端 1980 未携带 player_refs 时反查本服同场景最近发起者。"""
+    now = time.monotonic()
+    with _lock:
+        snapshot = [
+            (pid, rec)
+            for pid, rec in _recent_local_actions.items()
+            if now - rec[3] <= RECENT_ACTION_TTL
+            and rec[0] == scene_id
+            and rec[1] == channel_id
+            and rec[2] == action_id
+        ]
+    if not snapshot:
+        return None
+    all_sessions = get_session()
+    local_by_id = {
+        s.player_id: s
+        for s in all_sessions
+        if not getattr(s, "remote", False) and in_scene(s, scene_id, channel_id)
+    }
+    peer = next(
+        (s for s in all_sessions if getattr(s, "remote", False) and s.player_id == peer_id),
+        None,
+    ) if peer_id else None
+    peer_pos = _session_pos(peer, scene_id)
+    candidates = []
+    for pid, (_, _, _, stamp) in snapshot:
+        actor = local_by_id.get(pid)
+        if actor is None:
+            continue
+        dist = _pos_distance_sq(_session_pos(actor, scene_id), peer_pos)
+        candidates.append((dist is None, dist if dist is not None else 0, -stamp, pid))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[:3])
+    return candidates[0][3]
+
+
+def _resolve_multi_action_players(origin, scene_id, channel_id, rsp, player_refs=None):
+    """将 1980 完成通知里的玩家 ID 映射到本服客户端 ID，避免把跨服别名错译成伪 ID。"""
+    if not rsp.action_player_ids or not rsp.from_player_id:
+        return None
+    if player_refs:
+        refs = {ref.local_id: (ref.server_name, ref.player_id) for ref in player_refs}
+        local_ids = {
+            s.player_id
+            for s in get_session()
+            if not getattr(s, "remote", False) and in_scene(s, scene_id, channel_id)
+        }
+        mapped = {}
+        for pid in (rsp.from_player_id, *rsp.action_player_ids):
+            if pid in mapped:
+                continue
+            ref = refs.get(pid)
+            if ref is None or not ref[0] or not ref[1]:
+                return None
+            owner_server, raw_id = ref
+            if owner_server == _name:
+                if raw_id not in local_ids:
+                    return None
+                mapped[pid] = raw_id
+            else:
+                local_alias = _lookup_remote_id(owner_server, raw_id)
+                if not local_alias:
+                    return None
+                mapped[pid] = local_alias
+        return mapped[rsp.from_player_id], [mapped[pid] for pid in rsp.action_player_ids]
+
+    # 兼容未携带 player_refs 的旧版节点
+    known = {pid: _lookup_remote_id(origin, pid) for pid in (rsp.from_player_id, *rsp.action_player_ids)}
+    if all(known.values()):
+        return known[rsp.from_player_id], [known[pid] for pid in rsp.action_player_ids]
+    if len(rsp.action_player_ids) == 2 and known.get(rsp.from_player_id) is None:
+        peer_raw = next((pid for pid in rsp.action_player_ids if pid != rsp.from_player_id), None)
+        peer_id = known.get(peer_raw)
+        if peer_id:
+            local_starter = _match_local_action_starter(scene_id, channel_id, rsp.action_id, peer_id)
+            if local_starter is not None:
+                ids = [local_starter if pid == rsp.from_player_id else peer_id for pid in rsp.action_player_ids]
+                return local_starter, ids
+    return None
 
 
 def _send_raw(data, addr):
@@ -715,7 +849,7 @@ def _relay_data(msg):
     _send_data_plan(msg, plan)
 
 
-def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
+def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0, player_refs=None):
     expected = 3 if mid == MsgId.ChatMsgNotice else 2
     if len(datas) != expected:
         logger.warning("Invalid scene scope from %s for message %s: %r", origin, mid, datas)
@@ -759,8 +893,10 @@ def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
     elif mid == 1980:
         rsp = SendMultipleActionCompleteNotice()
         rsp.ParseFromString(payload)
-        rsp.from_player_id = _trans_id(origin, rsp.from_player_id)
-        ids = [_trans_id(origin, player_id) for player_id in rsp.action_player_ids]
+        resolved = _resolve_multi_action_players(origin, datas[0], datas[1], rsp, player_refs)
+        if resolved is None:
+            return
+        rsp.from_player_id, ids = resolved
         del rsp.action_player_ids[:]
         rsp.action_player_ids.extend(ids)
         broadcast_scene(datas[0], datas[1], MsgId.SendMultipleActionCompleteNotice, rsp)
@@ -960,7 +1096,7 @@ def _process(data, addr):
 
     elif msg.type == LinkMessage.DATA:
         _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload,
-                     msg.channel_owner_server, msg.channel_owner_id)
+                     msg.channel_owner_server, msg.channel_owner_id, msg.player_refs)
         _relay_data(msg)
 
 
@@ -1179,6 +1315,20 @@ def rsend(msg_id, proto_msg, datas=None):
             msg.channel_owner_server, msg.channel_owner_id = _channel_owner(datas[index])
     msg.msg_id = msg_id
     msg.payload = proto_msg.SerializeToString()
+    if msg_id == MsgId.SendActionNotice and datas and len(datas) >= 2 and proto_msg.from_player_id:
+        _record_local_action(proto_msg.from_player_id, datas[0], datas[1], proto_msg.action_id)
+    elif msg_id == MsgId.SendMultipleActionCompleteNotice:
+        seen = set()
+        for pid in (proto_msg.from_player_id, *proto_msg.action_player_ids):
+            if not pid or pid in seen:
+                continue
+            seen.add(pid)
+            owner_server, raw_id = _player_owner(pid)
+            msg.player_refs.add(
+                local_id=pid,
+                server_name=owner_server,
+                player_id=raw_id,
+            )
     # 高频的动作(1970)/位置同步(1206)只发给对该场景感兴趣的服务器;
     # 1208(含进场事件,维护全局玩家目录)和1936(聊天,漏一条就是永久丢失)不过滤
     interest = None

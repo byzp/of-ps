@@ -6604,6 +6604,12 @@ message PlayerInfo {
     bool offline = 12;
 }
 
+message LinkPlayerRef {
+    uint32 local_id = 1;    // 发送方 payload 中使用的本地或别名玩家 ID
+    string server_name = 2; // 玩家实际归属服务器名
+    uint32 player_id = 3;   // 玩家在其归属服务器上的原始 ID
+}
+
 message LinkMessage {
     enum Type {
         HEARTBEAT = 0;
@@ -6627,5 +6633,6 @@ message LinkMessage {
     string channel_owner_server = 13; // DATA: 场景频道的全局归属
     uint32 channel_owner_id = 14;
     uint64 state_version = 15;      // HEARTBEAT/PLAYER: 来源节点递增版本，拒绝多路径迟到旧状态；0 为旧版
+    repeated LinkPlayerRef player_refs = 16; // DATA(1980等): payload 中跨服参与者的全局归属映射
 }
 //////////////////////
