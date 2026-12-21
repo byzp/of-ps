@@ -17,6 +17,7 @@ from proto.net_pb2 import (
     AchieveNotice,
     Character as PbChar,
     FinishAchieveInfo,
+    LifeBaseInfo,
     StatusCode,
 )
 from utils import quest_track as _quest_track
@@ -285,6 +286,10 @@ def _add_rows(session, ctype, amount=1, match=None):
     if not rows:
         return
     pid = session.player_id
+    from utils import life_achieve
+
+    life_tasks = life_achieve.task_specs()
+    life_levels = {}
     # 深渊评价奖励按各关最佳评价之和判定，由 abyss_state 同步，不能刷本累加。
     abyss_rating_ids = {
         row["i_d"] for row in table_rows("Achieve", "achieve")
@@ -297,10 +302,20 @@ def _add_rows(session, ctype, amount=1, match=None):
             continue
         if param and not _matches_param(ctype, aid, param, match):
             continue
+        repeatable = aid in activity_state.period_specs()
+        if aid in life_tasks:
+            life_type, task_level, limit = life_tasks[aid]
+            if life_type not in life_levels:
+                info = LifeBaseInfo()
+                blob = db.get_life(pid, life_type)
+                if blob:
+                    info.ParseFromString(blob)
+                life_levels[life_type] = max(1, info.level)
+            if task_level != life_levels[life_type]:
+                continue
+            target *= limit
+            repeatable = False
         cur = progress(pid, aid)
-        repeatable = (
-            aid in life_repeat_conditions() or aid in activity_state.period_specs()
-        )
         if cur >= target and not repeatable:
             # 事件级重试推进: 旧 make_QuestNotice 每次事件都尝试链推进,
             # 计数已满时(链上晚接受/重放)仍需触发 advance 补救时序
@@ -316,23 +331,6 @@ def _add_rows(session, ctype, amount=1, match=None):
         _write(session, pid, aid, new)
         if new >= target:
             _finish_once(session, pid, aid)
-
-
-_LIFE_REPEAT_CONDITIONS = None
-
-
-def life_repeat_conditions():
-    """生活熟练度条件可重复完成；历史次数仍存同一成就表，不在目标1封顶。"""
-    global _LIFE_REPEAT_CONDITIONS
-    if _LIFE_REPEAT_CONDITIONS is None:
-        _LIFE_REPEAT_CONDITIONS = {
-            item["achieve_condition_i_d"]
-            for sheet, level_sheet, quest_key in Config.LIFE_ACHIEVE_LIFE_TABLES.values()
-            for row in res.get(sheet, {}).get(level_sheet, {}).get("datas", ())
-            for item in row.get(quest_key, ())
-            if item.get("complete_limit")
-        }
-    return _LIFE_REPEAT_CONDITIONS
 
 
 def _matches_param(ctype, achieve_id, param, match):
@@ -722,7 +720,7 @@ def _gather_impl(session, item_id, amount=1, gather_type=None):
         if basic == 66:
             # 赶海同时使用66和76两类条件，均按成功动作次数累计。
             add(session, 76)
-    exact_type = {202: 68, 203: 69, 205: 71}.get(base)
+    exact_type = {202: 68, 203: 69, 204: 70, 205: 71, 206: 72}.get(base)
     if exact_type:
         add(session, exact_type, amount, match=item_id)
     if sub:
@@ -882,7 +880,7 @@ def life_reward_index():
     Spin.spin_achieve_rewards / Handicraft.handicraft_achieve_rewards /
     LifeGather.life_gather_achieve_rewards —— 均为
     {achieve_condition_i_d, reward_i_d}, 目标次数取 Achieve.count_param。
-    对应成就条件类型为 28(获取[item]xN), 进度由本模块 add(28, match=item) 计数。
+    制作及钓鱼使用条件 28；采集图鉴使用条件 67~72，按对应物品计数。
     """
     global _LIFE_REWARDS
     if _LIFE_REWARDS is None:

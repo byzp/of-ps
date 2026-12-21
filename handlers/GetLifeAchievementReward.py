@@ -17,7 +17,7 @@ from utils.reward_resolver import resolve_reward
 奖励登记(utils/achieve_track.life_reward_index):
 Fishing.fishing_info / Make.make_item / Spin.spin_item / Handicraft.handicraft_item /
 LifeGather.life_gather_item 各行 *achieve_rewards = {achieve_condition_i_d, reward_i_d},
-目标次数取 Achieve.count_param; 进度为类型28(获取[item]xN)计数。
+目标次数取 Achieve.count_param；制作及钓鱼使用条件28，采集使用条件67~72。
 领取状态持久化 claimed_rewards(system=life_achieve), 原子去重。
 """
 

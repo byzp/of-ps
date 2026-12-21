@@ -1,7 +1,6 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 import random
-from config import Config
 
 from proto.net_pb2 import (
     CookingFoodReq,
@@ -36,7 +35,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = CookingFoodReq()
         req.ParseFromString(data)
+        with db.player_scope(session.player_id):
+            self._handle(session, req, packet_id)
 
+    def _handle(self, session, req, packet_id):
         rsp = CookingFoodRsp()
         rsp.status = StatusCode.StatusCode_OK
         result = rsp.life_common_result
@@ -109,7 +111,7 @@ class Handler(PacketHandler):
             session.send(MsgId.CookingFoodRsp, rsp, packet_id)
             return
 
-        # 成功和失败任务共用每日基线，必须在事件计数递增前记录。
+        # 成功和失败任务都在事件计数递增前保存本级任务进度。
         conditions = life_achieve.proficiency_conditions(
             LifeType.LIFE_TYPE_Cooking, _life_level(session.player_id)
         )
@@ -132,7 +134,7 @@ class Handler(PacketHandler):
                 session,
                 "cook",
                 recipe=get_item_id,
-                tool=3 if req.has_camp_fire else 2,
+                tool=food.get("new_cook_tool_type"),
             )
 
         else:
@@ -167,19 +169,20 @@ class Handler(PacketHandler):
             achieve_track.add(session, 20, match=_DARK_FOOD_ID)
 
         life_blob = db.get_life(session.player_id, LifeType.LIFE_TYPE_Cooking)
+        info = LifeBaseInfo(life_type=LifeType.LIFE_TYPE_Cooking, level=1)
         if life_blob:
-            info = LifeBaseInfo.FromString(life_blob)
-            info.proficiency_value += life_achieve.proficiency_gain(
-                session.player_id, conditions, previous
-            )
-            db.set_life(
-                session.player_id, LifeType.LIFE_TYPE_Cooking, info.SerializeToString()
-            )
-            prof_notice = LifeProficiencyNotice(status=StatusCode.StatusCode_OK)
-            prof_notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Cooking
-            prof_notice.life_proficiency.proficiency_value = info.proficiency_value
-            session.send(MsgId.LifeProficiencyNotice, prof_notice, 0)
-            life_achieve.notify(session, LifeType.LIFE_TYPE_Cooking, previous)
+            info.ParseFromString(life_blob)
+        info.proficiency_value += life_achieve.proficiency_gain(
+            session.player_id, conditions, previous
+        )
+        db.set_life(
+            session.player_id, LifeType.LIFE_TYPE_Cooking, info.SerializeToString()
+        )
+        prof_notice = LifeProficiencyNotice(status=StatusCode.StatusCode_OK)
+        prof_notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Cooking
+        prof_notice.life_proficiency.proficiency_value = info.proficiency_value
+        session.send(MsgId.LifeProficiencyNotice, prof_notice, 0)
+        life_achieve.notify(session, LifeType.LIFE_TYPE_Cooking, previous)
 
         session.send(MsgId.CookingFoodRsp, rsp, packet_id)
         session.send(MsgId.PackNotice, rsp1, 0)

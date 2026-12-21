@@ -11,12 +11,13 @@ from proto.net_pb2 import (
     LifeSkillLevelUpRsp,
     StatusCode,
     LifeBaseInfo,
+    LifeProficiencyNotice,
     PackNotice,
 )
 
 import utils.db as db
 from utils import item_mgr as items_util
-from utils import achieve_track, life_skill_store
+from utils import achieve_track, life_achieve, life_skill_store
 
 # 成就: 学习生活技能类型映射已移入 achieve_track(事件 learn_life_skill)
 
@@ -40,7 +41,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = LifeSkillLevelUpReq()
         req.ParseFromString(data)
+        with db.player_scope(session.player_id):
+            self._handle(session, req, packet_id)
 
+    def _handle(self, session, req, packet_id):
         rsp = LifeSkillLevelUpRsp()
         rsp.status = StatusCode.StatusCode_OK
         rsp.is_force_study = req.is_force_study
@@ -116,7 +120,25 @@ class Handler(PacketHandler):
         lv += 1
         db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, now)
 
+        conditions = life_achieve.proficiency_conditions(
+            req.life_type, _life_level(session.player_id, req.life_type)
+        )
+        task_previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
         achieve_track.report(session, "learn_life_skill", life_type=req.life_type)
+        gain = life_achieve.proficiency_gain(session.player_id, conditions, task_previous)
+        if gain:
+            blob = db.get_life(session.player_id, req.life_type)
+            info = LifeBaseInfo(life_type=req.life_type, level=1)
+            if blob:
+                info.ParseFromString(blob)
+            info.proficiency_value += gain
+            db.set_life(session.player_id, req.life_type, info.SerializeToString())
+            notice = LifeProficiencyNotice(status=StatusCode.StatusCode_OK)
+            notice.life_proficiency.life_type = req.life_type
+            notice.life_proficiency.proficiency_value = info.proficiency_value
+            session.send(MsgId.LifeProficiencyNotice, notice, 0)
+        if conditions:
+            life_achieve.notify(session, req.life_type, task_previous)
         self._send_skill(session, req, rsp, packet_id)
 
     def _send_skill(self, session, req, rsp, packet_id):

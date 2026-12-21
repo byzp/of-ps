@@ -739,7 +739,6 @@ class Config:
             ("add", 57, None, None),
         ),
         "craft_sewing_process": (("add", 51, None, None),),
-        "life_level": (("add", 24, None, None),),
         "treasure_box": (("add", 119, None, None), ("scoped", 3, None, None)),
         "dungeon_finish": (
             ("add", 6, None, None),

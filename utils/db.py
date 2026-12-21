@@ -2428,29 +2428,6 @@ def add_scope_count(player_id, metric, scope_id, amount=1):
     )
 
 
-def get_scene_exploration(player_id, scene_id):
-    return _value(
-        "scene_exploration", "count", {"player_id": player_id, "scene_id": scene_id}, 0
-    )
-
-
-def set_scene_exploration(player_id, scene_id, value):
-    _put(
-        "scene_exploration",
-        {"player_id": player_id, "scene_id": scene_id},
-        {"count": value},
-    )
-
-
-def add_scene_exploration(player_id, scene_id, amount=1):
-    return _add(
-        "scene_exploration",
-        {"player_id": player_id, "scene_id": scene_id},
-        "count",
-        amount,
-    )
-
-
 def get_activity_baseline(player_id, condition_id, period):
     return _value(
         "activity_counter_baselines",
@@ -2464,23 +2441,6 @@ def set_activity_baseline(player_id, condition_id, period, value):
     _put(
         "activity_counter_baselines",
         {"player_id": player_id, "condition_id": condition_id, "period": period},
-        {"baseline": value},
-    )
-
-
-def get_life_quest_baseline(player_id, day, condition_id):
-    return _value(
-        "life_quest_baselines",
-        "baseline",
-        {"player_id": player_id, "day": day, "condition_id": condition_id},
-        None,
-    )
-
-
-def set_life_quest_baseline(player_id, day, condition_id, value):
-    _put(
-        "life_quest_baselines",
-        {"player_id": player_id, "day": day, "condition_id": condition_id},
         {"baseline": value},
     )
 
@@ -2871,22 +2831,6 @@ def clear_achievement_complete(player_id, achieve_id):
     _delete(
         "achievement_completions", {"player_id": player_id, "achieve_id": achieve_id}
     )
-
-
-def has_explored_flag(player_id, flag_id):
-    return bool(
-        _rows(
-            "explored_flags", ("flag_id",), {"player_id": player_id, "flag_id": flag_id}
-        )
-    )
-
-
-def mark_explored_flag(player_id, flag_id):
-    _put("explored_flags", {"player_id": player_id, "flag_id": flag_id}, {})
-
-
-def clear_explored_flag(player_id, flag_id):
-    _delete("explored_flags", {"player_id": player_id, "flag_id": flag_id})
 
 
 def has_flag_battle(player_id, battle_id):

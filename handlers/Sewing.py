@@ -33,7 +33,7 @@ def _life_level(player_id):
 #  spin_items(材料), successful_probability, get_item_i_d(成品)}
 # 行为与早期烹饪/手工艺同口径:
 #   校验配方 → 等级 → 汇总精力+材料 → 扣耗(PackNotice) →
-#   按概率判定成败 → 成功发放成品并计入图鉴/成就 → 熟练度+10 推送
+#   按概率判定成败 → 成功发放成品并计入图鉴/成就 → 结算本级任务熟练度
 """
 
 
@@ -42,7 +42,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = SewingReq()
         req.ParseFromString(data)
+        with db.player_scope(session.player_id):
+            self._handle(session, req, packet_id)
 
+    def _handle(self, session, req, packet_id):
         rsp = SewingRsp()
         rsp.status = StatusCode.StatusCode_OK
         result = rsp.life_common_result
@@ -112,22 +115,22 @@ class Handler(PacketHandler):
         session.send(MsgId.PackNotice, pack, 0)
 
         life_blob = db.get_life(session.player_id, LifeType.LIFE_TYPE_Sewing)
+        info = LifeBaseInfo(life_type=LifeType.LIFE_TYPE_Sewing, level=1)
         if life_blob and isinstance(life_blob, (bytes, bytearray)):
-            info = LifeBaseInfo()
             info.ParseFromString(life_blob)
-            info.proficiency_value += life_achieve.proficiency_gain(
-                session.player_id, conditions, previous
-            )
-            db.set_life(
-                session.player_id,
-                LifeType.LIFE_TYPE_Sewing,
-                info.SerializeToString(),
-            )
-            notice = LifeProficiencyNotice()
-            notice.status = StatusCode.StatusCode_OK
-            notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Sewing
-            notice.life_proficiency.proficiency_value = info.proficiency_value
-            session.send(MsgId.LifeProficiencyNotice, notice, 0)  # 1368
-            life_achieve.notify(session, LifeType.LIFE_TYPE_Sewing, previous)
+        info.proficiency_value += life_achieve.proficiency_gain(
+            session.player_id, conditions, previous
+        )
+        db.set_life(
+            session.player_id,
+            LifeType.LIFE_TYPE_Sewing,
+            info.SerializeToString(),
+        )
+        notice = LifeProficiencyNotice()
+        notice.status = StatusCode.StatusCode_OK
+        notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Sewing
+        notice.life_proficiency.proficiency_value = info.proficiency_value
+        session.send(MsgId.LifeProficiencyNotice, notice, 0)  # 1368
+        life_achieve.notify(session, LifeType.LIFE_TYPE_Sewing, previous)
 
         session.send(MsgId.SewingRsp, rsp, packet_id)  # 1385,1386

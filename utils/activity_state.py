@@ -324,12 +324,7 @@ def quest_trackers(player_id, condition_ids=None):
             # 事件tracker只提示该行为发生；永久累计值不映射成完成状态。
             pass
         elif limit:
-            key = f"{refresh.day_index()}:{condition_id}"
-            baseline = db.get_life_quest_baseline(player_id, refresh.day_index(), condition_id)
-            if baseline is None:
-                baseline = count
-                db.set_life_quest_baseline(player_id, refresh.day_index(), condition_id, baseline)
-            complete, remainder = divmod(max(0, count - int(baseline)), target)
+            complete, remainder = divmod(max(0, count), target)
             quest.complete_count = min(complete, limit)
             condition.progress = remainder if complete < limit else 0
         else:

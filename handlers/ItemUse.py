@@ -9,6 +9,9 @@ from proto.net_pb2 import (
     ItemUseReq,
     ItemUseRsp,
     ItemDetail,
+    LifeBaseInfo,
+    LifeProficiencyNotice,
+    LifeType,
     PackNotice,
     PlayerBuffNotice as _PBN,
     SceneActionType,
@@ -17,7 +20,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils import achieve_track, action_unlock, boss_rush_state, global_buff
-from utils import item_mgr
+from utils import item_mgr, life_achieve
 from utils.dungeon_reward import dungeon_config
 from utils.res_loader import res
 from server import scene_data
@@ -27,7 +30,7 @@ from server import scene_data
 class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         # 一次使用动作只构造一份成就帧(eat/stamina/gain 多路计数合并)
-        with achieve_track.batch(session):
+        with db.player_scope(session.player_id), achieve_track.batch(session):
             self._handle(session, data, packet_id)
 
     def _handle(self, session, data: bytes, packet_id: int):
@@ -36,6 +39,11 @@ class Handler(PacketHandler):
 
         rsp = ItemUseRsp()
         rsp.status = StatusCode.StatusCode_OK
+
+        if req.num <= 0:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.ItemUseRsp, rsp, packet_id)
+            return
 
         if req.item_id in Config.BOSS_RUSH_SUPPLY_BOX_POOLS:
             self._open_boss_rush_box(session, req, rsp, packet_id)
@@ -85,7 +93,7 @@ class Handler(PacketHandler):
             None,
         )
         if _tag == EBagItemTag.EBagItemTag_Food:
-            achieve_track.report(session, "eat_food", amount=req.num)
+            self._taste_food(session, req.num)
             # 料理效果(Cooking.cook_affect): 推送 LIFE 类 Buff 并持久化到期时间
 
             _affect = next(
@@ -215,6 +223,26 @@ class Handler(PacketHandler):
             MsgId.ItemUseRsp, rsp, packet_id
         )  # 一些测试物品可能没有奖励池,不能放到循环内
         session.send(MsgId.PackNotice, rsp1, 0)
+
+    def _taste_food(self, session, amount):
+        """品尝料理与烹饪共用本级任务进度、完成上限和熟练度结算。"""
+        life_type = LifeType.LIFE_TYPE_Cooking
+        info = LifeBaseInfo(life_type=life_type, level=1)
+        blob = db.get_life(session.player_id, life_type)
+        if blob:
+            info.ParseFromString(blob)
+        conditions = life_achieve.proficiency_conditions(life_type, max(1, info.level))
+        previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
+        achieve_track.report(session, "eat_food", amount=amount)
+        gain = life_achieve.proficiency_gain(session.player_id, conditions, previous)
+        if gain:
+            info.proficiency_value += gain
+            db.set_life(session.player_id, life_type, info.SerializeToString())
+            notice = LifeProficiencyNotice(status=StatusCode.StatusCode_OK)
+            notice.life_proficiency.life_type = life_type
+            notice.life_proficiency.proficiency_value = info.proficiency_value
+            session.send(MsgId.LifeProficiencyNotice, notice, 0)
+        life_achieve.notify(session, life_type, previous)
 
     def _open_boss_rush_box(self, session, req, rsp, packet_id):
         if req.num <= 0:

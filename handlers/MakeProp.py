@@ -33,7 +33,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = MakePropReq()
         req.ParseFromString(data)
+        with db.player_scope(session.player_id):
+            self._handle(session, req, packet_id)
 
+    def _handle(self, session, req, packet_id):
         rsp = MakePropRsp()
         rsp.status = StatusCode.StatusCode_OK
         result = rsp.life_common_result
@@ -117,22 +120,22 @@ class Handler(PacketHandler):
 
         # 增加制作熟练度并推送通知
         life_blob = db.get_life(session.player_id, LifeType.LIFE_TYPE_Making)
+        info = LifeBaseInfo(life_type=LifeType.LIFE_TYPE_Making, level=1)
         if life_blob:
-            info = LifeBaseInfo()
             info.ParseFromString(life_blob)
-            info.proficiency_value += life_achieve.proficiency_gain(
-                session.player_id, conditions, previous
-            )
-            db.set_life(
-                session.player_id,
-                LifeType.LIFE_TYPE_Making,
-                info.SerializeToString(),
-            )
-            notice = LifeProficiencyNotice()
-            notice.status = StatusCode.StatusCode_OK
-            notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Making
-            notice.life_proficiency.proficiency_value = info.proficiency_value
-            session.send(MsgId.LifeProficiencyNotice, notice, 0)  # 1368
-            life_achieve.notify(session, LifeType.LIFE_TYPE_Making, previous)
+        info.proficiency_value += life_achieve.proficiency_gain(
+            session.player_id, conditions, previous
+        )
+        db.set_life(
+            session.player_id,
+            LifeType.LIFE_TYPE_Making,
+            info.SerializeToString(),
+        )
+        notice = LifeProficiencyNotice()
+        notice.status = StatusCode.StatusCode_OK
+        notice.life_proficiency.life_type = LifeType.LIFE_TYPE_Making
+        notice.life_proficiency.proficiency_value = info.proficiency_value
+        session.send(MsgId.LifeProficiencyNotice, notice, 0)  # 1368
+        life_achieve.notify(session, LifeType.LIFE_TYPE_Making, previous)
 
         session.send(MsgId.MakePropRsp, rsp, packet_id)  # 1381,1382

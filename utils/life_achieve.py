@@ -8,19 +8,39 @@
 
 from config import Config
 from utils import achieve_track
-from utils import refresh
 
 import utils.db as db
 from network.msg_id import MsgId
 from proto.net_pb2 import (
-    Achieve,
-    LifeAchieve,
     LifeAchieveNotice,
     LifeBaseInfo,
-    LifeType,
     StatusCode,
 )
-from utils.res_loader import res
+from utils.res_loader import find_row, res, table_rows
+
+
+_TASK_SPECS = None
+
+
+def task_specs():
+    """生活任务条件 -> (生活类型, 所属等级, 本级最多完成次数)。"""
+    global _TASK_SPECS
+    if _TASK_SPECS is None:
+        specs = {}
+        for life_type, (sheet, level_sheet, quest_key) in Config.LIFE_ACHIEVE_LIFE_TABLES.items():
+            for row in table_rows(sheet, level_sheet):
+                if not isinstance(row, dict) or not row.get("i_d"):
+                    continue
+                entries = row.get(quest_key)
+                if not isinstance(entries, (list, tuple)):
+                    continue
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("achieve_condition_i_d"):
+                        specs[entry["achieve_condition_i_d"]] = (
+                            life_type, row["i_d"], entry["complete_limit"]
+                        )
+        _TASK_SPECS = specs
+    return _TASK_SPECS
 
 
 def conditions_of(life_type):
@@ -83,46 +103,33 @@ def proficiency_of(player_id, life_type):
 
 
 def proficiency_conditions(life_type, level):
-    """当前生活等级对应的熟练度条件及每日完成上限。"""
+    """当前生活等级的熟练度条件；完成上限属于本级任务。"""
     cfg = Config.LIFE_ACHIEVE_LIFE_TABLES.get(life_type)
     if not cfg:
         return ()
     sheet, level_sheet, quest_key = cfg
-    row = next(
-        (r for r in res[sheet][level_sheet]["datas"] if r.get("i_d") == level), None
-    )
-    return row.get(quest_key, ()) if row else ()
+    row = find_row(sheet, level_sheet, level)
+    entries = row.get(quest_key) if row else None
+    return entries if isinstance(entries, (list, tuple)) else ()
 
 
 def proficiency_snapshot(player_id, conditions):
-    """递增前保存当前等级的每日起始计数，防止完成通知提前用递增后值初始化。"""
-    day = refresh.day_index()
-    previous = {}
-    for entry in conditions:
-        aid = entry["achieve_condition_i_d"]
-        previous[aid] = achieve_track.progress(player_id, aid)
-        if db.get_life_quest_baseline(player_id, day, aid) is None:
-            db.set_life_quest_baseline(player_id, day, aid, previous[aid])
-    return previous
+    """保存事件前本级任务的累计计数，不读写每日基线。"""
+    return {
+        entry["achieve_condition_i_d"]: achieve_track.progress(player_id, entry["achieve_condition_i_d"])
+        for entry in conditions
+    }
 
 
 def proficiency_gain(player_id, conditions, previous):
-    """按通用累计次数计算本次熟练度，仅保存每日计数基线用于限制每日奖励。"""
-    day = refresh.day_index()
+    """仅按新完成的任务轮数奖励熟练度，不受日期影响。"""
     gain = 0
     for entry in conditions:
         aid = entry["achieve_condition_i_d"]
         before = previous[aid]
         after = achieve_track.progress(player_id, aid)
-        baseline = db.get_life_quest_baseline(player_id, day, aid)
-        if baseline is None:
-            baseline = before
-            db.set_life_quest_baseline(player_id, day, aid, baseline)
         target = achieve_track.target_of(aid) or 1
-        before, after = (
-            max(0, before - int(baseline)) // target,
-            max(0, after - int(baseline)) // target,
-        )
+        before, after = max(0, before) // target, max(0, after) // target
         limit = entry.get("complete_limit", 0)
         if limit:
             before, after = min(before, limit), min(after, limit)

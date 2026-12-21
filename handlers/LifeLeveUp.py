@@ -7,7 +7,6 @@ from proto.net_pb2 import (
     LifeLeveUpRsp,
     StatusCode,
     LifeBaseInfo,
-    LifeType,
     ItemDetail,
     PackNotice,
 )
@@ -15,7 +14,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils.res_loader import res
 from utils.pb_create import make_item
-from utils import achieve_track
+from utils import life_achieve
 
 
 def _level_cfg(life_type, level):
@@ -44,7 +43,10 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = LifeLeveUpReq()
         req.ParseFromString(data)
+        with db.player_scope(session.player_id):
+            self._handle(session, req, packet_id)
 
+    def _handle(self, session, req, packet_id):
         rsp = LifeLeveUpRsp()
         rsp.status = StatusCode.StatusCode_OK
 
@@ -54,16 +56,10 @@ class Handler(PacketHandler):
             session.send(MsgId.LifeLeveUpRsp, rsp, packet_id)  # 1389,1390
             return
 
-        info = LifeBaseInfo()
+        info = LifeBaseInfo(life_type=req.life_type, level=1)
         life_blob = db.get_life(session.player_id, req.life_type)
-        if not life_blob:
-            info.life_type = req.life_type
-            info.level = 2
-            rsp.life_base_info.CopyFrom(info)
-            session.send(MsgId.LifeLeveUpRsp, rsp, packet_id)  # 1389,1390
-            return
-
-        info.ParseFromString(life_blob)
+        if life_blob:
+            info.ParseFromString(life_blob)
         cur_level = max(info.level, 1)
         cfg, max_level = _level_cfg(req.life_type, cur_level)
 
@@ -108,14 +104,22 @@ class Handler(PacketHandler):
                 pack.status = StatusCode.StatusCode_OK
                 pack.items.add().CopyFrom(cost_detail)
                 session.send(MsgId.PackNotice, pack, 0)
-            # 升级并扣减本级熟练度(表阈值按级配置, 视为逐级消耗)
+            # 有等级任务的生活职业升级清空经验，新等级任务从零开始。
             info.level = cur_level + 1
-            info.proficiency_value = max(info.proficiency_value - need_prof, 0)
+            if req.life_type in Config.LIFE_ACHIEVE_LIFE_TABLES:
+                info.proficiency_value = 0
+                conditions = life_achieve.proficiency_conditions(req.life_type, info.level)
+                db.reset_achievement_records(
+                    session.player_id, [entry["achieve_condition_i_d"] for entry in conditions]
+                )
+            else:
+                info.proficiency_value = max(info.proficiency_value - need_prof, 0)
         else:
-            info.level = cur_level + 1
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            rsp.life_base_info.CopyFrom(info)
+            session.send(MsgId.LifeLeveUpRsp, rsp, packet_id)
+            return
 
         db.set_life(session.player_id, req.life_type, info.SerializeToString())
         rsp.life_base_info.CopyFrom(info)
-        if req.life_type == 1:
-            achieve_track.report(session, "life_level")
         session.send(MsgId.LifeLeveUpRsp, rsp, packet_id)  # 1389,1390

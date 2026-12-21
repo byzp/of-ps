@@ -412,13 +412,6 @@ CREATE TABLE IF NOT EXISTS achievement_completions (
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS explored_flags (
-    player_id INTEGER NOT NULL,
-    flag_id INTEGER NOT NULL,
-    PRIMARY KEY (player_id, flag_id),
-    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
-);
-
 CREATE TABLE IF NOT EXISTS flag_battles (
     player_id INTEGER NOT NULL,
     battle_id INTEGER NOT NULL,
@@ -432,14 +425,6 @@ CREATE TABLE IF NOT EXISTS achievement_scope_counts (
     scope_id INTEGER NOT NULL,
     count INTEGER NOT NULL,
     PRIMARY KEY (player_id, metric, scope_id),
-    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS scene_exploration (
-    player_id INTEGER NOT NULL,
-    scene_id INTEGER NOT NULL,
-    count INTEGER NOT NULL,
-    PRIMARY KEY (player_id, scene_id),
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
@@ -489,15 +474,6 @@ CREATE TABLE IF NOT EXISTS activity_counter_baselines (
     period TEXT NOT NULL,
     baseline INTEGER NOT NULL,
     PRIMARY KEY (player_id, condition_id, period),
-    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS life_quest_baselines (
-    player_id INTEGER NOT NULL,
-    day INTEGER NOT NULL,
-    condition_id INTEGER NOT NULL,
-    baseline INTEGER NOT NULL,
-    PRIMARY KEY (player_id, day, condition_id),
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
