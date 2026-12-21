@@ -219,14 +219,18 @@ def is_remote_player_id(player_id):
         return player_id in _remote_id_keys
 
 
+@_serialize_identity
 def _resolve_multi_action_players(scene_id, channel_id, rsp, player_servers):
-    """按归属服务器和原始 UID 还原动作参与者；缺少映射时不创建别名。"""
+    """按归属和原始 UID 还原同场景频道的在线参与者；不创建别名。"""
     player_ids = (rsp.from_player_id, *rsp.action_player_ids)
     if not rsp.action_player_ids or len(player_servers) != len(player_ids):
         return None
+    scene_sessions = [s for s in get_session() if in_scene(s, scene_id, channel_id)]
     local_ids = {
-        s.player_id for s in get_session()
-        if not getattr(s, "remote", False) and in_scene(s, scene_id, channel_id)
+        s.player_id for s in scene_sessions if not getattr(s, "remote", False)
+    }
+    remote_ids = {
+        s.player_id for s in scene_sessions if getattr(s, "remote", False)
     }
     mapped = []
     with _lock:
@@ -239,7 +243,7 @@ def _resolve_multi_action_players(scene_id, channel_id, rsp, player_servers):
                 mapped.append(pid)
             else:
                 alias = _remote_player_ids.get((server, pid))
-                if alias is None:
+                if alias not in remote_ids:
                     return None
                 mapped.append(alias)
     return mapped[0], mapped[1:]

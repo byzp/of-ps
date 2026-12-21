@@ -8,10 +8,11 @@ from proto.net_pb2 import (
     SendMultipleActionCompleteNotice,
     StatusCode,
 )
-import utils.db as db
-from utils.res_loader import res
+# import utils.db as db
+# from utils.res_loader import res
+# from network.remote_link import is_remote_player_id
 from server.scene_data import broadcast_scene, in_scene
-from network.remote_link import is_remote_player_id, rsend
+from network.remote_link import rsend
 
 
 @packet_handler(MsgId.MultipleActionAcceptReq)
@@ -22,27 +23,26 @@ class Handler(PacketHandler):
 
         rsp = MultipleActionAcceptRsp()
 
-        # 亲密度门槛(Expression.multiplayer_expression: starter 动作 -> intimacy_limit,
-        # -1 表示无限制; 达标才接受双人动作邀请)
-        row = next(
-            (
-                e
-                for e in res["Expression"]["multiplayer_expression"]["datas"]
-                if isinstance(e, dict)
-                and e.get("starter_play_action_i_d") == req.action_id
-            ),
-            None,
-        )
-        limit = int(row.get("intimacy_limit", -1)) if row else -1
-        if limit >= 0 and not is_remote_player_id(req.from_player_id):
-            _friend = db.get_friend_info(
-                session.player_id, req.from_player_id, "friend_intimacy"
-            )
-            intimacy = _friend[0] if _friend else 0
-            if intimacy < limit:
-                rsp.status = StatusCode.StatusCode_FRIEND_INTIMACY_NOT_ENOUGH
-                session.send(MsgId.MultipleActionAcceptRsp, rsp, packet_id)
-                return
+        # 所有动作均不限制亲密度，保留原检查供参考。
+        # row = next(
+        #     (
+        #         e
+        #         for e in res["Expression"]["multiplayer_expression"]["datas"]
+        #         if isinstance(e, dict)
+        #         and e.get("starter_play_action_i_d") == req.action_id
+        #     ),
+        #     None,
+        # )
+        # limit = int(row.get("intimacy_limit", -1)) if row else -1
+        # if limit >= 0 and not is_remote_player_id(req.from_player_id):
+        #     _friend = db.get_friend_info(
+        #         session.player_id, req.from_player_id, "friend_intimacy"
+        #     )
+        #     intimacy = _friend[0] if _friend and _friend[0] is not None else 0
+        #     if intimacy < limit:
+        #         rsp.status = StatusCode.StatusCode_FRIEND_INTIMACY_NOT_ENOUGH
+        #         session.send(MsgId.MultipleActionAcceptRsp, rsp, packet_id)
+        #         return
 
         rsp.status = StatusCode.StatusCode_OK
         session.send(MsgId.MultipleActionAcceptRsp, rsp, packet_id)
