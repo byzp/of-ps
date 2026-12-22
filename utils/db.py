@@ -702,13 +702,13 @@ def _next_sdk_user_id():
 
 
 def get_phone_sdk_user_info(phone, password):
-    """UID/昵称按密码登录或注册；失败返回 None，11 位手机号沿用独立测试账号。"""
+    """UID/昵称或手机号按密码登录或注册；失败返回 None。"""
     return get_phone_sdk_login_result(phone, password)[0]
 
 
 @operation
 def get_phone_sdk_login_result(phone, password):
-    """手机号登录返回 (账号, 错误消息)，与网页及账号登录共用 UID 范围规则。"""
+    """验证码作为密码；手机号账号复用普通账号的注册、密码及令牌验证。"""
     if not phone:
         return None, "Enter a phone number, UID, or player name."
     if not password or not password.strip():
@@ -718,16 +718,7 @@ def get_phone_sdk_login_result(phone, password):
         return _authenticate_sdk_target(targets, hashlib.md5(password.encode("utf-8")).hexdigest())
     if _sdk_login_uid(phone) is not None or len(phone) != 11 or not phone.isascii() or not phone.isdecimal():
         return get_sdk_login_result(phone, password)
-    username = f"phone:{phone}"
-    created = db.execute(
-        "INSERT INTO users (id,username,password,user_token) VALUES (?,?,?,?) "
-        "ON CONFLICT(username) DO NOTHING",
-        (_next_sdk_user_id(), username, secrets.token_hex(32), secrets.token_hex(16)),
-    ).rowcount
-    row = db.execute(
-        "SELECT id,user_token FROM users WHERE username=?", (username,),
-    ).fetchone()
-    return {"id": row[0], "username": username, "user_token": row[1], "is_new": bool(created)}, None
+    return get_sdk_login_result(f"phone:{phone}", password)
 
 
 def get_sdk_user_info_by_token(auth_token):

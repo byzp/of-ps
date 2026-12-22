@@ -9,7 +9,7 @@ class Config:
     # 当前区服配置查询。
     GENERIC_GAME_REGION_QUERY_ID = 6
     GENERIC_GAME_REGION_ID = 1003
-    VERIFY_TOKEN = False
+    VERIFY_TOKEN = True
     HANDLERS_PACKAGE = "handlers"
 
     # 游戏服务监听与对外地址
