@@ -20,7 +20,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils import achieve_track, action_unlock, boss_rush_state, global_buff
-from utils import item_mgr, life_achieve
+from utils import item_mgr, life_achieve, life_skill_store
 from utils.dungeon_reward import dungeon_config
 from utils.res_loader import res
 from server import scene_data
@@ -107,6 +107,8 @@ class Handler(PacketHandler):
             if _affect and _affect.get("buff_i_d"):
                 _buff_id = int(_affect["buff_i_d"])
                 _dur = int(_affect.get("food_effect_type_param", 0) or 0)
+                effects = life_skill_store.active_effects(session.player_id, LifeType.LIFE_TYPE_Cooking)
+                _dur = int(_dur * (1 + max(0, effects.get(2, (0, 0))[0])))
                 _end = int(time.time()) + _dur
                 db.extend_buff(session.player_id, "life", _buff_id, _end)
 

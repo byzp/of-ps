@@ -1,6 +1,5 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-from config import Config
 
 from proto.net_pb2 import DoLikesReq, DoLikesRsp, StatusCode
 import utils.db as db
@@ -23,7 +22,7 @@ class Handler(PacketHandler):
         # 玩家当前所在频道即花园主人的 player_id
         target_id = garden_state.channel_owner_id(session)
         left, like_nums = db.give_garden_like(
-            session.player_id, target_id, Config.DAILY_LIKE_LIMIT
+            session.player_id, target_id, garden_state.like_limit(session.player_id)
         )
         if like_nums is None:
             rsp.status = StatusCode.StatusCode_PLAYER_NOT_FOUND

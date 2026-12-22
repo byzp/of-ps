@@ -16,7 +16,7 @@ from proto.net_pb2 import (
 import utils.db as db
 import utils.life_achieve as life_achieve
 from utils.res_loader import res
-from utils import achieve_track, item_mgr
+from utils import achieve_track, item_mgr, life_effects, life_skill_store
 
 
 def _life_level(player_id):
@@ -72,18 +72,14 @@ class Handler(PacketHandler):
                 session.send(MsgId.MakePropRsp, rsp, packet_id)  # 1381,1382
                 return
 
-        # 汇总消耗: 精力(need_item_i_d=11) + 材料(make_items)
-        needs = {}
+        effects = life_skill_store.active_effects(session.player_id, result.life_type)
+        materials = life_effects.material_costs(result.life_type, recipe, effects)
+        needs = dict(materials)
         need_item_id = recipe.get("need_item_i_d")
         if need_item_id:
             needs[need_item_id] = needs.get(need_item_id, 0) + recipe.get(
                 "need_item_count", 0
             )
-        for m in recipe.get("make_items", ()):
-            if m.get("item_i_d"):
-                needs[m["item_i_d"]] = needs.get(m["item_i_d"], 0) + m.get(
-                    "item_count", 0
-                )
         for item_id, count in needs.items():
             if item_mgr.get_num(session.player_id, item_id) < count:
                 if item_id == 11:
@@ -104,7 +100,7 @@ class Handler(PacketHandler):
             return
 
         # 按 successful_probability 判定成败, 成功发放成品 get_item_i_d
-        if random.random() < recipe.get("successful_probability", 1):
+        if random.random() < life_effects.success_rate(result.life_type, recipe, effects):
             result.is_success = True
             get_item_id = recipe.get("get_item_i_d", req.make_id)
             item_mgr.grant_items(
@@ -116,6 +112,7 @@ class Handler(PacketHandler):
                 db.add_life_craft_count(session.player_id, 3, get_item_id, 1)
                 # 成就: 成功制作 + 制作[成品](事件层归族)
                 achieve_track.report(session, "craft_furniture", match=get_item_id)
+            life_effects.finish_craft(session, result.life_type, effects, materials, result, pack)
         session.send(MsgId.PackNotice, pack, 0)  # 1400
 
         # 增加制作熟练度并推送通知

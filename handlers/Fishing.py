@@ -17,7 +17,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 import utils.life_achieve as life_achieve
-from utils import item_mgr
+from utils import item_mgr, life_effects, life_skill_store
 from utils.res_loader import find_row, res
 from utils import achieve_track
 from utils.pb_create import make_Achieve
@@ -88,7 +88,10 @@ class Handler(PacketHandler):
         cast = object()
         session.fishing_cast = cast
         rsp.fishing_event_result.cost_endurance = cost_count
-        total_time = random.randint(3, 20)
+        effects = life_skill_store.active_effects(session.player_id, LifeType.LIFE_TYPE_Fishing)
+        base_time = random.randint(3, 20)
+        time_reduction = max(0, min(1, life_effects.value(effects, 13)))
+        total_time = max(1, base_time - int(base_time * time_reduction + 1e-9))
         rsp.fishing_event_result.cost_time = total_time
         while total_time > 1:
             event = rsp.fishing_event_result.fishing_event_list.add()
@@ -96,8 +99,13 @@ class Handler(PacketHandler):
             event.i_d = event_s["i_d"]
             event.index = random.sample(event_s["fishing_event_items"], 1)[0]["index"]
             total_time -= 5
+        # 保留原有 50% 基础成功率；技能以百分点加成，仅在原本失败时补判。
         has_fish = random.randint(0, 1)
+        success_bonus = max(0, min(0.5, life_effects.value(effects, 11)))
+        if not has_fish and success_bonus:
+            has_fish = random.random() < success_bonus * 2
         fish_id = 0
+        fish_count = 1
         if (
             has_fish
         ):  # 鱼获计入任务/成就进度(见捕获后 make_Achieve); 额外鱼竿耐久表无配置
@@ -110,13 +118,24 @@ class Handler(PacketHandler):
             ]
             if not candidates:
                 candidates = list(res["Fishing"]["fishing_info"]["datas"])
-            fish_s = random.sample(candidates, 1)[0]
+            # u_i_type_i_d 的 1/2/3 分别对应小/中/大型鱼；classify 是鱼/海产/杂物分类。
+            size_effects = {1: 14, 2: 15, 3: 16}
+            weights = [1 + max(0, life_effects.value(effects, size_effects.get(f.get("u_i_type_i_d"))))
+                       for f in candidates]
+            if any(weight > 1 for weight in weights):
+                fish_s = random.choices(candidates, weights=weights, k=1)[0]
+            else:
+                fish_s = random.sample(candidates, 1)[0]
             fish_id = fish_s["i_d"]
             fish = rsp.fishing_event_result.fish_infos.add()
             fish.i_d = fish_id
             fish.length = random.uniform(
                 fish_s.get("min_size", 1), fish_s.get("max_size", 200)
             )
+            extra_chance = life_effects.value(effects, 12)
+            if extra_chance > 0 and random.random() < extra_chance:
+                fish_count = 2
+                rsp.fishing_event_result.fish_infos.add().CopyFrom(fish)
         session.send(MsgId.FishingRsp, rsp, packet_id)  # 1397,1398
 
         # 等待上钩时间不阻塞包处理队列(否则心跳/其他请求被饿死):
@@ -141,9 +160,9 @@ class Handler(PacketHandler):
                 )
                 previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
                 if has_fish:
-                    item_mgr.grant_items(session.player_id, [(fish_id, 1)],
+                    item_mgr.grant_items(session.player_id, [(fish_id, fish_count)],
                         pack_notice=result, session=session)
-                    db.add_life_craft_count(session.player_id, LifeType.LIFE_TYPE_Fishing, fish_id, 1)
+                    db.add_life_craft_count(session.player_id, LifeType.LIFE_TYPE_Fishing, fish_id, fish_count)
                 result.status = StatusCode.StatusCode_OK
                 session.send(MsgId.FishingResultNotice, result, 0)
                 # 只有有效结算才更新鱼获、熟练度和成就。

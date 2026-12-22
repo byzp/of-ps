@@ -16,7 +16,7 @@ import utils.db as db
 import utils.life_achieve as life_achieve
 from utils import item_mgr
 from utils.res_loader import res
-from utils import achieve_track
+from utils import achieve_track, life_effects, life_skill_store
 
 _DARK_FOOD_ID = 5013000
 
@@ -70,19 +70,15 @@ class Handler(PacketHandler):
                 session.send(MsgId.CookingFoodRsp, rsp, packet_id)
                 return
 
-        # 汇总消耗: 精力(need_item_i_d=11) + 食材(cook_food_items)
-        needs = {}
+        effects = life_skill_store.active_effects(session.player_id, result.life_type)
+        materials = life_effects.material_costs(result.life_type, food, effects)
+        # 食材减免后再校验库存；精力仍按配方原数扣除。
+        needs = dict(materials)
         need_item_id = food.get("need_item_i_d")
         if need_item_id:
             needs[need_item_id] = needs.get(need_item_id, 0) + food.get(
                 "need_item_count", 0
             )
-        for ingredient in food.get("cook_food_items", ()):
-            ing_id = ingredient.get("food_item_i_d")
-            if ing_id:
-                needs[ing_id] = needs.get(ing_id, 0) + ingredient.get(
-                    "food_item_count", 0
-                )
 
         # 整体校验: 任一物品不足则拒绝
         for item_id, count in needs.items():
@@ -96,9 +92,9 @@ class Handler(PacketHandler):
 
         # 同一行为先响应，再统一推送成就和任务。
         with achieve_track.batch(session):
-            self._cook(session, req, rsp, packet_id, food, needs)
+            self._cook(session, req, rsp, packet_id, food, needs, materials, effects)
 
-    def _cook(self, session, req, rsp, packet_id, food, needs):
+    def _cook(self, session, req, rsp, packet_id, food, needs, materials, effects):
         result = rsp.life_common_result
         # 扣除消耗(成功失败均扣; need_time 烹饪耗时未模拟, 即时完成)
         cost_list = [(iid, cnt) for iid, cnt in needs.items()]
@@ -117,18 +113,21 @@ class Handler(PacketHandler):
         )
         previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
         # 按 successful_probability 判定成败, 成功发放成品 get_item_i_d
-        if random.random() < food.get("successful_probability", 1):
+        if random.random() < life_effects.success_rate(result.life_type, food, effects, req.has_camp_fire):
             result.is_success = True
             get_item_id = food["get_item_i_d"]
-            db.add_life_craft_count(session.player_id, 1, get_item_id, 1)
+            extra_chance = life_effects.value(effects, 3)
+            count = 2 if extra_chance > 0 and random.random() < extra_chance else 1
+            result.is_lucky_return = count > 1
+            db.add_life_craft_count(session.player_id, 1, get_item_id, count)
             item_mgr.grant_items(
                 session.player_id,
-                [(get_item_id, 1)],
+                [(get_item_id, count)],
                 rsp_items=result.result_items,
                 pack_notice=rsp1,
                 session=session,
             )
-            # result_items 里填 num=1 的获得量(展示用), 上面 grant_items 已处理
+            # result_items 填本次获得量，PackNotice 填库存总量。
             # 成就: 烹饪成功一次上报(制作/菜谱成品/炉具由事件层归族)
             achieve_track.report(
                 session,
@@ -142,9 +141,7 @@ class Handler(PacketHandler):
             achieve_track.report(session, "cook_fail")
             # 失败返还食材(精力不返还)，并额外发放一份黑暗料理。
             refunds = []
-            for ingredient in food.get("cook_food_items", ()):
-                ing_id = ingredient.get("food_item_i_d", 0)
-                ing_count = ingredient.get("food_item_count", 0)
+            for ing_id, ing_count in materials.items():
                 if ing_id and ing_count > 0:
                     refunds.append((ing_id, ing_count))
                     returned = result.skill_return_items.add()

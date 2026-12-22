@@ -72,7 +72,7 @@ class Handler(PacketHandler):
             if previous is None:
                 fail(StatusCode.StatusCode_PlayerLifeSkillNotExist)
                 return
-            remaining = max(0, start_time + previous.get("need_time", 0) - now) if start_time else 0
+            remaining = life_skill_store.remaining_time(levels, lv, start_time, now)
             if remaining:
                 seconds_per_item = Config.LIFE_SKILL_SPEEDUP_SECONDS_PER_ITEM
                 cost = (remaining + seconds_per_item - 1) // seconds_per_item
@@ -83,11 +83,12 @@ class Handler(PacketHandler):
                     return
                 rsp.items.extend(pack.items)
                 session.send(MsgId.PackNotice, pack, 0)
-                start_time = now - previous.get("need_time", 0)
-                db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, start_time)
+            # 完成后明确清除学习标记，回包与实际生效状态保持一致。
+            if start_time:
+                db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, 0)
             self._send_skill(session, req, rsp, packet_id)
             return
-        if previous is not None and start_time and now < start_time + previous.get("need_time", 0):
+        if life_skill_store.remaining_time(levels, lv, start_time, now):
             fail(StatusCode.StatusCode_SkillAlreadyStudy)
             return
         max_lv = max(entry.get("level", 0) for entry in levels)

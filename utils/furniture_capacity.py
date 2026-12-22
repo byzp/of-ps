@@ -1,7 +1,5 @@
 """家具承载按实际摆放点数计算，背包库存和保存的预设不占承载。"""
 
-import time
-
 from network.msg_id import MsgId
 from proto.net_pb2 import FurnitureDetailsInfo, GetGardenInfoRsp, StatusCode
 from server import scene_data
@@ -30,17 +28,8 @@ def private_limit(player_id):
             if configured > 0:
                 base = configured
         break
-    bonus = 0
-    now = int(time.time())
-    for skill_id, (level, start) in db.get_life_skills(player_id, 3).items():
-        levels, _, _ = life_skill_store.skill_config(3, skill_id)
-        active = next((entry for entry in levels if entry.get("level") == level), None)
-        if active is not None and start and now < start + active.get("need_time", 0):
-            active = next((entry for entry in levels if entry.get("level") == level - 1), None)
-        if active is not None and active.get("new_life_spell_effect_type") == 19:
-            value = active.get("spell_param1")
-            if isinstance(value, (int, float, str)):
-                bonus += max(0, int(float(value)))
+    effects = life_skill_store.active_effects(player_id, 3)
+    bonus = max(0, int(effects.get(19, (0, 0))[0]))
     saved = db.get_garden_info(player_id)[3]
     return max(base + bonus, saved if isinstance(saved, int) else 0)
 

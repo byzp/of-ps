@@ -1,7 +1,7 @@
 """花园与探索玩法的持久化层，状态存对应领域表。"""
 
 from config import Config
-from utils import item_mgr as items_util
+from utils import item_mgr as items_util, life_skill_store
 
 from proto.net_pb2 import ItemDetail, IntervalChangeNotice, StatusCode
 from network.msg_id import MsgId
@@ -249,11 +249,16 @@ def channel_owner_id(session):
 
 def consume_like(player_id, target_player_id):
     """消耗对指定花园的一次今日点赞次数，返回剩余次数；用尽返回 None。"""
-    return db.consume_like(player_id, target_player_id, Config.DAILY_LIKE_LIMIT)
+    return db.consume_like(player_id, target_player_id, like_limit(player_id))
 
 
 def get_like_left(player_id, target_player_id):
-    return db.get_like_left(player_id, target_player_id, Config.DAILY_LIKE_LIMIT)
+    return db.get_like_left(player_id, target_player_id, like_limit(player_id))
+
+
+def like_limit(player_id):
+    effects = life_skill_store.active_effects(player_id, 3)
+    return Config.DAILY_LIKE_LIMIT + max(0, int(effects.get(20, (0, 0))[0]))
 
 
 def add_like_record(target_player_id, liker_player_id):

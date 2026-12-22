@@ -14,7 +14,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 import utils.life_achieve as life_achieve
-from utils import achieve_track, item_mgr
+from utils import achieve_track, item_mgr, life_effects, life_skill_store
 from utils.res_loader import res
 
 def _life_level(player_id):
@@ -72,22 +72,18 @@ class Handler(PacketHandler):
             session.send(MsgId.SewingRsp, rsp, packet_id)
             return
 
-        # 汇总消耗: 精力(need_item_i_d=11) + 材料(spin_items)
-        needs = {}
+        effects = life_skill_store.active_effects(session.player_id, result.life_type)
+        materials = life_effects.material_costs(result.life_type, recipe, effects)
+        needs = dict(materials)
         need_item_id = recipe.get("need_item_i_d")
         if need_item_id:
             needs[need_item_id] = needs.get(need_item_id, 0) + recipe.get(
                 "need_item_count", 0
             )
-        for m in recipe.get("spin_items", ()):
-            if m.get("item_i_d"):
-                needs[m["item_i_d"]] = needs.get(m["item_i_d"], 0) + m.get(
-                    "item_count", 0
-                )
         # 扣除消耗(成功失败均扣; need_time 织造耗时不延迟下发, 即时完成)
         pack = PackNotice()
         pack.status = StatusCode.StatusCode_OK
-        if not item_mgr.consume_items(session.player_id, list(needs.items()), pack_notice=pack):
+        if not item_mgr.consume_items(session.player_id, list(needs.items()), pack_notice=pack, session=session):
             rsp.status = (
                 StatusCode.StatusCode_EnergyNotEnough
                 if item_mgr.get_num(session.player_id, 11) < needs.get(11, 0)
@@ -97,7 +93,7 @@ class Handler(PacketHandler):
             return
 
         # 按 successful_probability 判定成败, 成功发放成品 get_item_i_d
-        if random.random() < float(recipe.get("successful_probability", 1)):
+        if random.random() < life_effects.success_rate(result.life_type, recipe, effects):
             result.is_success = True
             get_item_id = recipe.get("get_item_i_d", req.sewing_id)
             # 服装使用outfit结构，不能写base_item，否则会清空oneof中的服装数据。
@@ -111,6 +107,7 @@ class Handler(PacketHandler):
             achieve_track.report(session, "craft_sewing", match=get_item_id)
             if recipe.get("new_spin_type") == 1:
                 achieve_track.report(session, "craft_sewing_process")
+            life_effects.finish_craft(session, result.life_type, effects, materials, result, pack)
 
         session.send(MsgId.PackNotice, pack, 0)
 
