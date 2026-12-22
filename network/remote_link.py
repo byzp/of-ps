@@ -784,9 +784,10 @@ def _share_servers(addr):
     with _lock:
         for link in _links.values():
             # 只分享声明了公网可达的地址; NAT后的对端地址分享出去也连不上
-            if link.state == CONNECTED and link.is_public and link.addr != addr:
+            if (link.state == CONNECTED and link.is_public and link.addr != addr
+                    and not link.addr[0].startswith("127.")):
                 msg.addrs.add(host=link.addr[0], port=link.addr[1])
-    if Config.SELF_ADDR_IS_PUBLIC:
+    if Config.SELF_ADDR_IS_PUBLIC and not Config.SELF_ADDR[0].startswith("127."):
         msg.addrs.add(host=Config.SELF_ADDR[0], port=Config.SELF_ADDR[1])
     _send_to(msg, addr)
 
@@ -938,6 +939,10 @@ def _process(data, addr):
         _send_to(_make_msg(LinkMessage.HEARTBEAT), addr)
 
     elif msg.type == LinkMessage.SERVERS:
+        # 环回地址只对发布节点自身有效，不能用于发现或继续转发。
+        for index in range(len(msg.addrs) - 1, -1, -1):
+            if msg.addrs[index].host.startswith("127."):
+                del msg.addrs[index]
         for sa in msg.addrs:
             sa_tuple = (sa.host, sa.port)
             if sa_tuple != tuple(Config.SELF_ADDR):
