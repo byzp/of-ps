@@ -267,9 +267,13 @@ class GameSession:
                 break
 
             limit = Config.CLIENT_PACKET_RATE_LIMIT[0]
-            if limit > 0 and self._packet_counter.hit() > limit:
-                self._kick_for_rate_limit()
-                return
+            if limit > 0:
+                count = self._packet_counter.hit()
+                if count > limit:
+                    logger.warning("Client packet rate limit exceeded: peer=%s verified=%s count=%s limit=%s",
+                                   self.address, self.verified, count, limit)
+                    self._kick_for_rate_limit()
+                    return
 
             msg_id = head.msg_id
             if msg_id not in Config.DEBUG_PACKET_PASS:
