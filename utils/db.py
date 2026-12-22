@@ -42,30 +42,35 @@ db = None
 
 
 class _PlayerLockState:
-    __slots__ = ("readers", "writer", "depth", "waiting_writers", "writer_queue")
+    __slots__ = ("readers", "writer", "depth", "waiters", "waiting_writers", "writer_queue")
 
     def __init__(self):
         self.readers = {}
         self.writer = None
         self.depth = 0
+        self.waiters = 0
         self.waiting_writers = 0
         self.writer_queue = []
 
 
 class _PlayerLockWaiter:
-    """等待期间登记写者；异常退出也清理登记，不吞异常。"""
+    """等待期间登记读写者；异常退出也清理登记，不吞异常。"""
 
-    def __init__(self, manager, states=None):
+    def __init__(self, manager, states=None, player_ids=(), read_only=False):
         self.manager = manager
         self.states = states
+        self.player_ids = player_ids
+        self.read_only = read_only
 
     def __enter__(self):
         if self.states is None:
             self.manager.waiting_saves += 1
         else:
             for state in self.states:
-                state.waiting_writers += 1
-                state.writer_queue.append(self)
+                state.waiters += 1
+                if not self.read_only:
+                    state.waiting_writers += 1
+                    state.writer_queue.append(self)
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -73,8 +78,11 @@ class _PlayerLockWaiter:
             self.manager.waiting_saves -= 1
         else:
             for state in self.states:
-                state.waiting_writers -= 1
-                state.writer_queue.remove(self)
+                state.waiters -= 1
+                if not self.read_only:
+                    state.waiting_writers -= 1
+                    state.writer_queue.remove(self)
+            self.manager.discard_idle(self.player_ids)
         self.manager.condition.notify_all()
 
 
@@ -122,6 +130,13 @@ class _PlayerLockManager:
     def all(self):
         return _AllPlayerLockScope(self)
 
+    def discard_idle(self, player_ids):
+        """调用方持有 condition；读写等待者退出前始终保留同一个锁对象。"""
+        for pid in player_ids:
+            state = self.states[pid]
+            if not state.readers and state.writer is None and not state.waiters:
+                del self.states[pid]
+
     def acquire(self, player_ids, read_only):
         if not player_ids:
             return
@@ -140,7 +155,7 @@ class _PlayerLockManager:
                 if state is None:
                     state = self.states[pid] = _PlayerLockState()
                 states.append(state)
-            with _PlayerLockWaiter(self, [] if read_only else states) as waiter:
+            with _PlayerLockWaiter(self, states, player_ids, read_only) as waiter:
                 while (
                     (self.saving_owner is not None and self.saving_owner != owner)
                     or (self.waiting_saves and not held and self.saving_owner != owner)
@@ -187,6 +202,7 @@ class _PlayerLockManager:
                     del held[pid]
             if not held:
                 del self.held[owner]
+            self.discard_idle(player_ids)
             self.condition.notify_all()
 
     def acquire_all(self):
@@ -216,6 +232,7 @@ class _PlayerLockManager:
                     state.writer = None
                     state.depth = 0
                 self.saving_owner = None
+                self.discard_idle(tuple(self.states))
                 self.condition.notify_all()
 
 

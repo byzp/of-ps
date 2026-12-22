@@ -13,6 +13,7 @@ from http_server.handlers.dispatch_handler import DispatchHandler
 from http_server.client_versions import request_params
 from http_server.handlers.oauth_handler import OAuthHandler
 from http_server import quick_sdk
+from http_server.rate_limit import HttpRateLimitMiddleware
 import utils.db as db
 from config import Config
 from utils.photo_share import photo_path
@@ -243,6 +244,9 @@ async def api_login(login: LoginRequest):
 @app.get("/loginSuccess.html")
 async def login_success():
     return Response(content="", status_code=200)
+
+
+app.add_middleware(HttpRateLimitMiddleware)
 
 
 def start():

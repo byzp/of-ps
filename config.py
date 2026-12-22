@@ -27,6 +27,24 @@ class Config:
     # 照片原始WebP数据的本地保存目录，与客户端按分享码读取的HTTP接口共用。
     PHOTO_STORAGE_DIR = "data/photos"
 
+    # !!! 使用反向代理时，必须关闭下面前两项 HTTP_RATE_LIMIT 和 GAME_IP_CONNECTION_LIMIT(第一个值设为0)
+    # !!! Reverse proxy: disable HTTP_RATE_LIMIT and GAME_IP_CONNECTION_LIMIT(set their first element to 0)
+    # HTTP_RATE_LIMIT = [拒绝阈值, 衰减周期秒数, 每周期减少次数]。
+    # 所有 HTTP 接口、方法共用每个 IP 的计数；本次访问（含被拒绝的访问）先加 1，
+    # 计数 >= 阈值时返回 HTTP 429 / rate limit。默认第 4 次连续访问被拒绝，
+    # 每经过完整 3 秒减 1，下限为 0；新请求不会推迟已有计数的衰减时间。
+    # 将第一个元素设为 0 可关闭，例如 [0, 3, 1]。
+    HTTP_RATE_LIMIT = [4, 3, 1]
+    # GAME_IP_CONNECTION_LIMIT = [每个 IP 同时允许的游戏 TCP 连接数]。
+    # 包括未认证连接；默认保留前 5 个，第 6 个新连接直接关闭，已有连接不受影响。
+    # 断开后释放名额；[0] 关闭。仅限制客户端游戏连接，不限制互联模块。
+    GAME_IP_CONNECTION_LIMIT = [5]
+    # CLIENT_PACKET_RATE_LIMIT = [踢下线阈值, 衰减周期秒数, 每周期减少包数]。
+    # 每条客户端连接独立计数：每收到一个完整协议包加 1，每完整 1 秒减 10，
+    # 下限为 0；计数 > 50（第 51 包）时发送 KICK 下线通知并强制断开。
+    # 粘包逐包计数、拆包收齐后计数，服务器发包不计数；首元素为 0 时关闭。
+    CLIENT_PACKET_RATE_LIMIT = [50, 1, 10]
+
     # 联服连接
     LINK_OTHER_SERVER = True
     SELF_ADDR_IS_PUBLIC = False  # NAT 后设为 False

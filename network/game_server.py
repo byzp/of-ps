@@ -21,6 +21,7 @@ class GameServer:
         self._stop_event = None
         self._client_tasks = set()
         self._sessions = set()
+        self._ip_connections = {}
 
     def start(self):
         """Run the single asyncio loop that owns all client socket IO."""
@@ -73,28 +74,43 @@ class GameServer:
             await self._shutdown()
 
     async def _accept_client(self, reader, writer):
+        address = writer.get_extra_info("peername")
+        ip = address[0]
+        count = self._ip_connections.get(ip, 0)
+        limit = Config.GAME_IP_CONNECTION_LIMIT[0]
+        if limit > 0 and count >= limit:
+            writer.close()
+            return
+        self._ip_connections[ip] = count + 1
         task = asyncio.current_task()
         if task is not None:
             self._client_tasks.add(task)
-        address = writer.get_extra_info("peername")
-        session = GameSession(reader, writer, address)
-        self._sessions.add(session)
-        with lock_session:
-            session_list.append(session)
-        logger.debug("New connection from %s", address)
+        session = None
         try:
+            session = GameSession(reader, writer, address)
+            self._sessions.add(session)
+            with lock_session:
+                session_list.append(session)
+            logger.debug("New connection from %s", address)
             await session.run()
         finally:
+            if session is None:
+                writer.close()
             self._sessions.discard(session)
+            remaining = self._ip_connections[ip] - 1
+            if remaining:
+                self._ip_connections[ip] = remaining
+            else:
+                del self._ip_connections[ip]
             if task is not None:
                 self._client_tasks.discard(task)
 
     async def _shutdown(self):
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
-            self._server = None
-            self.server_socket = None
+        server = self._server
+        self._server = None
+        self.server_socket = None
+        if server is not None:
+            server.close()
 
         sessions = list(self._sessions)
         for session in sessions:
@@ -102,6 +118,8 @@ class GameServer:
         tasks = list(self._client_tasks)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if server is not None:
+            await server.wait_closed()
         self._sessions.clear()
         PacketFactory.shutdown(wait=False, cancel_futures=True)
 

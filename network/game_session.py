@@ -8,8 +8,9 @@ from network.msg_id import MsgId
 
 from cramjam import snappy
 from config import Config
-from proto.net_pb2 import ScenePlayer, PosColor, PacketHead
+from proto.net_pb2 import ScenePlayer, PosColor, PacketHead, PlayerOfflineRsp, PlayerOfflineReason, StatusCode
 from network.packet_factory import PacketFactory
+from network.rate_limit import DecayingCounter
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class GameSession:
         "address",
         "_loop",
         "_recv_buf",
+        "_packet_counter",
         "_send_queue",
         "_send_lock",
         "_send_event",
@@ -121,6 +123,7 @@ class GameSession:
         self._loop = asyncio.get_running_loop()
 
         self._recv_buf = bytearray()
+        self._packet_counter = DecayingCounter(*Config.CLIENT_PACKET_RATE_LIMIT[1:])
         self._send_queue = deque()
         self._send_lock = threading.Lock()
         self._send_event = asyncio.Event()
@@ -237,7 +240,7 @@ class GameSession:
         pos = 0
         end = len(self._recv_buf)
 
-        while pos + 2 <= end:
+        while self.running and pos + 2 <= end:
             hlen = _HEADER_STRUCT.unpack_from(self._recv_buf, pos)[0]
             if hlen > _MAX_HEADER_LENGTH:
                 self.close()
@@ -262,6 +265,11 @@ class GameSession:
             pend = hend + body_len
             if pend > end:
                 break
+
+            limit = Config.CLIENT_PACKET_RATE_LIMIT[0]
+            if limit > 0 and self._packet_counter.hit() > limit:
+                self._kick_for_rate_limit()
+                return
 
             msg_id = head.msg_id
             if msg_id not in Config.DEBUG_PACKET_PASS:
@@ -292,6 +300,21 @@ class GameSession:
 
         if pos:
             del self._recv_buf[:pos]
+
+    def _kick_for_rate_limit(self):
+        # 在事件循环直接写出通知，停止业务并丢弃排队响应，不等待工作线程。
+        self.running = False
+        with self._send_lock:
+            self._send_queue.clear()
+        notice = PlayerOfflineRsp(status=StatusCode.StatusCode_OK,
+                                 reason=PlayerOfflineReason.PlayerOfflineReason_KICK)
+        body = notice.SerializeToString()
+        head = PacketHead(msg_id=MsgId.PlayerOfflineRsp, body_len=len(body), seq_id=self._seq_id)
+        header = head.SerializeToString()
+        self.writer.write(_HEADER_STRUCT.pack(len(header)) + header + body)
+        # 写入内核后立即关闭；对端不读时也不能等待发送缓冲区排空。
+        self.writer.transport.abort()
+        self.close()
 
     def send(self, msg_id: int, message: Message, packet_id: int, is_bin: bool = False):
         if not self.running:
