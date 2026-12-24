@@ -12,6 +12,32 @@ def photo_path(code):
     return Path(Config.PHOTO_STORAGE_DIR).resolve() / f"{int(code)}.bin"
 
 
+def upload_limit():
+    """历史扩容记录不再增加容量，配置只能进一步收紧10张上限。"""
+    return min(10, max(0, Config.PHOTO_UPLOAD_MAX_BASE))
+
+
+def valid_upload(content):
+    return 0 < len(content) <= min(10 * 1024 * 1024, Config.PHOTO_UPLOAD_MAX_BYTES)
+
+
+class _PendingUpload:
+    """保存失败时清理本次文件及记录，异常继续交给分发层处理。"""
+
+    def __init__(self, target, code, player_id):
+        self.target = target
+        self.code = code
+        self.player_id = player_id
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if exc_type is not None:
+            self.target.unlink(missing_ok=True)
+            db.del_photo_share(str(self.code), self.player_id)
+
+
 def appearance_snapshot(session, character_id):
     """按当前领队及其使用中的衣装、染色方案构造不可随换装变化的快照。"""
     scene_leader = session.scene_player.team.char1
@@ -35,17 +61,26 @@ def appearance_snapshot(session, character_id):
 
 @db.operation
 def upload(record, content):
-    """持锁检查额度并保存图片与元数据；超限返回None，不产生照片或文件。"""
-    limit = Config.PHOTO_UPLOAD_MAX_BASE + db.get_photo_upload_grid(record["player_id"])
-    if db.count_photo_shares(record["player_id"]) >= limit:
+    """持锁校验现有玩家、图片及额度；拒绝时返回None，不产生照片或文件。"""
+    player_id = record["player_id"]
+    if not valid_upload(content) or not db.get_players_info(player_id, "player_id"):
+        return None
+    if db.count_photo_shares(player_id) >= upload_limit():
         return None
     record["code"] = db.next_photo_code()
-    if content:
+    target = photo_path(record["code"])
+    # 不覆盖已有分享或遗留文件，分享码只能由服务端分配。
+    while db.get_photo_share(record["code"], player_id) is not None or target.exists():
+        record["code"] += 1
         target = photo_path(record["code"])
-        target.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _PendingUpload(target, record["code"], player_id):
+        db.save_social_photo(record)
+        stored = db.get_photo_share(record["code"], player_id)
+        if stored is None or stored["player_id"] != player_id:
+            raise ValueError("photo upload record was not saved")
         target.write_bytes(content)
-    db.save_social_photo(record)
-    return db.get_photo_share(record["code"], record["player_id"])
+    return stored
 
 
 def fill_preview(info, record):
@@ -103,8 +138,12 @@ def operate(player_id, req):
         case PhotoOperateType.PhotoOperateType_DEL:
             if record["player_id"] != player_id:
                 return StatusCode.StatusCode_FAIL
+            # 文件删除失败时保留记录和额度，允许重试，不能留下无限制的孤儿文件。
+            photo_path(record["code"]).unlink(missing_ok=True)
             db.del_photo_share(str(req.code), player_id)
         case PhotoOperateType.PhotoOperateType_MOVE:
+            if record["player_id"] != player_id:
+                return StatusCode.StatusCode_FAIL
             active = not record["is_activity"]
             db.set_photo_activity(req.code, active, req.activity_id if active else record["activity_id"])
     return StatusCode.StatusCode_OK

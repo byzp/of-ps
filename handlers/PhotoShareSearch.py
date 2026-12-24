@@ -49,6 +49,6 @@ class Handler(PacketHandler):
             photo_share.fill_preview(target.add(), record)
         rsp.end_index = req.start_index + len(records)
         rsp.today_upload_limit = Config.PHOTO_TODAY_UPLOAD_LIMIT
-        rsp.upload_max_num = Config.PHOTO_UPLOAD_MAX_BASE + db.get_photo_upload_grid(session.player_id)
+        rsp.upload_max_num = photo_share.upload_limit()
 
         session.send(MsgId.PhotoShareSearchRsp, rsp, packet_id)  # 2555,2556

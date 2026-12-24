@@ -15,8 +15,7 @@ from network.rate_limit import DecayingCounter
 logger = logging.getLogger(__name__)
 
 _HEADER_STRUCT = struct.Struct(">H")
-_UNAUTH_CMDS = frozenset((MsgId.VerifyLoginTokenReq, MsgId.PlayerPingReq,
-                        MsgId.ClientLogAuthReq, MsgId.ClientLogMessageReq))
+_UNAUTH_CMDS = PacketFactory._UNAUTH_CMDS
 _NOSEQ_CMDS = frozenset((MsgId.VerifyLoginTokenRsp, MsgId.PlayerLoginRsp,
                        MsgId.PlayerMainDataRsp, MsgId.PlayerPingRsp))
 _COMPRESS_THRESHOLD = Config.COMPRESS_THRESHOLD

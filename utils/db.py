@@ -2005,17 +2005,12 @@ def del_claimed(player_id, system, key=None):
 # ============ 照片分享(photo_shares 表) ============
 
 
-def del_photo_share(share_code, player_id=None):
-    """player_id 传入时校验归属, 返回是否删除"""
-    if player_id is not None:
-        cur = db.execute(
-            "DELETE FROM photo_shares WHERE share_code=? AND player_id=?",
-            (share_code, player_id),
-        )
-    else:
-        cur = db.execute(
-            "DELETE FROM photo_shares WHERE share_code=?", (share_code,)
-        )
+def del_photo_share(share_code, player_id):
+    """必须提供当前玩家ID并校验归属，返回是否删除。"""
+    cur = db.execute(
+        "DELETE FROM photo_shares WHERE share_code=? AND player_id=?",
+        (share_code, player_id),
+    )
     return cur.rowcount > 0
 
 

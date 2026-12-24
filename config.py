@@ -643,9 +643,13 @@ class Config:
     DAILY_LIKE_LIMIT = resources.ResourceValue(resources.global_int, "HomeLikesNum")
     # 好友心愿单数量取 GlobalConfig.WishListsMaximumNumber。
     WISH_LIST_MAX = resources.ResourceValue(resources.global_int, "WishListsMaximumNumber")
-    # 照片墙基础容量与扩容由服务端提供；每日次数取客户端资源。
-    PHOTO_UPLOAD_MAX_BASE = 30
-    PHOTO_UPLOAD_GRID_INCREMENT = 5
+    # 照片墙最多保存10张，不允许扩容；每张最多10MiB。
+    PHOTO_UPLOAD_MAX_BASE = 10
+    PHOTO_UPLOAD_GRID_INCREMENT = 0
+    PHOTO_UPLOAD_MAX_BYTES = 10 * 1024 * 1024
+    # 按真实来源IP共享上传计数，与登录限流相同：达到阈值即拒绝，拒绝请求也计数。
+    # [拒绝阈值, 衰减周期秒数, 每周期减少次数]；0关闭此项限制。
+    PHOTO_UPLOAD_RATE_LIMIT = [20, 600, 1]
     PHOTO_TODAY_UPLOAD_LIMIT = resources.ResourceValue(resources.global_int, "PhotoWall_Daily_Limit")
     MAX_DYE_SCHEME_NUM = resources.ResourceValue(resources.global_int, "Fashion_ColoringPlan_Count")
     # 允许更新的外观字段白名单。

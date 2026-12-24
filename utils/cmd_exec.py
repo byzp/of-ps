@@ -135,8 +135,15 @@ def players(cmds):
         prefix = ""
         if Config.LINK_OTHER_SERVER:
             server_name = player.server_name if getattr(player, "remote", False) else remote_link._name
-            prefix = f"[{server_name[:8]}] "
-        logger.info(f"{prefix}{player.player_name}({player.player_id})")
+            prefix = f"[{server_name[:8]}]"
+        address = getattr(player, "address", None)
+        ip = "unknown"
+        if isinstance(address, (tuple, list)) and address:
+            ip = address[0]
+        elif isinstance(address, str) and address:
+            # 原生会话使用host:port字符串；保留IPv6地址并去掉端口和方括号。
+            ip = ":".join(address.split(":")[:-1]).strip("[]") or address
+        logger.info(f"{prefix}[{ip}] {player.player_name}({player.player_id})")
 
 
 def give(cmds: list):

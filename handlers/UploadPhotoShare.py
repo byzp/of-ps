@@ -16,7 +16,16 @@ class Handler(PacketHandler):
 
         rsp = UploadPhotoShareRsp()
 
-        head, character_id = db.get_players_info(session.player_id, "head,character_id")
+        if not photo_share.valid_upload(req.file):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.UploadPhotoShareRsp, rsp, packet_id)
+            return
+        player = db.get_players_info(session.player_id, "head,character_id")
+        if not player:
+            rsp.status = StatusCode.StatusCode_FAIL
+            session.send(MsgId.UploadPhotoShareRsp, rsp, packet_id)
+            return
+        head, character_id = player
         appearance = photo_share.appearance_snapshot(session, character_id)
 
         record = {

@@ -32,7 +32,7 @@ class IpRateLimiter:
     def __init__(self, settings):
         self.limit, self.interval, self.decrement = settings
         if self.limit < 0 or self.interval <= 0 or self.decrement <= 0:
-            raise ValueError("invalid HTTP rate limit")
+            raise ValueError("invalid IP rate limit")
         self.counters = {}
         self._next_cleanup = 0
         self._lock = threading.Lock()

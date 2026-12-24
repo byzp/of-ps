@@ -9,6 +9,7 @@ from network.packet_handler import PacketHandler
 from network.auto_executor import AutoScalingExecutor
 from utils.scanner import scan_handlers
 from network.msg_id import MsgId
+from network.rate_limit import IpRateLimiter
 from config import Config
 from proto import net_pb2
 
@@ -24,6 +25,9 @@ id_to_name = {
 class PacketFactory:
     _handlers: Dict[int, PacketHandler] = {}
     _executor: AutoScalingExecutor = None
+    _photo_upload_limiter = IpRateLimiter(Config.PHOTO_UPLOAD_RATE_LIMIT)
+    _UNAUTH_CMDS = frozenset((MsgId.VerifyLoginTokenReq, MsgId.PlayerPingReq,
+                            MsgId.ClientLogAuthReq, MsgId.ClientLogMessageReq))
     _SCENE_OBJECT_CMDS = frozenset((
         MsgId.PlaceFurnitureReq, MsgId.TakeOutFurnitureReq,
         MsgId.GardenFurnitureApplySchemeReq, MsgId.GardenFurnitureRemoveAllReq,
@@ -35,6 +39,7 @@ class PacketFactory:
     def initialize_handlers(cls, package_name: str):
         """Scan and register all packet handlers"""
         try:
+            cls._photo_upload_limiter = IpRateLimiter(Config.PHOTO_UPLOAD_RATE_LIMIT)
             if cls._executor is not None:
                 cls._executor.shutdown(wait=False, cancel_futures=True)
             cls._executor = AutoScalingExecutor(
@@ -147,6 +152,13 @@ class PacketFactory:
     ):
         if not getattr(session, "running", True):
             return
+        if not session.verified and msg_id not in cls._UNAUTH_CMDS:
+            session.close()
+            return
+        if msg_id == MsgId.UploadPhotoShareReq and cls._photo_upload_limiter.limited(session.address[0]):
+            session.send(MsgId.UploadPhotoShareRsp, net_pb2.UploadPhotoShareRsp(
+                status=net_pb2.StatusCode_REQUESTS_TOO_FREQUENT), packet_id)
+            return
         if compressed:
             try:
                 data = bytes(snappy.decompress_raw(data))
@@ -166,10 +178,7 @@ class PacketFactory:
         handler = cls._handlers.get(msg_id)
 
         if handler:
-            if msg_id in (MsgId.PlayerLoginReq, MsgId.PlayerMainDataReq) and not session.verified:
-                session.close()
-            else:
-                cls._handle_packet(handler, session, data, packet_id, msg_id)
+            cls._handle_packet(handler, session, data, packet_id, msg_id)
         else:
             logger.warning(f"No handler found for msg_id: {msg_id}")
             cls._log_unknown_packet(msg_id, data)
