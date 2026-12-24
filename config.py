@@ -20,10 +20,12 @@ class Config:
 
     # HTTP、资源与文件存储
     HTTP_HOST = "0.0.0.0"
-    HTTP_PORT = 21000
+    # HTTP 监听端口列表；[] 关闭 HTTP，资源地址默认使用第一个端口。
+    # 所有端口的登录请求共用同一个按 IP 计数的限流器。
+    HTTP_PORT = [21000]
     OPEN_GM = False  # HTTP dispatch 下发的客户端 GM 开关。
     CLIENT_VERSIONS_PATH = "resources/client_versions.json"
-    RES_URL = f"http://{GAME_SERVER_GADGET_IP}:{HTTP_PORT}/Resources"
+    RES_URL = f"http://{GAME_SERVER_GADGET_IP}:{HTTP_PORT[0] if HTTP_PORT else 0}/Resources"
     # 照片原始WebP数据的本地保存目录，与客户端按分享码读取的HTTP接口共用。
     PHOTO_STORAGE_DIR = "data/photos"
 

@@ -3,7 +3,9 @@ from fastapi.responses import JSONResponse, PlainTextResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pathlib import Path
+from contextlib import ExitStack
 import logging
+import socket
 import time
 import uvicorn
 import os
@@ -249,11 +251,35 @@ async def login_success():
 app.add_middleware(HttpRateLimitMiddleware)
 
 
+def _http_ports(settings):
+    if not isinstance(settings, list):
+        raise ValueError("HTTP_PORT must be a list of integers")
+    if any(type(port) is not int for port in settings):
+        raise ValueError("HTTP_PORT entries must be integers")
+    if any(port < 1 or port > 65535 for port in settings):
+        raise ValueError("HTTP_PORT entries must be between 1 and 65535")
+    if len(set(settings)) != len(settings):
+        raise ValueError("HTTP_PORT entries must be unique")
+    return list(settings)
+
+
 def start():
-    logger.info(f"HTTP server started at http://{Config.HTTP_HOST}:{Config.HTTP_PORT}")
-    uvicorn.run(
-        "http_server.server:app",
-        host=Config.HTTP_HOST,
-        port=Config.HTTP_PORT,
-        log_level="warning",
-    )
+    ports = _http_ports(Config.HTTP_PORT)
+    if not ports:
+        logger.info("HTTP server disabled")
+        return
+    server = uvicorn.Server(uvicorn.Config(
+        app, host=Config.HTTP_HOST, port=ports[0], log_level="warning",
+    ))
+    family = socket.AF_INET6 if ":" in Config.HTTP_HOST else socket.AF_INET
+    with ExitStack() as stack:
+        sockets = []
+        for port in ports:
+            sock = stack.enter_context(socket.socket(family, socket.SOCK_STREAM))
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((Config.HTTP_HOST, port))
+            sockets.append(sock)
+        for port in ports:
+            logger.info("HTTP server listening on %s:%s", Config.HTTP_HOST, port)
+        # 一个 Server、事件循环及中间件实例处理所有 socket，按 IP 共用限流。
+        server.run(sockets=sockets)
