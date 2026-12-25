@@ -38,8 +38,7 @@ class Handler(PacketHandler):
             )
             for item_id, count in rewards:
                 reward = rsp.area.items.add()
-                reward.item_id = item_id
-                reward.num = count
+                reward.CopyFrom(item_mgr.base_item(item_id, count))
             db.set_area(
                 session.player_id,
                 session.scene_id,

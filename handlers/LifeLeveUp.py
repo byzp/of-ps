@@ -7,13 +7,12 @@ from proto.net_pb2 import (
     LifeLeveUpRsp,
     StatusCode,
     LifeBaseInfo,
-    ItemDetail,
     PackNotice,
 )
 
 import utils.db as db
 from utils.res_loader import res
-from utils.pb_create import make_item
+from utils import item_mgr
 from utils import life_achieve
 
 
@@ -82,24 +81,12 @@ class Handler(PacketHandler):
             cost_item_id = cfg.get(prefix + "_i_d")
             cost_count = cfg.get(prefix + "_count", 0)
             if cost_item_id and cost_count:
-                cost_detail = ItemDetail()
-                cost_b = db.get_item_detail(session.player_id, cost_item_id)
-                if cost_b:
-                    cost_detail.ParseFromString(cost_b)
-                else:
-                    make_item(cost_item_id, 0, session.player_id, cost_detail)
-                if cost_detail.main_item.base_item.num < cost_count:
+                cost_detail = item_mgr.take(session.player_id, cost_item_id, cost_count)
+                if cost_detail is None:
                     rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
                     rsp.life_base_info.CopyFrom(info)
-                    session.send(MsgId.LifeLeveUpRsp, rsp, packet_id)  # 1389,1390
+                    session.send(MsgId.LifeLeveUpRsp, rsp, packet_id)
                     return
-                cost_detail.main_item.base_item.num -= cost_count
-                db.set_item_detail(
-                    session.player_id,
-                    cost_detail.SerializeToString(),
-                    cost_item_id,
-                    None,
-                )
                 pack = PackNotice()
                 pack.status = StatusCode.StatusCode_OK
                 pack.items.add().CopyFrom(cost_detail)

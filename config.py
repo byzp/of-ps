@@ -185,6 +185,11 @@ class Config:
     # 背包、快速获取与体力精力
     # 临时背包基础格子数；星云树增加固定格子后再应用宠物百分比。
     TEMP_PACK_BASE_MAX = resources.ResourceValue(resources.global_int, "Player_BattleBag_Max_Count")
+    # 可堆叠物品数量范围：[负数下限, 正数上限]，包含累计库存；经验道具共用正数上限。
+    STACKABLE_ITEM_LIMITS = [-2_000_000_000, 2_000_000_000]
+    # 数量关联 uint32 的堆叠物品 ID：1 为玩家经验；下限为 0，上限同时遵守协议范围。
+    # 仅限制这些物品，独立保存的角色/装备成长、技能等级和熟练度不参与。
+    STACKABLE_ITEM_UNSIGNED_IDS = [1]
     # 物品实例对应的 protobuf 字段名。
     ITEM_MGR_INSTANCE_FIELDS = ("weapon", "poster", "armor", "pet", "furniture", "treasure")
     # 按实例管理的物品标签。

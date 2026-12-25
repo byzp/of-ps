@@ -48,12 +48,12 @@ class Handler(PacketHandler):
                         catcher_quality = item.get("quality", 1)
                         break
                 catch_rate = Config.PET_CATCH_RATES[catcher_quality - 1]
-                catcher_detail.main_item.base_item.num -= 1
-                db.set_item_detail(
-                    session.player_id,
-                    catcher_detail.SerializeToString(),
-                    req.catcher_id,
-                )
+                remaining = item_mgr.take(session.player_id, req.catcher_id, 1)
+                if remaining is None:
+                    rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                    session.send(MsgId.PetCaptureRsp, rsp, packet_id)
+                    return
+                catcher_detail.CopyFrom(remaining)
 
                 if random.uniform(0, 1) <= catch_rate:
                     rsp.success = True

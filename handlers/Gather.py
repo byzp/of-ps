@@ -3,11 +3,10 @@ from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
 
-from proto.net_pb2 import GatherReq, GatherRsp, StatusCode, ItemDetail, PackNotice
+from proto.net_pb2 import GatherReq, GatherRsp, StatusCode, PackNotice
 import utils.db as db
 from utils import dungeon_state, gather_state
 from utils.res_loader import res
-from utils.pb_create import make_item
 from utils import achieve_track, item_mgr
 from utils.pb_create import make_Achieve
 
@@ -73,27 +72,9 @@ class Handler(PacketHandler):
                                 resource["scene_i_d"] if resource else session.scene_id
                             )
                             rsp.scene_gather_limit.gather_limits.add().CopyFrom(gather_limit)
-                            item = db.get_item_detail(
-                                session.player_id, item_t["item_i_d"]
-                            )
-                            tmp1 = ItemDetail()
-                            if not item:
-                                make_item(
-                                    item_t["item_i_d"], 0, session.player_id, tmp1
-                                )
-                            else:
-                                tmp1.ParseFromString(item)
-                            num_t = tmp1.main_item.base_item.num
-                            item_mgr.mark_new_item(session.player_id, tmp1)
-                            tmp1.main_item.base_item.num = item_t["count"]
-                            rsp.items.add().CopyFrom(tmp1)
-                            tmp1.main_item.base_item.num = num_t + item_t["count"]
-                            rsp1.items.add().CopyFrom(tmp1)
-                            db.set_item_detail(
-                                session.player_id,
-                                tmp1.SerializeToString(),
-                                item_t["item_i_d"],
-                                None,
+                            item_mgr.grant_single_item(
+                                session.player_id, item_t["item_i_d"], item_t["count"],
+                                rsp_items=rsp.items, pack_notice=rsp1, session=session,
                             )
                             db.add_life_craft_count(session.player_id, 6, item_t["item_i_d"], item_t["count"])
                             session.send(MsgId.GatherRsp, rsp, packet_id)

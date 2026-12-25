@@ -124,17 +124,14 @@ class Handler(PacketHandler):
                                     instance_id,
                                 )
                                 rsp1.items.add().CopyFrom(gained_detail)
+                                rsp.claim_result.add().CopyFrom(gained_detail)
                             else:
                                 gained_detail = item_mgr.grant_single_item(
                                     session.player_id,
                                     item_id,
                                     num=want,
-                                    pack_notice=rsp1,
+                                    pack_notice=rsp1, rsp_items=rsp.claim_result,
                                 )
-                            show = rsp.claim_result.add()
-                            show.CopyFrom(gained_detail)
-                            if show.main_item.WhichOneof("item") == "base_item":
-                                show.main_item.base_item.num = want
                             achieve_track.report(
                                 session,
                                 "gain_item",

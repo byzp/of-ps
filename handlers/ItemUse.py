@@ -8,7 +8,6 @@ from proto.net_pb2 import (
     EBagItemTag,
     ItemUseReq,
     ItemUseRsp,
-    ItemDetail,
     LifeBaseInfo,
     LifeProficiencyNotice,
     LifeType,
@@ -61,26 +60,13 @@ class Handler(PacketHandler):
                 return
             rsp.dungeon_id = random.choice(destinations)
 
-        item = db.get_item_detail(session.player_id, req.item_id)
-        if not item:
+        item_use = item_mgr.take(session.player_id, req.item_id, req.num)
+        if item_use is None:
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             session.send(MsgId.ItemUseRsp, rsp, packet_id)
             return
-        else:
-            item_use = ItemDetail()
-            item_use.ParseFromString(item)
-            if item_use.main_item.base_item.num >= req.num:
-                item_use.main_item.base_item.num -= req.num
-                rsp1 = PackNotice()
-                rsp1.status = StatusCode.StatusCode_OK
-                rsp1.items.add().CopyFrom(item_use)
-                db.set_item_detail(
-                    session.player_id, item_use.SerializeToString(), req.item_id, None
-                )
-            else:
-                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                session.send(MsgId.ItemUseRsp, rsp, packet_id)
-                return
+        rsp1 = PackNotice(status=StatusCode.StatusCode_OK)
+        rsp1.items.add().CopyFrom(item_use)
 
         # 成就: 吃任意食物75(Item.new_bag_item_tag==EBagItemTag_Food);
         # 使用体力/精力药剂计入消耗(80/81)

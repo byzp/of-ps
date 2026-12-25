@@ -6,11 +6,9 @@ from proto.net_pb2 import (
     BlessTreeUnlockRsp,
     StatusCode,
     PackNotice,
-    ItemDetail,
 )
 
 from utils.res_loader import res
-from utils.pb_create import make_item
 
 import utils.db as db
 from utils import item_mgr
@@ -38,50 +36,20 @@ class Handler(PacketHandler):
             if tree["i_d"] == req.def_id:
                 for i in tree["blessing_tree_info_group_info"]:
                     if i["box_i_d"] == req.tree_id:
-                        item = ItemDetail()
-                        item_b = db.get_item_detail(session.player_id, i["item_i_d"])
-                        if not item:
-                            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                            session.send(MsgId.BlessTreeUnlockRsp, rsp, packet_id)
-                            return
-                        else:
-                            item.ParseFromString(item_b)
-                            if item.main_item.base_item.num < i["item_count"]:
-                                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                                session.send(MsgId.BlessTreeUnlockRsp, rsp, packet_id)
-                                return
-                            else:
-                                item.main_item.base_item.num -= i["item_count"]
-                        if (
-                            i.get("relate_box_i_d", 0)
-                            and not i.get("relate_box_i_d", 0) in tree_ids
-                        ):
+                        if i.get("relate_box_i_d", 0) and i["relate_box_i_d"] not in tree_ids:
                             rsp.status = StatusCode.StatusCode_PLAYER_BLESS_NEED_NODE
                             session.send(MsgId.BlessTreeUnlockRsp, rsp, packet_id)
                             return
-                        rsp1.items.add().CopyFrom(item)
-                        db.set_item_detail(
-                            session.player_id, item.SerializeToString(), i["item_i_d"]
-                        )
-                        item = ItemDetail()
-                        item_b = db.get_item_detail(
-                            session.player_id, i["reward_item_i_d"]
-                        )
-                        if item_b:
-                            item.ParseFromString(item_b)
-                        else:
-                            make_item(i["reward_item_i_d"], 0, session.player_id, item)
-
-                        num_t = item.main_item.base_item.num
-                        item_mgr.mark_new_item(session.player_id, item)
-                        item.main_item.base_item.num = i["reward_item_count"]
-                        rsp.rewards.add().CopyFrom(item)
-                        item.main_item.base_item.num += num_t
-                        rsp1.items.add().CopyFrom(item)
-                        db.set_item_detail(
-                            session.player_id,
-                            item.SerializeToString(),
-                            i["reward_item_i_d"],
+                        if not item_mgr.consume_items(
+                            session.player_id, [(i["item_i_d"], i["item_count"])],
+                            pack_notice=rsp1, session=session,
+                        ):
+                            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                            session.send(MsgId.BlessTreeUnlockRsp, rsp, packet_id)
+                            return
+                        item_mgr.grant_items(
+                            session.player_id, [(i["reward_item_i_d"], i["reward_item_count"])],
+                            rsp_items=rsp.rewards, pack_notice=rsp1, session=session,
                         )
 
         tree_ids.append(req.tree_id)

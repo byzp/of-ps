@@ -5,7 +5,6 @@ from proto.net_pb2 import (
     GachaFullPickReq,
     GachaFullPickRsp,
     StatusCode,
-    ItemDetail,
     PackNotice,
 )
 
@@ -51,22 +50,19 @@ class Handler(PacketHandler):
                 rsp.status = StatusCode.StatusCode_GACHA_ITEM_NOT_EXIST
                 session.send(MsgId.GachaFullPickRsp, rsp, packet_id)
                 return
-            item_mgr.mark_new_item(session.player_id, item)
             which = item.main_item.WhichOneof("item")
             instance_id = 0
             if which:
                 instance_id = getattr(getattr(item.main_item, which), "instance_id", 0)
             if instance_id:
+                item_mgr.mark_new_item(session.player_id, item)
                 db.set_item_detail(
                     session.player_id, item.SerializeToString(), None, instance_id
                 )
+            elif which == "base_item":
+                item.CopyFrom(item_mgr.grant_single_item(session.player_id, req.item_id, 1, session=session))
             else:
-                # 可堆叠物品按 item_id 合并入背包
-                exist_b = db.get_item_detail(session.player_id, req.item_id)
-                if exist_b:
-                    exist = ItemDetail()
-                    exist.ParseFromString(exist_b)
-                    item.main_item.base_item.num += exist.main_item.base_item.num
+                item_mgr.mark_new_item(session.player_id, item)
                 db.set_item_detail(
                     session.player_id, item.SerializeToString(), req.item_id
                 )

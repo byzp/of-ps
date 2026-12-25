@@ -4,13 +4,13 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     UseItemFriendIntimacyReq,
     UseItemFriendIntimacyRsp,
-    ItemDetail,
     PackNotice,
     StatusCode,
     FriendStatus,
 )
 import utils.db as db
 from utils.res_loader import find_row, table_rows
+from utils import item_mgr
 from utils import refresh
 
 """
@@ -84,18 +84,13 @@ class Handler(PacketHandler):
             session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
             return
 
-        # 扣道具
-        item = ItemDetail()
-        item.ParseFromString(item_data)
-        if item.main_item.base_item.num < 1:
+        # 统一扣费并直接同步返回的余额。
+        item = item_mgr.take(session.player_id, req.item_id, 1)
+        if item is None:
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             rsp.intimacy = current_intimacy
             session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
             return
-        item.main_item.base_item.num -= 1
-        db.set_item_detail(
-            session.player_id, item.SerializeToString(), req.item_id, None
-        )
 
         # 亲密度双向同步, IntimacyMax 封顶
         new_intimacy = min(current_intimacy + increase, intimacy_max)

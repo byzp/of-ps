@@ -7,7 +7,6 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     PlayerEnergyBuyReq,
     PlayerEnergyBuyRsp,
-    ItemDetail,
     PackNotice,
     StatusCode,
 )
@@ -15,7 +14,6 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils import item_mgr
 from utils.res_loader import res
-from utils.pb_create import make_item
 from utils import refresh
 from utils import achieve_track
 
@@ -33,18 +31,8 @@ class Handler(PacketHandler):
         day = str(refresh.day_index())
         times = int(db.get_purchase_count(session.player_id, 'energy', int(day)) or 0)
 
-        # 精力上限按玩家等级查 Level.player_level.player_energy(50级=800)
-        energy_max = Config.BASE_ENERGY_MAX
-        row = db.get_players_info(session.player_id, "level")
-        if row:
-            level = row[0]
-            for e in res.get("Level", {}).get("player_level", {}).get("datas") or ():
-                if e.get("i_d") == level:
-                    energy_max = e.get("player_energy", Config.BASE_ENERGY_MAX)
-                    break
-
         # 先读精力, 已满时不扣星石直接失败(无精力已满专用错误码, 用 FAIL)
-        if item_mgr.get_num(session.player_id, Config.ENERGY_ITEM_ID) >= energy_max:
+        if item_mgr.resource_full(session.player_id, Config.ENERGY_ITEM_ID):
             rsp.status = StatusCode.StatusCode_FAIL
             rsp.energy_buy_num = times
             session.send(MsgId.PlayerEnergyBuyRsp, rsp, packet_id)  # 1053,1054
@@ -68,19 +56,10 @@ class Handler(PacketHandler):
             return
 
         # 增加精力(按等级上限封顶, 封顶发放走 player_lock 后直读 db)
-        with item_mgr.player_lock(session.player_id):
-            item = ItemDetail()
-            item_b = db.get_item_detail(session.player_id, Config.ENERGY_ITEM_ID)
-            if item_b:
-                item.ParseFromString(item_b)
-            else:
-                make_item(Config.ENERGY_ITEM_ID, 0, session.player_id, item)
-            item.main_item.base_item.num = min(
-                item.main_item.base_item.num + add, energy_max
-            )
-            db.set_item_detail(
-                session.player_id, item.SerializeToString(), Config.ENERGY_ITEM_ID, None
-            )
+        item = item_mgr.grant_resource(
+            session.player_id, Config.ENERGY_ITEM_ID, add,
+            session=session,
+        )
         rsp.items.add().CopyFrom(item)
         rsp1.items.add().CopyFrom(item)
 

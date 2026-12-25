@@ -102,9 +102,7 @@ class Handler(PacketHandler):
                 if duplicate and not full_star:
                     # 重复角色同步实际碎片；展示消息随后还原角色本体。
                     pack.items.add().CopyFrom(item)
-                    fragment = ItemDetail()
-                    fragment.CopyFrom(item)
-                    fragment.main_item.base_item.num = 3
+                    fragment = item_mgr.display_item(item, 3)
                     item.Clear()
                     item.main_item.item_id = reward
                     item.main_item.item_tag = EBagItemTag.EBagItemTag_Card
@@ -130,13 +128,13 @@ class Handler(PacketHandler):
             bonuses = gacha_state.extra_rewards(
                 reward, duplicate, item.main_item.character.star
             )
-            totals = item_mgr.grant_items(
-                session.player_id, bonuses, pack_notice=pack, session=session
+            bonus_gains = PackNotice()
+            item_mgr.grant_items(
+                session.player_id, bonuses, pack_notice=pack, session=session,
+                rsp_items=bonus_gains.items,
             )
-            for (_, count), total in zip(bonuses, totals):
-                extra = item.extras.add()
-                extra.CopyFrom(total.main_item)
-                extra.base_item.num = count
+            for gain in bonus_gains.items:
+                item.extras.add().CopyFrom(gain.main_item)
             if (
                 meta.get("new_bag_item_tag") == EBagItemTag.EBagItemTag_Card
                 and not duplicate

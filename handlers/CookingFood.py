@@ -145,8 +145,7 @@ class Handler(PacketHandler):
                 if ing_id and ing_count > 0:
                     refunds.append((ing_id, ing_count))
                     returned = result.skill_return_items.add()
-                    returned.item_id = ing_id
-                    returned.num = ing_count
+                    returned.CopyFrom(item_mgr.base_item(ing_id, ing_count))
             item_mgr.grant_items(
                 session.player_id,
                 refunds,

@@ -7,7 +7,6 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     PlayerVitalityBuyReq,
     PlayerVitalityBuyRsp,
-    ItemDetail,
     PackNotice,
     StatusCode,
 )
@@ -15,7 +14,6 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils import item_mgr
 from utils.res_loader import res
-from utils.pb_create import make_item
 from utils import refresh
 from utils import achieve_track
 
@@ -33,24 +31,8 @@ class Handler(PacketHandler):
         day = str(refresh.day_index())
         times = int(db.get_purchase_count(session.player_id, 'vitality', int(day)) or 0)
 
-        # 体力上限按玩家等级查 Level.player_level.player_vitality(50级=150)
-        vitality_max = Config.BASE_VITALITY_MAX
-        _infos = db.get_players_info(session.player_id, "level") or []
-        if _infos and (
-            "Level" in res
-            and "player_level" in res["Level"]
-            and "datas" in res["Level"]["player_level"]
-        ):
-            level = _infos[0]
-            for e in res["Level"]["player_level"]["datas"]:
-                if e.get("i_d") == level:
-                    vitality_max = e.get(
-                        "player_vitality", Config.BASE_VITALITY_MAX
-                    )
-                    break
-
         # 先读体力, 已满时不扣星石直接失败
-        if item_mgr.get_num(session.player_id, Config.VITALITY_ITEM_ID) >= vitality_max:
+        if item_mgr.resource_full(session.player_id, Config.VITALITY_ITEM_ID):
             rsp.status = StatusCode.StatusCode_VITALITY_FULL
             rsp.vitality_buy_num = times
             session.send(MsgId.PlayerVitalityBuyRsp, rsp, packet_id)  # 1623,1624
@@ -74,22 +56,10 @@ class Handler(PacketHandler):
             return
 
         # 增加体力(按等级上限封顶, 封顶发放走 player_lock 后直读 db)
-        with item_mgr.player_lock(session.player_id):
-            item = ItemDetail()
-            item_b = db.get_item_detail(session.player_id, Config.VITALITY_ITEM_ID)
-            if item_b:
-                item.ParseFromString(item_b)
-            else:
-                make_item(Config.VITALITY_ITEM_ID, 0, session.player_id, item)
-            item.main_item.base_item.num = min(
-                item.main_item.base_item.num + add, vitality_max
-            )
-            db.set_item_detail(
-                session.player_id,
-                item.SerializeToString(),
-                Config.VITALITY_ITEM_ID,
-                None,
-            )
+        item = item_mgr.grant_resource(
+            session.player_id, Config.VITALITY_ITEM_ID, add,
+            session=session,
+        )
         rsp.items.add().CopyFrom(item)
         rsp1.items.add().CopyFrom(item)
 

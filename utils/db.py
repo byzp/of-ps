@@ -470,7 +470,7 @@ def init_player(player_id):
             unlock_funcs,
             team,
             1 if not Config.SKIP_QUESTS else 50,
-            0 if not Config.SKIP_QUESTS else 200,
+            0 if not Config.SKIP_QUESTS else items_util.experience(200),
             cur_time * 1000,
         ),
     )
@@ -508,10 +508,7 @@ def init_player(player_id):
 
         initial_items.update(stamina.caps(player_id))
         initial_items[global_int("Player_Default_Umbrella_ItemID")] = 1
-    set_item_details(
-        player_id,
-        ((k, pb_create.make_item(k, v).SerializeToString()) for k, v in initial_items.items()),
-    )
+    items_util.initialize_items(player_id, initial_items)
     _put_many(
         "achieve", ("player_id", "achieve_id"), ("achieve_blob",),
         ((player_id, row["i_d"], Achieve(achieve_id=row["i_d"]).SerializeToString())
@@ -590,8 +587,7 @@ def make_welcome_mail(mail_id=1, items=None):
     mail.overdue_day = 3650
     for item_id, count in (((108, 1488891),) if items is None else items):
         tmp = mail.items.add()
-        tmp.item_id = item_id
-        tmp.num = count
+        tmp.CopyFrom(items_util.base_item(item_id, count))
     return mail
 
 
@@ -788,6 +784,8 @@ def get_players_info(player_index, info_name):
         for i, info in enumerate(info_fields):
             if info in blob_fields:
                 infos.append(pickle.loads(row[i]))
+            elif info.strip() == "exp":
+                infos.append(items_util.experience(row[i]))
             else:
                 infos.append(row[i])
         return infos
@@ -855,6 +853,8 @@ def set_players_info(player_id, info_name, value):
     """设置玩家信息"""
     if info_name in ["team", "unlock_functions"]:
         value = pickle.dumps(value)
+    elif info_name == "exp":
+        value = items_util.experience(value)
     db.execute(
         f"UPDATE players SET {info_name}=? WHERE player_id=?", (value, player_id)
     )
@@ -973,7 +973,7 @@ def get_item_detail(player_id, item_id=None, instance_id=None, table=None) -> li
         )
         row = cur.fetchone()
         if row:
-            return row[0]
+            return items_util.normalize_blob(row[0])
 
     if instance_id:
         cur = db.execute(
@@ -982,7 +982,7 @@ def get_item_detail(player_id, item_id=None, instance_id=None, table=None) -> li
         )
         row = cur.fetchone()
         if row:
-            return row[0]
+            return items_util.normalize_blob(row[0])
 
     if table == "items":
         items = []
@@ -993,7 +993,7 @@ def get_item_detail(player_id, item_id=None, instance_id=None, table=None) -> li
         rows = cur.fetchall()
         if rows:
             for row in rows:
-                items.append(row[0])
+                items.append(items_util.normalize_blob(row[0]))
         return items
 
     if table == "items_s":
@@ -1005,7 +1005,7 @@ def get_item_detail(player_id, item_id=None, instance_id=None, table=None) -> li
         rows = cur.fetchall()
         if rows:
             for row in rows:
-                items.append(row[0])
+                items.append(items_util.normalize_blob(row[0]))
         return items
 
     if not item_id and not instance_id:
@@ -1017,7 +1017,7 @@ def get_item_detail(player_id, item_id=None, instance_id=None, table=None) -> li
         rows = cur.fetchall()
         if rows:
             for row in rows:
-                items.append(row[0])
+                items.append(items_util.normalize_blob(row[0]))
 
         cur = db.execute(
             "SELECT item_detail_blob FROM items_s WHERE player_id=?",
@@ -1026,13 +1026,14 @@ def get_item_detail(player_id, item_id=None, instance_id=None, table=None) -> li
         rows = cur.fetchall()
         if rows:
             for row in rows:
-                items.append(row[0])
+                items.append(items_util.normalize_blob(row[0]))
         return items
 
 
 def set_item_detail(player_id, item_detail_blob, item_id=None, instance_id=None):
     # is_new是本次获得的提示，不是背包持久状态；更新/扣除/登录不得重放。
     detail = ItemDetail.FromString(item_detail_blob)
+    items_util.normalize(detail)
     which = detail.main_item.WhichOneof("item")
     if (
         detail.main_item.item_id
@@ -1930,23 +1931,8 @@ def is_story_rewarded(player_id, story_id):
 
 
 def add_player_exp(player_id, amount):
-    """累加玩家经验并按 Level.player_level.need_exp 升级, 返回 (level, exp)。
-    need_exp 为当前等级升到下一级所需经验。"""
-    row = db.execute(
-        "SELECT level, exp FROM players WHERE player_id=?", (player_id,)
-    ).fetchone()
-    level, exp = (row[0], row[1]) if row else (1, 0)
-    exp += max(0, amount)
-    lv_cfg = {
-        e["i_d"]: e.get("need_exp", 0) for e in res["Level"]["player_level"]["datas"]
-    }
-    while level < len(lv_cfg) and exp >= lv_cfg.get(level, float("inf")):
-        exp -= lv_cfg[level]
-        level += 1
-    db.execute(
-        "UPDATE players SET level=?, exp=? WHERE player_id=?", (level, exp, player_id)
-    )
-    return level, exp
+    """兼容既有调用，经验道具统一由堆叠物品模块结算。"""
+    return items_util.add_player_exp(player_id, amount)
 
 
 # ============ 统一领奖去重(claimed_rewards 表) ============
@@ -2907,10 +2893,10 @@ def unlock_abilities(player_id, ability_ids):
 
 def get_stack_items(player_id, item_ids):
     """按模板集合一次读取堆叠物品，避免按每项能力逐条查询库存。"""
-    return dict(db.execute_values(
+    return {item_id: items_util.normalize_blob(blob) for item_id, blob in db.execute_values(
         "SELECT item_id,item_detail_blob FROM items WHERE player_id=? AND item_id IN (VALUES ",
         ((iid,) for iid in dict.fromkeys(item_ids)), ")", parameters=(player_id,),
-    ).fetchall())
+    ).fetchall()}
 
 
 def get_archaeology_counts(player_id):
@@ -4358,6 +4344,7 @@ def set_item_details(player_id, records, *, instances=False):
     rows, acquired = [], []
     for identity, blob in records:
         detail = ItemDetail.FromString(blob)
+        items_util.normalize(detail)
         which = detail.main_item.WhichOneof("item")
         if (detail.main_item.item_id and which is not None
                 and (which != "base_item" or detail.main_item.base_item.num > 0)):

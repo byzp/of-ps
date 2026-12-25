@@ -4,19 +4,16 @@ import time
 
 from config import Config
 from network.msg_id import MsgId
-from proto.net_pb2 import ItemDetail, PackNotice, StatusCode
+from proto.net_pb2 import PackNotice, StatusCode
 from server.scene_data import get_session
+from utils import item_mgr
 from utils import db
-from utils.res_loader import find_row
 from utils.resource_config import global_int
 
 
 def caps(player_id):
-    level = db.get_players_info(player_id, "level")
-    row = find_row("Level", "player_level", level[0]) if level else None
-    row = row or {}
-    return {10: row.get("player_vitality", Config.BASE_VITALITY_MAX),
-            11: row.get("player_energy", Config.BASE_ENERGY_MAX)}
+    return {item_id: item_mgr.resource_cap(player_id, item_id)
+            for item_id in (Config.VITALITY_ITEM_ID, Config.ENERGY_ITEM_ID)}
 
 
 def intervals():
@@ -32,31 +29,20 @@ def recover(player_id, *, now_ms=None, pack_notice=None):
     changed = []
     with db.player_scope(player_id):
         saved = db.get_stamina_recovery(player_id)
-        limits = caps(player_id)
         periods = intervals()
         login = db.get_players_info(player_id, "last_login_time") if len(saved) < 2 else None
         fallback = int(login[0]) if login and login[0] else now_ms
         for item_id in (10, 11):
-            blob = db.get_item_detail(player_id, item_id)
-            if not blob:
+            previous = min(saved.get(item_id, fallback), now_ms)
+            ticks = max(0, now_ms - previous) // periods[item_id]
+            detail, updated = item_mgr.recover_stack(
+                player_id, item_id, ticks,
+            )
+            if detail is None:
                 continue
-            detail = ItemDetail.FromString(blob)
-            if detail.main_item.WhichOneof("item") != "base_item":
-                continue
-            previous = saved.get(item_id, fallback)
-            if previous > now_ms:
-                previous = now_ms
-            count = max(0, detail.main_item.base_item.num)
-            if count >= limits[item_id]:
-                anchor = now_ms
-            else:
-                ticks = max(0, now_ms - previous) // periods[item_id]
-                count = min(limits[item_id], count + ticks)
-                anchor = now_ms if count >= limits[item_id] else previous + ticks * periods[item_id]
-            if count != detail.main_item.base_item.num:
-                detail.main_item.base_item.num = count
-                detail.main_item.is_new = False
-                db.set_item_detail(player_id, detail.SerializeToString(), item_id)
+            anchor = (now_ms if item_mgr.resource_full(player_id, item_id, detail)
+                      else previous + ticks * periods[item_id])
+            if updated:
                 changed.append(detail)
                 if pack_notice is not None:
                     pack_notice.items.add().CopyFrom(detail)

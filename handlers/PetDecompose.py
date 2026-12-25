@@ -13,7 +13,6 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils import item_mgr, pet_state, player_effects
 from utils.res_loader import res
-from utils.pb_create import make_item
 
 
 @packet_handler(MsgId.PetDecomposeReq)
@@ -60,19 +59,9 @@ class Handler(PacketHandler):
             pet_state.update_scene_pet(session, notify=True)
             player_effects.refresh_player(session.player_id, session)
 
-        for item_id, total_num in reward_items.items():
-            existing = db.get_item_detail(session.player_id, item_id)
-            item_detail = ItemDetail()
-            if not existing:
-                make_item(item_id, total_num, session.player_id, item_detail)
-            else:
-                item_detail.ParseFromString(existing)
-                item_detail.main_item.base_item.num += total_num
-            item_mgr.mark_new_item(session.player_id, item_detail)
-            rsp1.items.add().CopyFrom(item_detail)
-            db.set_item_detail(
-                session.player_id, item_detail.SerializeToString(), item_id, None
-            )
+        item_mgr.grant_items(
+            session.player_id, list(reward_items.items()), pack_notice=rsp1, session=session,
+        )
 
         session.send(MsgId.PackNotice, rsp1, 0)
         session.send(MsgId.PetDecomposeRsp, rsp, packet_id)

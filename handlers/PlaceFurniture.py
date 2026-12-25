@@ -12,6 +12,7 @@ from proto.net_pb2 import (
 from server import scene_data as _sd
 from server import furniture_state
 import utils.db as db
+from utils import item_mgr
 from utils import achieve_track
 from utils.res_loader import res
 
@@ -78,10 +79,11 @@ class Handler(PacketHandler):
         rsp1 = PackNotice()
         rsp1.status = StatusCode.StatusCode_OK
         if not moving:
-            _fd.main_item.base_item.num -= 1
-            db.set_item_detail(
-                session.player_id, _fd.SerializeToString(), req.furniture_item_id, None,
-            )
+            _fd = item_mgr.take(session.player_id, req.furniture_item_id, 1)
+            if _fd is None:
+                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
+                return
             rsp1.items.add().CopyFrom(_fd)
 
         # 成就: 摆放家具

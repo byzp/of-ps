@@ -279,15 +279,11 @@ def grant_stack_item(player_id, item_id, num):
     total 为增加后的完整 ItemDetail(放 PackNotice 同步背包)。
     """
 
-    totals = items_util.grant_items(player_id, [(item_id, num)])
-    if not totals:
-        return None, None
-    total = totals[0]
+    from proto.net_pb2 import PackNotice
 
-    gain = ItemDetail()
-    gain.CopyFrom(total)
-    gain.main_item.base_item.num = num
-    return gain, total
+    gains = PackNotice()
+    totals = items_util.grant_items(player_id, [(item_id, num)], rsp_items=gains.items)
+    return (gains.items[0], totals[0]) if totals else (None, None)
 
 
 def consume_stack_item(player_id, item_id, num):

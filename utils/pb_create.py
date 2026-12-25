@@ -4,6 +4,7 @@ import datetime as _dt
 
 import calendar
 import time
+from utils import item_mgr
 from proto.net_pb2 import (
     Vector3,
     Character,
@@ -735,8 +736,7 @@ def make_item(
                     tmp = item_detail.main_item
                     tmp.item_id = i["i_d"]
                     tmp.item_tag = i["new_bag_item_tag"]
-                    tmp.base_item.item_id = i["i_d"]
-                    tmp.base_item.num = num
+                    tmp.base_item.CopyFrom(item_mgr.base_item(i["i_d"], num))
                     if is_all:
                         r.append(item_detail)
                         item_detail = ItemDetail()

@@ -6,6 +6,7 @@ from config import Config
 from network.msg_id import MsgId
 from proto.net_pb2 import ItemDetail, PlayerAbilityUnlockNotice, StatusCode
 from server import scene_data
+from utils import item_mgr
 from utils import db
 from utils.res_loader import table_rows
 
@@ -90,8 +91,6 @@ def unlock_items(player_id, item_ids, session=None):
 
 def restore_effect_items(player_id):
     """登录时按节点及持久等级恢复全部已获得的能力效果，不再次发奖或报成就。"""
-    from utils.pb_create import make_item
-
     with upgrade_lock(player_id), db.player_scope(player_id):
         effects = {int(row["i_d"]) for row in table_rows("PlayerAbility", "player_ability")
                    if isinstance(row, dict) and row.get("i_d")}
@@ -107,12 +106,4 @@ def restore_effect_items(player_id):
                 item_id = info.get("reward_item_i_d")
                 if 0 < int(info["level"]) <= level and item_id in effects:
                     expected[item_id] = expected.get(item_id, 0) + 1
-        inventory = db.get_stack_items(player_id, expected)
-        records = []
-        for item_id, count in expected.items():
-            blob = inventory.get(item_id)
-            detail = ItemDetail.FromString(blob) if blob else make_item(item_id, 0, player_id)
-            if detail.main_item.base_item.num < count:
-                detail.main_item.base_item.num = count
-                records.append((item_id, detail.SerializeToString()))
-        db.set_item_details(player_id, records)
+        item_mgr.ensure_counts(player_id, expected)

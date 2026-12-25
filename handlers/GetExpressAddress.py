@@ -3,7 +3,7 @@ from network.msg_id import MsgId
 
 from proto.net_pb2 import GetExpressAddressReq, GetExpressAddressRsp, StatusCode
 
-from utils import db
+from utils import db, item_mgr
 
 
 @packet_handler(MsgId.GetExpressAddressReq)
@@ -23,7 +23,6 @@ class Handler(PacketHandler):
             rsp.order_no = record["order_no"]
             for item_id, num in record["items"]:
                 item = rsp.items.add()
-                item.item_id = item_id
-                item.num = num
+                item.CopyFrom(item_mgr.base_item(item_id, num))
 
         session.send(MsgId.GetExpressAddressRsp, rsp, packet_id)  # 2571,2572

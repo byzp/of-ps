@@ -183,7 +183,6 @@ def give(cmds: list):
 
 # 一个批次只处理一名玩家；任务间交错，玩家锁内完成库存及对应通知。
 _GIVE_BATCH_SIZE = 64
-_GIVE_ITEM_LIMIT = 2_000_000_000
 _GIVE_NON_STACKABLE_TAGS = frozenset((
     EBagItemTag.EBagItemTag_Weapon,
     EBagItemTag.EBagItemTag_Armor,
@@ -271,33 +270,7 @@ def _positive_id(value):
 
 
 def _give_quantity(value):
-    if not isinstance(value, str) or not value.isascii():
-        return None
-    digits = value[1:] if value[:1] in ("+", "-") else value
-    if not digits or not digits.isdecimal():
-        return None
-    normalized = digits.lstrip("0")
-    if not normalized:
-        return None
-    sign = -1 if value.startswith("-") else 1
-    if len(normalized) > 10:
-        return sign * _GIVE_ITEM_LIMIT
-    return max(-_GIVE_ITEM_LIMIT, min(_GIVE_ITEM_LIMIT, int(value)))
-
-
-def _bounded_give_total(current, delta):
-    return max(-_GIVE_ITEM_LIMIT, min(_GIVE_ITEM_LIMIT, current + delta))
-
-
-def _bound_give_detail(session, detail):
-    if detail.main_item.WhichOneof("item") != "base_item":
-        return
-    base = detail.main_item.base_item
-    bounded = _bounded_give_total(base.num, 0)
-    if base.num == bounded:
-        return
-    base.num = bounded
-    db.set_item_detail(session.player_id, detail.SerializeToString(), detail.main_item.item_id)
+    return item_mgr.parse_quantity(value)
 
 
 def _give_args(parts):
@@ -388,7 +361,7 @@ def chat_command(session, text):
 def _give_to_player(session, cmds, *, item_rows=None):
     count = _give_quantity(str(cmds[3])) if len(cmds) >= 4 else 1
     if count is None:
-        logger.warning("give count must be between -2000000000 and 2000000000")
+        logger.warning("give count must be a nonzero signed integer")
         return
     chrs = []
     for i in res["Character"]["character"]["datas"]:
@@ -407,11 +380,7 @@ def _give_to_player(session, cmds, *, item_rows=None):
             item for item in make_item(0, 0, session.player_id, None, True, item_rows=rows)
             if item.main_item.item_tag != EBagItemTag.EBagItemTag_AbilityItem
         ]
-        inventory = db.get_stack_items(session.player_id, (
-            item.main_item.item_id for item in items
-            if item.main_item.WhichOneof("item") == "base_item"
-        ))
-        records, instances = [], []
+        stack_entries, records, instances = [], [], []
         for tmp in items:
             if tmp.main_item.item_id in chrs:
                 db.add_character(
@@ -426,7 +395,6 @@ def _give_to_player(session, cmds, *, item_rows=None):
                     count,
                     session=session,
                 ))
-                _bound_give_detail(session, tmp)
             else:
                 if tmp.main_item.item_tag not in [
                     EBagItemTag.EBagItemTag_Weapon,
@@ -435,13 +403,10 @@ def _give_to_player(session, cmds, *, item_rows=None):
                     EBagItemTag.EBagItemTag_Pet,
                     EBagItemTag.EBagItemTag_TreasureMap,
                 ]:
-                    item_b = inventory.get(tmp.main_item.item_id)
-                    if item_b:
-                        tmp.ParseFromString(item_b)
                     if tmp.main_item.WhichOneof("item") == "base_item":
-                        base = tmp.main_item.base_item
-                        base.num = _bounded_give_total(base.num, count)
-                    records.append((tmp.main_item.item_id, tmp.SerializeToString()))
+                        stack_entries.append((tmp, count))
+                    else:
+                        records.append((tmp.main_item.item_id, tmp.SerializeToString()))
                 else:
                     match tmp.main_item.item_tag:
                         case EBagItemTag.EBagItemTag_Weapon:
@@ -455,6 +420,8 @@ def _give_to_player(session, cmds, *, item_rows=None):
                         case EBagItemTag.EBagItemTag_TreasureMap:
                             instance_id = tmp.main_item.treasure.instance_id
                     instances.append((instance_id, tmp.SerializeToString()))
+        for (template, delta), result in zip(stack_entries, item_mgr.add_many(session.player_id, stack_entries)):
+            template.CopyFrom(result)
         db.set_item_details(session.player_id, records)
         db.set_item_details(session.player_id, instances, instances=True)
         item_mgr.unlock_functions(session.player_id, (
@@ -519,7 +486,6 @@ def _give_to_player(session, cmds, *, item_rows=None):
                         count,
                         session=session,
                     ))
-                    _bound_give_detail(session, tmp)
                 else:
                     if tmp.main_item.item_tag not in [
                         EBagItemTag.EBagItemTag_Weapon,
@@ -532,11 +498,11 @@ def _give_to_player(session, cmds, *, item_rows=None):
                         if item_b:
                             tmp.ParseFromString(item_b)
                         if tmp.main_item.WhichOneof("item") == "base_item":
-                            base = tmp.main_item.base_item
-                            base.num = _bounded_give_total(base.num, count)
-                        db.set_item_detail(
-                            session.player_id, tmp.SerializeToString(), i["i_d"]
-                        )
+                            tmp.CopyFrom(item_mgr.add(session.player_id, i["i_d"], count, detail=tmp))
+                        else:
+                            db.set_item_detail(
+                                session.player_id, tmp.SerializeToString(), i["i_d"]
+                            )
                     else:
                         match tmp.main_item.item_tag:
                             case EBagItemTag.EBagItemTag_Weapon:

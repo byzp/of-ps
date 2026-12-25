@@ -2,9 +2,10 @@
 
 from network.msg_id import MsgId
 from proto.net_pb2 import (
-    BaseItem, EBagItemTag, FurnitureDetailsInfo, FurnitureItemChangeNotice,
+    EBagItemTag, FurnitureDetailsInfo, FurnitureItemChangeNotice,
     PackNotice, PackNotShowNotice, StatusCode,
 )
+from utils import item_mgr
 from utils import db
 
 
@@ -25,7 +26,7 @@ def occupied(player_id, session=None):
 
 def inventory(player_id, session=None):
     """登录快照是已占用数量；未摆放的家具不进入该表。"""
-    return [BaseItem(item_id=item_id, num=count)
+    return [item_mgr.base_item(item_id, count)
             for item_id, count in sorted(occupied(player_id, session).items())]
 
 
@@ -54,7 +55,7 @@ def project_pack(session, message):
             if raw:
                 stored = type(detail).FromString(raw)
                 available = stored.main_item.base_item.num
-            detail.main_item.base_item.num = available + counts.get(item_id, 0)
+            detail.CopyFrom(item_mgr.project_total(detail, available, counts.get(item_id, 0)))
         return result
 
 
@@ -62,6 +63,5 @@ def notify_released(session, counts):
     """频道回收没有客户端收回回调，用 2312 告知占用数减少了多少。"""
     for item_id, count in sorted(counts.items()):
         notice = FurnitureItemChangeNotice(status=StatusCode.StatusCode_OK)
-        notice.furniture_item_info.item_id = item_id
-        notice.furniture_item_info.num = count
+        notice.furniture_item_info.CopyFrom(item_mgr.base_item(item_id, count))
         session.send(MsgId.FurnitureItemChangeNotice, notice, 0)

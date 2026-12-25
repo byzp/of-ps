@@ -4,6 +4,7 @@ from config import Config
 from network.msg_id import MsgId
 from proto.net_pb2 import ItemDetail, PackNotice, StatusCode
 from server import scene_data
+from utils import item_mgr
 from utils import db
 from utils.res_loader import table_rows
 
@@ -99,5 +100,4 @@ def apply_box_coins(session, items):
         return
     for item in items:
         if item.main_item.item_id == 101 and item.main_item.WhichOneof("item") == "base_item":
-            value = item.main_item.base_item.num
-            item.main_item.base_item.num = max(0, value * (EFFECT_SCALE + rate) // EFFECT_SCALE)
+            item.CopyFrom(item_mgr.scale_reward(item, EFFECT_SCALE + rate, EFFECT_SCALE))
