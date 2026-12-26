@@ -93,6 +93,8 @@ def release_fashion_chair_passengers(session):
             if (seat and seat[:2] == (session.scene_id, session.channel_id)
                     and fashion_chair_owner(seat[2]) == session.player_id):
                 other.seated_chair = None
+                from network.remote_link import chair_released
+                chair_released(other)
 
 
 def chair_occupied(scene_id, channel_id, chair_id, seat_id, exclude=None):
@@ -110,6 +112,8 @@ def release_chair(session):
         session.seated_vehicle = None
         release_vehicle_passengers(session)
         release_fashion_chair_passengers(session)
+        from network.remote_link import chair_released
+        chair_released(session)
 
 
 def release_vehicle_passengers(session):

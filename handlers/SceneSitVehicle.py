@@ -1,5 +1,6 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
+from network.remote_link import sync_chair
 
 
 from proto.net_pb2 import SceneSitVehicleReq, SceneSitVehicleRsp, StatusCode
@@ -46,3 +47,4 @@ class Handler(PacketHandler):
             session.scene_id, session.channel_id, MsgId.SceneSitVehicleRsp, rsp,
             source=session, exclude=session.player_id,
         )
+        sync_chair(session)

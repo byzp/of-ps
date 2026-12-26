@@ -24,6 +24,8 @@ from proto.net_pb2 import (
     PlayerSceneSyncDataNotice,
     PlayerInfo,
     ScenePlayer,
+    SceneSitChairRsp,
+    StatusCode,
     SceneInterActionPlayStatusNotice,
     SendMultipleActionCompleteNotice,
     PlayMusicNoteRsp,
@@ -38,6 +40,7 @@ from server.scene_data import (
     up_recorder,
     _session_list as session_list,
     lock_session,
+    fashion_chair_owner,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,6 +127,8 @@ _topology = {}  # origin -> (state_version, neighbors, subscriptions, monotonic 
 _state_version = 0
 _instance_id = uuid.uuid4().hex
 _player_versions = {}  # (origin, raw_player_id) -> last applied version, including offline
+_remote_chair_states = {}  # (来源节点, 原始UID) -> (场景, 消息, 来源列表, 序号)
+_remote_chair_versions = {}
 _lock = threading.Lock()
 _identity_lock = threading.RLock()
 _cache_dirty = False
@@ -483,6 +488,13 @@ def _data_plan_locked(origin, targets, parents=None):
 
 @_serialize_identity
 def _drop_remote_sessions(name):
+    with _lock:
+        for key in tuple(_remote_chair_states):
+            if key[0] == name:
+                del _remote_chair_states[key]
+        for key in tuple(_remote_chair_versions):
+            if key[0] == name:
+                del _remote_chair_versions[key]
     with lock_session:
         departed = [s for s in session_list
                     if getattr(s, "remote", False) and getattr(s, "server_name", "") == name]
@@ -619,11 +631,12 @@ def _unpack(data):
     return msg
 
 
-def _make_msg(mtype):
+def _make_msg(mtype, *, versioned=False):
+    """versioned只复用state_version排序状态，不改变互联协议版本。"""
     global _state_version
     with _lock:
         msg = LinkMessage(id=uuid.uuid4().hex, origin=_name, type=mtype)
-        if mtype == LinkMessage.PLAYER:
+        if mtype == LinkMessage.PLAYER or versioned:
             _state_version = max(_state_version + 1, time.time_ns())
             msg.state_version = _state_version
         _seen_msgs[msg.id] = time.time()
@@ -708,13 +721,16 @@ def _relay_data(msg):
     _send_data_plan(msg, plan)
 
 
-def _handle_data(origin, datas, mid, payload, player_servers=()):
+def _handle_data(origin, datas, mid, payload, player_servers=(), state_version=0):
     expected = 3 if mid == MsgId.ChatMsgNotice else 2
     if len(datas) != expected:
         logger.warning("Invalid scene scope from %s for message %s: %r", origin, mid, datas)
         return
     datas = list(datas)
-    if mid == MsgId.SendActionNotice:
+    if mid == MsgId.SceneSitChairRsp:
+        _receive_chair_state(origin, datas, SceneSitChairRsp.FromString(payload),
+                             player_servers, state_version)
+    elif mid == MsgId.SendActionNotice:
         rsp = SendActionNotice()
         rsp.ParseFromString(payload)
         rsp.from_player_id = _trans_id(origin, rsp.from_player_id)
@@ -735,9 +751,17 @@ def _handle_data(origin, datas, mid, payload, player_servers=()):
                     continue
                 # 位置/副本归属只由 PLAYER 目录更新，排队到达的旧事件不能
                 # 把已切换的玩家重新放回旧场景。
-                if (sd.action_type == SceneActionType.SceneActionType_ENTER
+                if (sd.action_type in (
+                        SceneActionType.SceneActionType_ENTER,
+                        SceneActionType.SceneActionType_UPDATE_FASHION,
+                        SceneActionType.SceneActionType_UPDATE_TEAM,
+                    ) and sd.player.player_id
                         and in_scene(s, datas[0], datas[1])):
+                    from server import scene_data
+                    had_chair = scene_data.has_fashion_chair(s)
                     s.scene_player.CopyFrom(sd.player)
+                    if had_chair and not scene_data.has_fashion_chair(s):
+                        scene_data.release_fashion_chair_passengers(s)
                 elif (sd.action_type == SceneActionType.SceneActionType_UPDATA_PET
                         and in_scene(s, datas[0], datas[1])):
                     with s.scene_lock:
@@ -792,44 +816,31 @@ def _share_servers(addr):
     _send_to(msg, addr)
 
 
+def _player_info(session):
+    info = PlayerInfo(
+        player_id=session.player_id, player_name=session.player_name,
+        scene_id=session.scene_id, channel_id=session.channel_id,
+        chat_channel_id=session.chat_channel_id, avatar_id=session.avatar_id,
+        badge_id=session.badge_id, scene_player=session.scene_player.SerializeToString(),
+        dungeon_id=session.dungeon[0], offline=not session.running,
+    )
+    return info
+
+
 def _sync_players(addr):
     for s in get_session():
         if not getattr(s, "remote", False):
             msg = _make_msg(LinkMessage.PLAYER)
-            msg.player_info.CopyFrom(
-                PlayerInfo(
-                    player_id=s.player_id,
-                    player_name=s.player_name,
-                    scene_id=s.scene_id,
-                    channel_id=s.channel_id,
-                    chat_channel_id=s.chat_channel_id,
-                    avatar_id=s.avatar_id,
-                    badge_id=s.badge_id,
-                    scene_player=s.scene_player.SerializeToString(),
-                    dungeon_id=s.dungeon[0],
-                )
-            )
+            msg.player_info.CopyFrom(_player_info(s))
             _send_to(msg, addr)
+            sync_chair(s)
 
 
 def sync_player(session):
     if not Config.LINK_OTHER_SERVER or getattr(session, "remote", False):
         return
     msg = _make_msg(LinkMessage.PLAYER)
-    msg.player_info.CopyFrom(
-        PlayerInfo(
-            player_id=session.player_id,
-            player_name=session.player_name,
-            scene_id=session.scene_id,
-            channel_id=session.channel_id,
-            chat_channel_id=session.chat_channel_id,
-            avatar_id=session.avatar_id,
-            badge_id=session.badge_id,
-            scene_player=session.scene_player.SerializeToString(),
-            dungeon_id=session.dungeon[0],
-            offline=not session.running,
-        )
-    )
+    msg.player_info.CopyFrom(_player_info(session))
     _broadcast(msg)
 
 
@@ -849,6 +860,112 @@ def _remote_scene_event(session, action_type):
     up_scene_action(session.scene_id, session.channel_id, notice, relay=False)
 
 
+def _remote_chair_event(session, previous=None):
+    chair = getattr(session, "seated_chair", None)
+    if chair == previous:
+        return
+    # 换座位也先解除旧关系，避免客户端同时保留两张椅子上的同一玩家。
+    for seat, sitting in ((previous, False), (chair, True)):
+        if seat is None:
+            continue
+        notice = SceneSitChairRsp(status=StatusCode.StatusCode_OK, player_id=session.player_id,
+                                 chair_id=seat[2], seat_id=seat[3], is_sit=sitting)
+        broadcast_scene(seat[0], seat[1], MsgId.SceneSitChairRsp, notice, source=session)
+
+
+def sync_chair(session):
+    """复用动作的DATA通道回放完整座位状态；不扩展互联协议。"""
+    if (not Config.LINK_OTHER_SERVER or getattr(session, "remote", False)
+            or not in_scene(session, session.scene_id, session.channel_id)):
+        return
+    notice = SceneSitChairRsp(status=StatusCode.StatusCode_OK, player_id=session.player_id)
+    seat = getattr(session, "seated_chair", None)
+    if seat and seat[:2] == (session.scene_id, session.channel_id):
+        notice.chair_id, notice.seat_id, notice.is_sit = seat[2], seat[3], True
+    rsend(MsgId.SceneSitChairRsp, notice, [session.scene_id, session.channel_id])
+
+
+def chair_released(session):
+    """回收或离场清除座位缓存，本服乘客同时广播站起状态。"""
+    if getattr(session, "remote", False):
+        with _lock:
+            key = (session.server_name, session.raw_player_id)
+            state = _remote_chair_states.get(key)
+            if state is not None and state[0] == (session.scene_id, session.channel_id):
+                del _remote_chair_states[key]
+    else:
+        sync_chair(session)
+
+
+def _apply_remote_chair_state(session, *, reset=False):
+    previous = getattr(session, "seated_chair", None)
+    if reset:
+        session.seated_chair = None
+    key = (session.server_name, session.raw_player_id)
+    with _lock:
+        state = _remote_chair_states.get(key)
+    if state is not None:
+        scope, notice, owners, version = state
+        if scope == (session.scene_id, session.channel_id) and in_scene(session, *scope):
+            chair_id = notice.chair_id
+            owner_id = fashion_chair_owner(chair_id)
+            if owner_id is not None:
+                owner_id = _trans_id(owners[1], owner_id)
+                from server import scene_data
+                owner = next((other for other in get_session()
+                              if other.player_id == owner_id and in_scene(other, *scope)), None)
+                if owner is None or not scene_data.has_fashion_chair(owner):
+                    session.seated_chair = None
+                    _remote_chair_event(session, previous)
+                    return
+                chair_id = 100000000000 + owner_id * 1000 + 22
+            session.seated_chair = (*scope, chair_id, notice.seat_id) if notice.is_sit else None
+            if notice.is_sit:
+                session.seated_vehicle = None
+        elif reset and version <= _player_versions.get(key, 0):
+            with _lock:
+                _remote_chair_states.pop(key, None)
+    _remote_chair_event(session, previous)
+
+
+def _retry_remote_chairs(owner):
+    """椅子主人目录可能晚于乘坐消息到达；目录补齐后再核对同场景关系。"""
+    with _lock:
+        waiting = [(key, state) for key, state in _remote_chair_states.items()
+                   if state[1].is_sit and state[2][1] == owner.server_name
+                   and fashion_chair_owner(state[1].chair_id) == owner.raw_player_id]
+    if not waiting:
+        return
+    sessions = {(other.server_name, other.raw_player_id): other for other in get_session()
+                if getattr(other, "remote", False)}
+    for key, _state in waiting:
+        rider = sessions.get(key)
+        if rider is not None and rider is not owner:
+            with rider.scene_lock:
+                _apply_remote_chair_state(rider)
+
+
+@_serialize_identity
+def _receive_chair_state(origin, datas, notice, owners, version):
+    if (notice.status != StatusCode.StatusCode_OK or not notice.player_id
+            or len(owners) != 2 or owners[0] != origin):
+        return
+    if notice.is_sit and fashion_chair_owner(notice.chair_id) is not None and not owners[1]:
+        return
+    key = (origin, notice.player_id)
+    with _lock:
+        if version <= _remote_chair_versions.get(key, -1):
+            return
+        _remote_chair_versions[key] = version
+        _remote_chair_states[key] = (tuple(datas), notice, tuple(owners), version)
+    actor = next((other for other in get_session()
+                  if getattr(other, "remote", False) and other.server_name == origin
+                  and other.raw_player_id == notice.player_id), None)
+    if actor is not None:
+        with actor.scene_lock:
+            _apply_remote_chair_state(actor)
+
+
 @_serialize_identity
 def _add_remote_player(origin, info):
     # RemoteSession构造内会拿 _lock(_trans_id), 必须在 lock_session 之外完成
@@ -864,6 +981,11 @@ def _add_remote_player(origin, info):
             was_visible = in_scene(existing, existing.scene_id, existing.channel_id)
             changed = (existing.scene_id, existing.channel_id, existing.dungeon[0]) != (
                 session.scene_id, session.channel_id, session.dungeon[0])
+            if changed or info.offline:
+                with _lock:
+                    key = (origin, info.player_id)
+                    _remote_chair_versions[key] = max(_remote_chair_versions.get(key, 0),
+                                                      _player_versions.get(key, 0))
             if was_visible and (changed or info.offline):
                 from server.scene_data import release_chair
                 release_chair(existing)
@@ -871,14 +993,22 @@ def _add_remote_player(origin, info):
             for attr in ("player_name", "scene_id", "channel_id", "chat_channel_id",
                          "avatar_id", "badge_id", "dungeon", "running"):
                 setattr(existing, attr, getattr(session, attr))
+            from server import scene_data
+            had_chair = scene_data.has_fashion_chair(existing)
             existing.scene_player.CopyFrom(session.scene_player)
+            if had_chair and not scene_data.has_fashion_chair(existing):
+                scene_data.release_fashion_chair_passengers(existing)
             if in_scene(existing, existing.scene_id, existing.channel_id) and (not was_visible or changed):
                 _remote_scene_event(existing, SceneActionType.SceneActionType_ENTER)
+            _apply_remote_chair_state(existing, reset=changed or info.offline)
+        _retry_remote_chairs(existing)
         return True
     if info.offline:
         return True
     if in_scene(session, session.scene_id, session.channel_id):
         _remote_scene_event(session, SceneActionType.SceneActionType_ENTER)
+        _apply_remote_chair_state(session)
+        _retry_remote_chairs(session)
     logger.info(f"Remote player {info.player_name}({info.player_id}) from {origin}")
     return True
 
@@ -964,7 +1094,7 @@ def _process(data, addr):
 
     elif msg.type == LinkMessage.DATA:
         _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload,
-                     msg.player_servers)
+                     msg.player_servers, msg.state_version)
         _relay_data(msg)
 
 
@@ -1175,7 +1305,7 @@ def init():
 def rsend(msg_id, proto_msg, datas=None):
     if not Config.LINK_OTHER_SERVER:
         return
-    msg = _make_msg(LinkMessage.DATA)
+    msg = _make_msg(LinkMessage.DATA, versioned=msg_id == MsgId.SceneSitChairRsp)
     if datas:
         msg.datas.extend(datas)
     msg.msg_id = msg_id
@@ -1189,6 +1319,18 @@ def rsend(msg_id, proto_msg, datas=None):
         notice.from_player_id = owners[0][1]
         del notice.action_player_ids[:]
         notice.action_player_ids.extend(pid for _, pid in owners[1:])
+        proto_msg = notice
+    elif msg_id == MsgId.SceneSitChairRsp:
+        notice = SceneSitChairRsp()
+        notice.CopyFrom(proto_msg)
+        owner_id = fashion_chair_owner(notice.chair_id) if notice.is_sit else None
+        with _lock:
+            rider_server, rider_id = _remote_id_keys.get(notice.player_id, (_name, notice.player_id))
+            owner_server, raw_owner = _remote_id_keys.get(owner_id, (_name, owner_id))
+        msg.player_servers.extend((rider_server, owner_server if owner_id is not None else ""))
+        notice.player_id = rider_id
+        if owner_id is not None:
+            notice.chair_id = 100000000000 + raw_owner * 1000 + 22
         proto_msg = notice
     msg.payload = proto_msg.SerializeToString()
     # 高频的动作和位置同步只发给对该场景感兴趣的服务器；
@@ -1237,6 +1379,8 @@ class RemoteSession(GameSession):
         self.verified = True
         self.logged_in = True
         self.remote = True
+        self.seated_chair = None
+        self.seated_vehicle = None
 
     def send(self, msg_id, message, packet_id, is_bin=False):
         pass
