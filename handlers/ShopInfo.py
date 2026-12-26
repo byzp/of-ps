@@ -26,7 +26,7 @@ class Handler(PacketHandler):
             return
 
         rsp.status = StatusCode.StatusCode_OK
-        for i in shop_state.grid_rows(req.shop_id) or ():
+        for i in shop_state.grid_rows(req.shop_id, session.player_id) or ():
             tmp = rsp.grids.add()
             tmp.id = req.shop_id
             tmp.grid_id = i["grid_i_d"]

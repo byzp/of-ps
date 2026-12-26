@@ -41,6 +41,10 @@ class Handler(PacketHandler):
         rsp = ShopBuyRsp()
         rsp.status = StatusCode.StatusCode_OK
         rsp.shop_id = req.shop_id
+        if req.buy_times == 0:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.ShopBuyRsp, rsp, packet_id)
+            return
         pool_id_ok = 0
         pool_index_ok = 1
         new_buy_times = 0
@@ -52,10 +56,10 @@ class Handler(PacketHandler):
         for data in res["Shop"]["grid"]["datas"]:
             if data["i_d"] == req.shop_id:
                 _grid_matched = True
-                for grid_cfg in shop_state.grid_rows(req.shop_id) or ():
+                for grid_cfg in shop_state.grid_rows(req.shop_id, session.player_id) or ():
                     if grid_cfg["grid_i_d"] == req.grid_id:
                         max_cnt = grid_cfg.get("buy_max_count", -1)
-                        limit_period = shop_state.limit_period(grid_cfg)
+                        limit_period = shop_state.purchase_period(grid_cfg)
                         bought = shop_state.buy_times(session.player_id, grid_cfg)
                         if 0 <= max_cnt < bought + req.buy_times:
                             rsp.status = StatusCode.StatusCode_FAIL
@@ -92,7 +96,11 @@ class Handler(PacketHandler):
                                         # 缺省货币为金币(Shop 表部分条目无 currency_i_d)
                                         currency_id = currency.get("currency_i_d", 101)
                                         _inc_id = currency.get("increasing_i_d")
-                                        if _inc_id:
+                                        if grid_cfg.get("acquisition_item_id"):
+                                            cur = shop_state.acquisition_cost(
+                                                currency, bought, req.buy_times
+                                            )
+                                        elif _inc_id:
                                             _ladder = next(
                                                 (
                                                     r.get("items", ())
