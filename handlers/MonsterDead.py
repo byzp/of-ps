@@ -13,7 +13,7 @@ import random
 
 import utils.db as db
 from utils.pb_create import make_item, _scene_types
-from utils.res_loader import res
+from utils.res_loader import find_row, res
 from utils.reward_resolver import resolve_drop, resolve_reward
 from utils import achieve_track, drop_rates, item_mgr
 from utils import monster_loot
@@ -70,7 +70,14 @@ class Handler(PacketHandler):
             and session.scene_id != Config.TUTORIAL_SCENE_ID
             and _scene_types().get(session.scene_id) != Config.INSTANCE_SCENE_TYPE
         )
-        if not reward_id and world_drops:
+        dungeon_cfg = (
+            find_row("Dungeon", "dungeon", session.dungeon[0])
+            if session.dungeon[0] else None
+        )
+        # 异变空间沿用大世界的普通击杀掉落和祈愿碎片规则。
+        mutation_drops = bool(dungeon_cfg and dungeon_cfg.get("new_mission_type") == 5)
+        kill_drops = world_drops or mutation_drops
+        if not reward_id and kill_drops:
             drops = monster_loot.roll(session.player_id, player_level, world_level, active_team(session.player_id, session))
         drops = drop_rates.filter_items(drops, rates[0])
         if drops:
@@ -101,7 +108,7 @@ class Handler(PacketHandler):
             session.send(MsgId.MonsterDeadRsp, rsp, packet_id)
             drop_rates.sync(session, rates)
             if (
-                world_drops
+                kill_drops
                 and db.has_unlock_function(
                     session.player_id, Config.DAILY_TASK_UNLOCK_FUNCTION_ID
                 )

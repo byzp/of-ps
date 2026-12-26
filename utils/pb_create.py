@@ -781,8 +781,9 @@ def make_treasure_box_item(
     box_id=None,
     team=None,
     random_coins=False,
+    mutation_boss=False,
 ) -> list:
-    """普通箱基础金币加随机装备/材料；缺失的服务端掉落参数见Config。"""
+    """普通箱掉落；异变首领箱替换基础金币并额外发放总数固定的经验饮料。"""
     if (
         scene_id is not None
         and _scene_types().get(scene_id) == Config.INSTANCE_SCENE_TYPE
@@ -800,7 +801,9 @@ def make_treasure_box_item(
         ):
             pools[tag].append(iid)
     currency_id, currency_count = Config.NORMAL_BOX_CURRENCY
-    if random_coins:
+    if mutation_boss:
+        currency_id, currency_count = Config.MUTATION_BOSS_BOX_CURRENCY
+    elif random_coins:
         currency_count = random.randint(*Config.NORMAL_BOX_COIN_COUNT)
     items = _make_box_extra(currency_id, world_rules.box_currency_count(currency_count, world_level), player_id)
     kinds = [tag for tag in pools if pools[tag]]
@@ -827,6 +830,13 @@ def make_treasure_box_item(
                 iid, random.randint(*Config.NORMAL_BOX_MATERIAL_COUNT), player_id
             )
         )
+    if mutation_boss:
+        exp_counts = {}
+        for _ in range(Config.MUTATION_BOSS_BOX_EXP_ITEM_COUNT):
+            item_id = random.choice(Config.MUTATION_BOSS_BOX_EXP_ITEM_IDS)
+            exp_counts[item_id] = exp_counts.get(item_id, 0) + 1
+        for item_id, count in exp_counts.items():
+            items.extend(_make_box_extra(item_id, count, player_id))
     return items
 
 

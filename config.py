@@ -225,6 +225,10 @@ class Config:
     DUNGEON_COIN_REWARD = (106, 1)
     # 秘境最终箱附带1张普通招募券，异变空间仅首次领取首领箱时发放。
     DUNGEON_FINAL_BOX_REWARDS = ((104, 1),)
+    # 异变空间首领箱每轮的基础金币和经验饮料，饮料逐瓶随机分配。
+    MUTATION_BOSS_BOX_CURRENCY = (101, 500)
+    MUTATION_BOSS_BOX_EXP_ITEM_IDS = (190, 191)
+    MUTATION_BOSS_BOX_EXP_ITEM_COUNT = 5
     # 已知战斗结算经验。
     BATTLE_CHARACTER_EXP = {
         ("encounter", 1073): 137,

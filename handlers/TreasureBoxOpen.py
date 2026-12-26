@@ -143,6 +143,9 @@ class Handler(PacketHandler):
                     ),
                 )
             else:
+                mutation_boss = not is_dynamic and tb_idx.first_clear_box(
+                    session, req.loc_type, cfg_id
+                )
                 box_items = make_treasure_box_item(
                     session.player_id,
                     db.get_players_info(session.player_id, "world_level")[0],
@@ -151,6 +154,7 @@ class Handler(PacketHandler):
                     box_id=cfg_id,
                     team=active_team(session.player_id, session),
                     random_coins=refreshable and not is_dungeon,
+                    mutation_boss=mutation_boss,
                 )
                 if (
                     is_dungeon
@@ -158,7 +162,7 @@ class Handler(PacketHandler):
                     and treasure_cfg
                     and treasure_cfg.get("new_treasure_box_reward_type") == 2
                 ):
-                    if not tb_idx.first_clear_box(session, req.loc_type, cfg_id) or not tb_idx.first_clear_box_claimed(session):
+                    if not mutation_boss or not tb_idx.first_clear_box_claimed(session):
                         for item_id, count in Config.DUNGEON_FINAL_BOX_REWARDS:
                             box_items.extend(
                                 _make_box_extra(item_id, count, session.player_id)
