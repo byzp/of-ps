@@ -1223,121 +1223,24 @@ def make_Quest(player_id, quest_id, q=None):
 
 
 def make_QuestNotice(session, conds, qn=None):
-    player_id = session.player_id
-    if qn == None:
-        qn = QuestNotice()
-    for i in res["Quest"]["condition_set_group"]["datas"]:
-        for i2 in i["quest_condition_set"]:
-            for cond in conds:
-                if cond in i2["achieve_condition_i_d"]:
-                    blob = db.get_quest(player_id, i["i_d"])
-                    if not blob:
-                        # 任务尚未接受(如未接取对应主线剧情), 忽略该条件
-                        continue
-                    qn.status = StatusCode.StatusCode_OK
-                    tmp = qn.quests.add()
-                    tmp.ParseFromString(blob)
-                    if tmp.status in Config.QUEST_TRACK_DONE:
-                        # 已完成(成就层 advance 已推链), 防双路径重复推进回退
-                        continue
-                    flag_state.unlock_for_quest(session, tmp)
-                    sf_cond = True
-                    for i3 in tmp.conditions:
-                        if i3.condition_id == cond:
-                            i3.status = QuestStatus.QuestStatus_Completed
-                    quest_cfg = next(
-                        (
-                            row
-                            for row in res["Quest"]["quest"]["datas"]
-                            if row.get("i_d") == tmp.quest_id
-                        ),
-                        None,
-                    )
-                    condition_group = next(
-                        (
-                            row
-                            for row in res["Quest"]["condition_set_group"]["datas"]
-                            if row.get("i_d")
-                            == (quest_cfg or {}).get("condition_set_group_i_d")
-                        ),
-                        None,
-                    )
-                    condition_sets = (
-                        condition_group.get("quest_condition_set") or ()
-                        if condition_group
-                        else ()
-                    )
-                    if condition_sets:
-                        sf_cond = any(
-                            bool(condition_ids)
-                            and all(
-                                any(
-                                    condition.condition_id == condition_id
-                                    and condition.status in Config.QUEST_TRACK_DONE
-                                    for condition in tmp.conditions
-                                )
-                                for condition_id in condition_ids
-                            )
-                            for condition_ids in (
-                                item.get("achieve_condition_i_d") or ()
-                                for item in condition_sets
-                            )
-                        )
-                    else:
-                        sf_cond = all(
-                            condition.status in Config.QUEST_TRACK_DONE
-                            for condition in tmp.conditions
-                        )
-                    next_quest_id = None
-                    if sf_cond:
-                        tmp.status = (QuestStatus.QuestStatus_Finish
-                                      if quest_cfg and quest_cfg.get("is_immed_reward")
-                                      else QuestStatus.QuestStatus_Completed)
-                        for condition in tmp.conditions:
-                            condition.status = tmp.status
-                        session.quests.pop(tmp.quest_id, None)
-                        # print(tmp.quest_id)
-                        # for s in session.quests.keys():
-                        quest_rows = res["Quest"]["quest"]["datas"]
-                        pos = next(
-                            (
-                                index
-                                for index, quest in enumerate(quest_rows)
-                                if quest["i_d"] == i["i_d"]
-                            ),
-                            None,
-                        )
-                        if (
-                            pos is not None
-                            and pos + 1 < len(quest_rows)
-                            and quest_rows[pos].get("quest_group")
-                            and quest_rows[pos + 1].get("quest_group")
-                            == quest_rows[pos].get("quest_group")
-                        ):
-                            next_quest_id = quest_rows[pos + 1]["i_d"]
-                    db.set_quest(
-                        player_id,
-                        tmp.quest_id,
-                        tmp.SerializeToString(),
-                    )
-                    if next_quest_id is not None:
-                        result = quest_track.start_quest(session, next_quest_id, send=False)
-                        if result is not None:
-                            next_notice, pack_notice = result
-                            qn.quests.extend(next_notice.quests)
-                            if pack_notice.items:
-                                session.send(MsgId.PackNotice, pack_notice, 0)
-                    return qn
+    """旧调用入口也只核对已保存的成就计数，任务状态统一由quest_track推进。"""
+    result = quest_track.advance_many(session, conds, send=False, notice=qn)
+    if result is None:
+        return None
+    notice, pack = result
+    if pack.items:
+        session.send(MsgId.PackNotice, pack, 0)
+    return notice
 
 
 def make_Achieve(session, params=None):
-    if not Config.SKIP_QUESTS:
-        cid = {}
-        for i, q in session.quests.items():
-            cid[q.conditions[0].condition_id] = i
-        for i in res["Achieve"]["achieve"]["datas"]:
-            if i.get("i_d", 0) in cid.keys():
-                if params in i.get("param", ()):
-                    rsp1 = make_QuestNotice(session, [i["i_d"]])
-                    if rsp1:
-                        session.send(MsgId.QuestNotice, rsp1, 0)
+    """按已有成就进度重查相关条件，不因匹配一次物品就直接完成整项任务。"""
+    if Config.SKIP_QUESTS:
+        return
+    active = {condition.condition_id for quest in session.quests.values()
+              for condition in quest.conditions}
+    conditions = [row["i_d"] for row in table_rows("Achieve", "achieve")
+                  if isinstance(row, dict) and row.get("i_d") in active
+                  and params in (row.get("param") or ())]
+    if conditions:
+        quest_track.advance_many(session, conditions)

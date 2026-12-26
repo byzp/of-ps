@@ -8,6 +8,7 @@ from proto.net_pb2 import (
     SceneInterActionPlayStatusReq,
     SceneInterActionPlayStatusNotice,
     SceneInterActionPlayStatusRsp,
+    PackNotice,
     StatusCode,
 )
 from server import scene_data as _sd
@@ -81,6 +82,10 @@ class Handler(PacketHandler):
                     )
                     if furniture:
                         details = FurnitureDetailsInfo.FromString(furniture[-1])
+                        if req.action_status.value2 != details.furniture_item_id:
+                            rsp.status = StatusCode.StatusCode_BAD_REQ
+                            session.send(MsgId.SceneInterActionPlayStatusRsp, rsp, packet_id)
+                            return
                         db.del_furniture(
                             session.scene_id,
                             session.channel_id,
@@ -103,26 +108,13 @@ class Handler(PacketHandler):
                         tmp.pos.y = req.action_status.value4
                         tmp.pos.z = req.action_status.value5
                         tmp.rotation.y = req.action_status.value6
-                        db.set_furniture(
-                            session.scene_id,
-                            session.channel_id,
-                            session.player_id,
-                            tmp.furniture_id,
-                            tmp.SerializeToString(),
-                        )
-                        if furniture_state.is_temporary_location(session):
-                            furniture_state.track(
-                                session,
-                                session.scene_id,
-                                session.channel_id,
-                                tmp.furniture_id,
-                                tmp.furniture_item_id,
-                            )
-                        else:
-                            furniture_state.untrack(
-                                session, session.scene_id, session.channel_id,
-                                tmp.furniture_id,
-                            )
+                        pack = PackNotice(status=StatusCode.StatusCode_OK)
+                        rsp.status = furniture_state.save_placement(session, tmp, pack)
+                        if rsp.status != StatusCode.StatusCode_OK:
+                            session.send(MsgId.SceneInterActionPlayStatusRsp, rsp, packet_id)
+                            return
+                        if pack.items:
+                            session.send(MsgId.PackNotice, pack, 0)
 
         session.send(MsgId.SceneInterActionPlayStatusRsp, rsp, packet_id)
         _broadcast_interaction(session, req)

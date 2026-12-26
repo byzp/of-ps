@@ -108,6 +108,12 @@ def _refresh(session, day, notice):
         pools.setdefault(sid, []).append(qid)
     slots = {(sid, slot): (qid, assigned_day)
              for sid, slot, qid, assigned_day in db.get_map_event_quests(session.player_id)}
+    assigned = {qid for qid, _day in slots.values()}
+    for blob in db.get_quest(session.player_id):
+        quest = pb.Quest.FromString(blob)
+        if (quest.quest_id in quest_scenes() and quest.quest_id not in assigned
+                and quest.status == pb.QuestStatus_InProgress):
+            _retire(session, quest, notice)
     for sid, pool in pools.items():
         if not _unlocked(session.player_id, sid):
             continue
@@ -120,6 +126,9 @@ def _refresh(session, day, notice):
             pending = quest is not None and quest.status == pb.QuestStatus_Completed
             active = quest is not None and quest.status == pb.QuestStatus_InProgress and assigned_day == day
             if pending or active:
+                if active:
+                    session.quests[qid] = quest
+                    flag_state.unlock_for_quest(session, quest)
                 used.add(qid)
                 continue
             if quest is not None and quest.status == pb.QuestStatus_InProgress:

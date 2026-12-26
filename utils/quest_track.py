@@ -61,6 +61,8 @@ def event_condition_active(player_id, achieve_id):
     if not qids:
         return True
     for qid in qids:
+        if event_quests.is_event(qid) and not event_quests.is_active(player_id, qid):
+            continue
         blob = db.get_quest(player_id, qid)
         if blob:
             quest = Quest()
@@ -117,6 +119,8 @@ def advance(session, achieve_id):
 
 def _start_into(session, quest_id, notice, pending):
     """新任务先落库，再把其全部条件加入本次核对队列；已有任务不重建。"""
+    if event_quests.is_event(quest_id) and not event_quests.is_active(session.player_id, quest_id):
+        return None
     blob = db.get_quest(session.player_id, quest_id)
     if blob:
         quest = Quest.FromString(blob)
@@ -194,6 +198,8 @@ def _advance_into(session, achieve_id, notice, pack_notice, pending):
     level = level_row[0] if level_row else 0
     touched = False
     for qid, need in entries:
+        if event_quests.is_event(qid) and not event_quests.is_active(pid, qid):
+            continue
         blob = db.get_quest(pid, qid)
         if not blob:
             continue  # 未接受的任务不推进(时序: 上一环 Finish 后才会建下一环)

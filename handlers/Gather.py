@@ -8,7 +8,6 @@ import utils.db as db
 from utils import dungeon_state, gather_state
 from utils.res_loader import res
 from utils import achieve_track, item_mgr, life_rewards
-from utils.pb_create import make_Achieve
 
 
 @packet_handler(MsgId.GatherReq)
@@ -83,8 +82,6 @@ class Handler(PacketHandler):
                                 pack_notice=rsp1, rsp_items=rsp.items,
                             )
                             session.send(MsgId.GatherRsp, rsp, packet_id)
-                            for item_t in products:
-                                make_Achieve(session, item_t["item_i_d"])
                             achieve_track.report(
                                 session,
                                 "gather",

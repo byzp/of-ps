@@ -3,8 +3,6 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     PlaceFurnitureReq,
     PlaceFurnitureRsp,
-    EBagItemTag,
-    ItemDetail,
     PackNotice,
     SceneGardenFurnitureUpdateNotice,
     StatusCode,
@@ -12,9 +10,7 @@ from proto.net_pb2 import (
 from server import scene_data as _sd
 from server import furniture_state
 import utils.db as db
-from utils import item_mgr
 from utils import achieve_track
-from utils.res_loader import res
 
 """
 # 放置家具 1681 1682
@@ -46,48 +42,7 @@ class Handler(PacketHandler):
                     else db.get_instance_id(session.player_id)
                 )
 
-        # 家具道具必须已拥有并消耗一件(tag=Furniture)
-        item_blob = db.get_item_detail(session.player_id, req.furniture_item_id)
-        if not item_blob or not isinstance(item_blob, (bytes, bytearray)):
-            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-            session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
-            return
-        _fd = ItemDetail()
-        _fd.ParseFromString(item_blob)
-        _home_items = {
-            h.get("item_i_d")
-            for h in res.get("HomeItem", {}).get("home_item", {}).get("datas", [])
-        }
-        if _home_items and req.furniture_item_id not in _home_items:
-            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-            session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
-            return
-        if _fd.main_item.item_tag != EBagItemTag.EBagItemTag_Furniture:
-            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-            session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
-            return
-        current = furniture_state.get_details(session, req.furniture_id)
-        if current is not None and current.furniture_item_id != req.furniture_item_id:
-            rsp.status = StatusCode.StatusCode_BAD_REQ
-            session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
-            return
-        moving = current is not None
-        if not moving and _fd.main_item.base_item.num < 1:
-            rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-            session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
-            return
-        rsp1 = PackNotice()
-        rsp1.status = StatusCode.StatusCode_OK
-        if not moving:
-            _fd = item_mgr.take(session.player_id, req.furniture_item_id, 1)
-            if _fd is None:
-                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
-                session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
-                return
-            rsp1.items.add().CopyFrom(_fd)
-
-        # 成就: 摆放家具
-        achieve_track.report(session, "place_furniture")
+        rsp1 = PackNotice(status=StatusCode.StatusCode_OK)
 
         # 设置家具详情信息
         furniture_details = rsp.furniture_details_info
@@ -109,26 +64,11 @@ class Handler(PacketHandler):
         # 设置层级
         furniture_details.layer_num = req.layer_num
 
-        # 持久化家具到 furnitures 表
-        db.set_furniture(
-            session.scene_id,
-            session.channel_id,
-            session.player_id,
-            req.furniture_id,
-            furniture_details.SerializeToString(),
-        )
-        if furniture_state.is_temporary_location(session):
-            furniture_state.track(
-                session,
-                session.scene_id,
-                session.channel_id,
-                req.furniture_id,
-                req.furniture_item_id,
-            )
-        else:
-            furniture_state.untrack(
-                session, session.scene_id, session.channel_id, req.furniture_id
-            )
+        rsp.status = furniture_state.save_placement(session, furniture_details, rsp1)
+        if rsp.status != StatusCode.StatusCode_OK:
+            session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
+            return
+        achieve_track.report(session, "place_furniture")
         session.pending_furniture = (
             session.scene_id, session.channel_id, req.furniture_item_id, 0,
         )

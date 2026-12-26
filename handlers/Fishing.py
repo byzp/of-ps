@@ -20,7 +20,6 @@ import utils.life_achieve as life_achieve
 from utils import item_mgr, life_effects, life_rewards, life_skill_store
 from utils.res_loader import find_row, res
 from utils import achieve_track
-from utils.pb_create import make_Achieve
 
 
 def _fishing_level(player_id):
@@ -168,7 +167,6 @@ class Handler(PacketHandler):
                 session.send(MsgId.FishingResultNotice, result, 0)
                 # 只有有效结算才更新鱼获、熟练度和成就。
                 if has_fish:
-                    make_Achieve(session, fish_id)
                     achieve_track.report(session, "fish", fish=fish_id, day=fish_s.get("new_day_type"),
                                          classify=fish_s.get("new_fish_classify_type"))
                 else:
