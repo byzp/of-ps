@@ -429,6 +429,9 @@ class GameSession:
 
         try:
             release_chair(self)
+        except Exception:
+            logger.exception("Failed to release seats for %s", self.player_id)
+        try:
             reclaim(self)
         except Exception:
             logger.exception("Failed to reclaim temporary furniture for %s", self.player_id)

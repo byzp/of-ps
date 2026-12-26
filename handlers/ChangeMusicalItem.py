@@ -12,7 +12,7 @@ from proto.net_pb2 import (
 )
 
 from server.scene_data import up_scene_action
-import utils.db as db
+from server import furniture_state
 from utils.res_loader import res
 
 
@@ -28,7 +28,7 @@ class Handler(PacketHandler):
             if req.source == MusicalItemSource.MusicalItemSource_Self:
                 musical_item_id = req.musical_item_instance_id
             elif req.source == MusicalItemSource.MusicalItemSource_Furniture:
-                for row in db.get_furniture(session.scene_id, session.channel_id):
+                for row in furniture_state.placed_furnitures(session):
                     if row[3] == req.musical_item_instance_id:
                         furniture = FurnitureDetailsInfo.FromString(row[4])
                         musical_item_id = furniture.furniture_item_id

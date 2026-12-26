@@ -39,6 +39,7 @@ from server.scene_data import (
     up_scene_action,
 )
 import utils.db as db
+from server import furniture_state
 from utils import weather, mail_rewards, abyss_rank, character_birthday, stamina
 from utils.res_loader import res
 
@@ -245,6 +246,7 @@ def notice_sync_loop():
                     session.send(MsgId.PlayerOfflineRsp, rsp, 0)
             for session in shutdown_sessions:
                 if session.logged_in and not getattr(session, "remote", False):
+                    furniture_state.reclaim(session)
                     db.set_players_info(
                         session.player_id, "last_login_time", int(start_t * 1000)
                     )
@@ -254,6 +256,7 @@ def notice_sync_loop():
         for session in departed_sessions:
             if getattr(session, "remote", False):
                 continue
+            furniture_state.reclaim(session)
             mail_rewards.recover_drops(session)
             sync_player(session)
             db.set_players_info(

@@ -2,7 +2,7 @@
 
 from network.msg_id import MsgId
 from proto.net_pb2 import FurnitureDetailsInfo, GetGardenInfoRsp, StatusCode
-from server import scene_data
+from server import furniture_state, scene_data
 from utils import db, life_skill_store
 from utils.res_loader import table_rows
 
@@ -57,7 +57,7 @@ def fill_scene(session, target):
     """主人布局、访客临时家具和手持家具分别同步；空场景也明确初始化。"""
     target.SetInParent()
     costs = point_costs()
-    for row in db.get_furniture(session.scene_id, session.channel_id):
+    for row in furniture_state.placed_furnitures(session):
         owner_id, furniture_id = row[2], row[3]
         details = FurnitureDetailsInfo.FromString(row[-1])
         permanent = session.scene_id == 9999 and owner_id == session.channel_id

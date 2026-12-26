@@ -12,23 +12,24 @@ from utils.res_loader import table_rows
 
 
 def is_temporary_location(session, scene_id=None, channel_id=None):
-    """访客在他人花园频道放置的家具只在当前频道有效。"""
+    """只有本人私人花园的已放置家具长期保留，其余地点均随离场回收。"""
     if scene_id is None:
         scene_id = session.scene_id
     if channel_id is None:
         channel_id = session.channel_id
-    return scene_id == 9999 and channel_id != session.player_id
+    return (scene_id, channel_id) != (9999, session.player_id)
 
 
 def track(session, scene_id, channel_id, furniture_id, item_id):
     """记录需要回收的家具：访客频道摆放的家具，以及从场景拿起的家具。"""
     lock = getattr(session, "temp_furniture_lock", None)
-    with (lock if lock is not None else nullcontext()):
+    with db.player_scope(session.player_id), (lock if lock is not None else nullcontext()):
         records = getattr(session, "temp_furnitures", None)
         if records is None:
             records = {}
             session.temp_furnitures = records
-        records[(int(scene_id), int(channel_id), int(furniture_id))] = int(item_id)
+        key = (int(scene_id), int(channel_id), int(furniture_id))
+        records[key] = int(item_id)
 
 
 @contextmanager
@@ -58,6 +59,17 @@ def get_details(session, furniture_id):
     if item_id:
         return FurnitureDetailsInfo(furniture_id=furniture_id, furniture_item_id=item_id)
     return None
+
+
+def placed_furnitures(session):
+    """公共家具拿起时保留原记录用于重启返还，但不再作为落地家具展示或使用。"""
+    players = scene_data.get_scene_sessions(session.scene_id, session.channel_id)
+    if not any(player is session for player in players):
+        players.append(session)
+    held = {(player.player_id, player.scene_player.status.value1) for player in players
+            if player.scene_player.status.id == 7001}
+    return [row for row in db.get_furniture(session.scene_id, session.channel_id)
+            if (row[2], row[3]) not in held]
 
 
 def save_placement(session, details, pack):
@@ -120,23 +132,47 @@ def notify_removed(session, details):
 
 def untrack(session, scene_id, channel_id, furniture_id):
     lock = getattr(session, "temp_furniture_lock", None)
-    with (lock if lock is not None else nullcontext()):
+    with db.player_scope(session.player_id), (lock if lock is not None else nullcontext()):
         records = getattr(session, "temp_furnitures", None)
-        if not records:
-            return
-        records.pop((int(scene_id), int(channel_id), int(furniture_id)), None)
+        if records:
+            records.pop((int(scene_id), int(channel_id), int(furniture_id)), None)
 
 
 def untrack_location(session, scene_id, channel_id):
     lock = getattr(session, "temp_furniture_lock", None)
-    with (lock if lock is not None else nullcontext()):
+    with db.player_scope(session.player_id), (lock if lock is not None else nullcontext()):
         records = getattr(session, "temp_furnitures", None)
-        if not records:
-            return
         location = (int(scene_id), int(channel_id))
-        for key in tuple(records):
-            if key[:2] == location:
-                del records[key]
+        if records:
+            for key in tuple(records):
+                if key[:2] == location:
+                    del records[key]
+
+
+def _saved_records(player_id):
+    records = {}
+    for scene_id, channel_id, _owner, furniture_id, blob in db.get_player_furnitures(player_id):
+        if (scene_id, channel_id) != (9999, player_id):
+            detail = FurnitureDetailsInfo.FromString(blob)
+            records[(scene_id, channel_id, furniture_id)] = detail.furniture_item_id
+    return records
+
+
+def _refund_records(player_id, records, pack):
+    """调用方持玩家锁；删除场景记录，同一实例仅归还一次。"""
+    db.delete_tracked_furnitures(player_id, records)
+    for item_id in records.values():
+        item_mgr.grant_single_item(player_id, item_id, pack_notice=pack)
+
+
+def recover_saved():
+    """启动、尚无在线会话时，用原有家具表归还上次进程遗留的公共家具。"""
+    players = db.db.execute(
+        "SELECT DISTINCT player_id FROM furnitures WHERE scene_id<>9999 OR channel_id<>player_id"
+    ).fetchall()
+    for (player_id,) in players:
+        with db.player_scope(player_id):
+            _refund_records(player_id, _saved_records(player_id), None)
 
 
 def reclaim(session):
@@ -153,20 +189,17 @@ def _reclaim(session):
         session.pending_furniture = None
         if session.scene_player.status.id == 7001:
             session.scene_player.ClearField("status")
-        records = getattr(session, "temp_furnitures", None)
+        tracked = getattr(session, "temp_furnitures", None)
+        # 只回收该连接登记的实例；顶号后的旧连接稍后 close 不能碰新连接的摆放。
+        records = dict(tracked) if tracked else {}
         if not records:
             return
-        db.delete_tracked_furnitures(session.player_id, records)
-        for key, item_id in tuple(records.items()):
+        _refund_records(session.player_id, records, pack)
+        for key, item_id in records.items():
             scene_id, channel_id, furniture_id = key
-            detail = item_mgr.grant_single_item(
-                session.player_id,
-                item_id,
-                num=1,
-                pack_notice=pack,
-            )
-            removed.append((scene_id, channel_id, furniture_id, detail.main_item.item_id))
-            del records[key]
+            removed.append((scene_id, channel_id, furniture_id, item_id))
+        if tracked:
+            tracked.clear()
 
     for scene_id, channel_id, furniture_id, item_id in removed:
         notice = SceneGardenFurnitureRemoveNotice(status=StatusCode.StatusCode_OK)

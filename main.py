@@ -11,6 +11,7 @@ import network.remote_link as remote_link
 import utils.res_loader as res_loader
 import utils.cmd as cmd
 import utils.db as db
+from server import furniture_state
 from utils import command_runtime
 
 logging.basicConfig(
@@ -58,6 +59,7 @@ def main():
 
     res_loader.init()
     db.init()
+    furniture_state.recover_saved()
     stop_event = cmd.start()
 
     http_thread = threading.Thread(target=http_server.start, daemon=True)

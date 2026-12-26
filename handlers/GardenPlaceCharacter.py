@@ -113,7 +113,8 @@ class Handler(PacketHandler):
                     session.player_id,
                     -req.furniture_id,
                 )
-                if not furniture_row:
+                holding = session.scene_player.status
+                if not furniture_row or (holding.id == 7001 and holding.value1 == -req.furniture_id):
                     rsp.status = StatusCode.StatusCode_FURNITURE_NOT_EXIST
                     session.send(MsgId.GardenPlaceCharacterRsp, rsp, packet_id)
                     return

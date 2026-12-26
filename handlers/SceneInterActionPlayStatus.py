@@ -86,12 +86,6 @@ class Handler(PacketHandler):
                             rsp.status = StatusCode.StatusCode_BAD_REQ
                             session.send(MsgId.SceneInterActionPlayStatusRsp, rsp, packet_id)
                             return
-                        db.del_furniture(
-                            session.scene_id,
-                            session.channel_id,
-                            session.player_id,
-                            req.action_status.value1,
-                        )
                         furniture_state.track(
                             session,
                             session.scene_id,
@@ -99,6 +93,14 @@ class Handler(PacketHandler):
                             req.action_status.value1,
                             details.furniture_item_id,
                         )
+                        # 公共家具保留原记录，异常重启仍可按已扣库存的实例返还。
+                        if not furniture_state.is_temporary_location(session):
+                            db.del_furniture(
+                                session.scene_id,
+                                session.channel_id,
+                                session.player_id,
+                                req.action_status.value1,
+                            )
                 if req.push_type == InterActionPushType.RemovingStatus:
                     if req.action_status.value2:
                         tmp = FurnitureDetailsInfo()

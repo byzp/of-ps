@@ -7,6 +7,7 @@ from config import Config
 from proto.net_pb2 import PlayerLoginReq, PlayerLoginRsp, StatusCode
 import utils.db as db
 import server.scene_data as scene_data
+from server import furniture_state
 from utils import achieve_track, tutorial_state
 
 
@@ -51,6 +52,7 @@ class Handler(PacketHandler):
 
         # 昵称在网页注册或首次登录时就已设置，不能作为教程完成标记。
         # TutorialReq(9) 完成初始空间并解锁功能；此前每次重登都继续教学。
+        furniture_state.reclaim(session)
         if not Config.SKIP_QUESTS and db.get_tutorial_count(player_id, 9) == 0:
             session.scene_id = Config.TUTORIAL_SCENE_ID
             session.channel_id = player_id
