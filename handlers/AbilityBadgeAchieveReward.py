@@ -33,6 +33,7 @@ class Handler(PacketHandler):
 
         rsp = AbilityBadgeAchieveRewardRsp()
 
+        achieve_track.sync_scoped_progress(session, req.achieve_ids)
         reward_list = []
         for achieve_id in req.achieve_ids:
             # achieve_id -> 所属 stone_reward_quest_data.i_d -> stone_area_data.item_i_d

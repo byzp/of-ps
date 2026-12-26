@@ -14,7 +14,7 @@ from proto.net_pb2 import (
 import utils.db as db
 from utils.res_loader import find_row
 from utils.reward_resolver import resolve_reward
-from utils import item_mgr
+from utils import item_mgr, scene_progress
 
 """
 # 谜题状态更新 1323 1324
@@ -34,7 +34,7 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_BAD_REQ
 
         cfg = find_row("Riddle", "riddle", req.riddle_id)
-        if cfg is None:
+        if cfg is None or req.riddle_id not in scene_progress.riddle_ids(session.scene_id):
             session.send(MsgId.RiddleStateUpdateRsp, rsp, packet_id)
             return
 
@@ -68,7 +68,7 @@ class Handler(PacketHandler):
             rsp.dynamic_treasure_box_base_info.index = index
 
         db.mark_riddle_complete(session.player_id, req.riddle_id)
-        _at.report(session, "riddle_done")
+        _at.report(session, "riddle_done", match=req.riddle_id, first=first)
         _at.refresh_degree(session)
         session.send(MsgId.RiddleStateUpdateRsp, rsp, packet_id)
         if not pool_id or is_box:

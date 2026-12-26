@@ -11,6 +11,7 @@ from network.msg_id import MsgId
 from proto.net_pb2 import AreaAchieveListReq, AreaAchieveListRsp, StatusCode
 
 from utils.res_loader import res
+from utils import achieve_track
 
 """
 # 区域成就列表 1907 1908
@@ -104,6 +105,7 @@ class Handler(PacketHandler):
             if cid:
                 cond_ids.append(cid)
 
+        achieve_track.sync_challenge_progress(session, cond_ids)
         for cid in cond_ids:
             a = PbAchieve()
             a.achieve_id = cid

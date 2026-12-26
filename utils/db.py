@@ -2854,6 +2854,12 @@ def clear_flag_battle(player_id, battle_id):
     _delete("flag_battles", {"player_id": player_id, "battle_id": battle_id})
 
 
+def get_completed_riddles(player_id):
+    return {row[0] for row in _rows(
+        "riddle_progress", ("riddle_id",), {"player_id": player_id, "completed": 1}
+    )}
+
+
 def has_riddle_complete(player_id, riddle_id):
     return bool(
         _rows(

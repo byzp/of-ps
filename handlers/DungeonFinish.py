@@ -54,12 +54,12 @@ class Handler(PacketHandler):
                     teams = [(dg.char1, dg.char2, dg.char3)]
                 for team in teams:
                     achieve_track.report(session, "battle_finish", team=team)
+                dungeon_state.save(session, dg)
                 achieve_track.report(
                     session,
                     "dungeon_finish",
                     match=dg.dungeon_id,
                     mission_type=mission_type,
                 )
-                dungeon_state.save(session, dg)
                 flag_state.unlock_world_level_challenges(session)
             session.send(MsgId.DungeonFinishRsp, rsp, packet_id)

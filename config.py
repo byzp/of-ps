@@ -802,9 +802,9 @@ class Config:
             ("add", 45, None, None),
             ("add", 115, None, None),
         ),
-        "race_done": (("add", 18, None, None), ("scoped", 101, None, None)),
-        "world_challenge_done": (("add", 19, None, None), ("scoped", 102, None, None)),
-        "riddle_done": (("scoped", 105, None, None), ("add", 118, None, None)),
+        # 地标18/19按关联点位同步；101/102按地图累计，105仅统计异变空间。
+        "race_done": (),
+        "riddle_done": (("add", 118, None, None),),
         "scene_enter": (("add", 39, None, None),),
         "channel_switch": (("add", 156, None, None),),
         "character_break": (("add", 90, None, None), ("add", 134, None, None)),

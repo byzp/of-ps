@@ -4,6 +4,7 @@ handler 只上报事件名，条件类型与计数规则由本模块和 Config �
 """
 
 from config import Config
+from collections import Counter
 import json
 import logging
 import threading
@@ -15,13 +16,16 @@ from proto.net_pb2 import (
     Achieve as PbAchieve,
     AchieveFinishNotice,
     AchieveNotice,
+    BattleState,
     Character as PbChar,
+    ChallengeData,
+    DungeonData,
     FinishAchieveInfo,
     LifeBaseInfo,
     StatusCode,
 )
 from utils import quest_track as _quest_track
-from utils import activity_state, flag_state, scene_progress
+from utils import activity_state, area_state, flag_state, scene_progress
 from utils.refresh import day_index
 from utils.res_loader import res, table_rows
 
@@ -541,8 +545,86 @@ def _finish_scoped_split(session, ctype, world, scene, wcnt, scnt):
 
 
 Config.ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX.update(
-    {ctype: f"m{ctype}" for ctype in (101, 102, 103, 105, 106, 107, 108, 109, 110, 111)}
+    {ctype: f"m{ctype}" for ctype in (103, 106, 107, 108, 109, 110, 111)}
 )
+
+
+_CHALLENGE_RUN_METRICS = {101: "challenge_runs", 102: "riddle_runs"}
+
+
+def _challenge_runs(player_id, ctype, scene_id):
+    """旧限时挑战曾分在m101/m102，解谜在m105；世界1须扣除扩展地图。"""
+    old_metrics = ("m101", "m102") if ctype == 101 else ("m105",)
+    legacy = sum(db.get_scope_count(player_id, metric, scene_id) for metric in old_metrics)
+    if scene_id == 1:
+        legacy -= sum(db.get_scope_count(player_id, metric, sid)
+                      for metric in old_metrics for sid in (1001, 1002, 1003))
+    return max(0, legacy, db.get_scope_count(player_id, _CHALLENGE_RUN_METRICS[ctype], scene_id))
+
+
+def _challenge_counts(player_id):
+    """地标按唯一点位统计；地图挑战累计可重玩次数，异变空间读取通关次数。"""
+    result = {ctype: Counter() for ctype in (18, 19, 101, 102, 105)}
+    riddles = db.get_completed_riddles(player_id)
+    result[130] = Counter({riddle_id: 1 for riddle_id in riddles})
+    riddle_scenes = scene_progress.riddle_scenes()
+    scenes = {row["i_d"] for row in table_rows("Area", "area_data")
+              if isinstance(row, dict) and row.get("i_d")}
+    scenes.update(row["scene_i_d"] for row in table_rows("Challenge", "challenge")
+                  if isinstance(row, dict) and row.get("scene_i_d"))
+    for scene_id in scenes:
+        valid = scene_progress.challenge_ids(scene_id)
+        challenges = {challenge.challenge_id
+                      for blob in db.get_challenge(player_id, scene_id)
+                      for challenge in (ChallengeData.FromString(blob),)
+                      if challenge.state == BattleState.Finish and challenge.challenge_id in valid}
+        completed_riddles = riddles & riddle_scenes.get(scene_id, set())
+        for ctype, point_type, completed in (
+            (18, "challenge", challenges), (19, "riddle", completed_riddles)
+        ):
+            for area_id, points in area_state.point_ids(scene_id, point_type).items():
+                result[ctype][area_id] = max(result[ctype][area_id], len(points & completed))
+        for ctype, completed in ((101, challenges), (102, completed_riddles)):
+            result[ctype][scene_id] = max(
+                len(completed), _challenge_runs(player_id, ctype, scene_id)
+            )
+    dungeon_configs = {row["i_d"]: row for row in table_rows("Dungeon", "dungeon")
+                       if isinstance(row, dict) and row.get("i_d")}
+    for dungeon_id, blob in db.get_dungeon(player_id).items():
+        cfg = dungeon_configs.get(dungeon_id)
+        if cfg and cfg.get("new_mission_type") == 5 and cfg.get("world_i_d"):
+            result[105][cfg["world_i_d"]] += DungeonData.FromString(blob).finish_times
+    return result
+
+
+def sync_challenge_progress(session, achieve_ids=None, *, event=None, first=False):
+    """用实际完成记录修复串计/漏计；重复挑战次数使用独立的地图计数器。"""
+    wanted = set(achieve_ids) if achieve_ids is not None else None
+    if wanted is not None and not any(aid in wanted for ctype in (18, 19, 101, 102, 105, 130)
+                                      for aid, _param, _target in _index().get(ctype) or ()):
+        return
+    counts = _challenge_counts(session.player_id)
+    if event in ("race_done", "riddle_done"):
+        ctype = 101 if event == "race_done" else 102
+        scene_id = session.scene_id
+        metric = _CHALLENGE_RUN_METRICS[ctype]
+        count = max(_challenge_runs(session.player_id, ctype, scene_id),
+                    counts[ctype][scene_id] - int(first)) + 1
+        db.set_scope_count(session.player_id, metric, scene_id, count)
+        counts[ctype][scene_id] = count
+    with batch(session):
+        for ctype, scoped in counts.items():
+            for aid, param, target in _index().get(ctype) or ():
+                if wanted is not None and aid not in wanted:
+                    continue
+                count = scoped[param[0]] if param else sum(scoped.values())
+                value = min(count, target)
+                if value < target and db.has_achievement_complete(session.player_id, aid):
+                    db.clear_achievement_complete(session.player_id, aid)
+                if value != progress(session.player_id, aid):
+                    _write(session, session.player_id, aid, value)
+                if value >= target:
+                    _finish_once(session, session.player_id, aid)
 
 
 def sync_scoped_progress(session, achieve_ids=None):
@@ -552,6 +634,7 @@ def sync_scoped_progress(session, achieve_ids=None):
     """
     wanted = set(achieve_ids) if achieve_ids is not None else None
     with batch(session):
+        sync_challenge_progress(session, wanted)
         pid = session.player_id
         for ctype, prefix in Config.ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX.items():
             for aid, param, target in _index().get(ctype) or ():
@@ -785,6 +868,8 @@ def _report_ops(session, event, *, match=None, amount=1, **fields):
     族里的全部"讨伐[该怪]"成就，并同步86/106；秘境41/42由dungeon_kill计数。
     match 为事件携带的对象 id(怪物/物品/节点/场景等), amount 为增量。
     """
+    if event in ("race_done", "riddle_done"):
+        sync_challenge_progress(session, event=event, first=fields.get("first", False))
     if event == "talk":
         add(session, 37, amount, match=match)
         add(session, 40, amount, match=match)
@@ -860,6 +945,7 @@ def _report_ops(session, event, *, match=None, amount=1, **fields):
         # 条件33的 param 不是怪物 id，而是 Monster.new_tag=3(BOSS)。
         add(session, 33, amount, match=3)
     if event == "dungeon_finish":
+        sync_challenge_progress(session)
         mission_type = fields.get("mission_type")
         if mission_type == 5:
             add(session, 116)

@@ -4,24 +4,38 @@ from collections import Counter
 
 from config import Config
 from proto.net_pb2 import AreaData, BattleState, ChallengeData, EMissionType
-from utils import collection_state, db
+from utils import area_state, collection_state, db
 from utils.res_loader import table_rows
 
 
 def riddle_ids(scene_id):
-    """解谜没有scene_i_d字段，按区域关联表确定所属地图。"""
-    relations = {r["i_d"]: r for r in table_rows("Area", "area_relation_data")
-                 if isinstance(r, dict) and r.get("i_d")}
-    result = set()
-    for scene in table_rows("Area", "area_data"):
-        if not isinstance(scene, dict) or scene.get("i_d") != scene_id:
+    return riddle_scenes().get(scene_id, set())
+
+
+def riddle_scenes():
+    """优先按区域关联表归属；漏关联点位由资源名的场景编号补足。"""
+    result = {scene["i_d"]: set().union(*area_state.point_ids(scene["i_d"], "riddle").values())
+              for scene in table_rows("Area", "area_data")
+              if isinstance(scene, dict) and scene.get("i_d")}
+    linked = set().union(*result.values())
+    for row in table_rows("Riddle", "riddle"):
+        if not isinstance(row, dict) or not row.get("i_d") or row["i_d"] in linked:
             continue
-        for area in scene.get("area_data_group") or ():
-            relation = relations.get(area.get("relevance_pool_i_d"), {})
-            for entry in relation.get("area_relation_data_group") or ():
-                if entry.get("riddle_i_d"):
-                    result.add(entry["riddle_i_d"])
+        asset = row.get("asset_full_name")
+        if not isinstance(asset, str):
+            continue
+        # Riddle..._4001 属于场景4；..._1001001 属于场景1001。
+        suffix = asset.rsplit("_", 1)[-1]
+        if suffix.isdecimal():
+            result.setdefault(int(suffix) // 1000, set()).add(row["i_d"])
     return result
+
+
+def challenge_ids(scene_id):
+    """全部 Challenge 类型都属于限时挑战，地图归属由配置决定。"""
+    return {row["i_d"] for row in table_rows("Challenge", "challenge")
+            if isinstance(row, dict) and row.get("i_d")
+            and row.get("scene_i_d") == scene_id}
 
 
 def counts(player_id, scene_id):
@@ -39,7 +53,10 @@ def counts(player_id, scene_id):
     done[12] = sum(area.area_state == AreaData.Unlock for area in areas)
     challenges = [ChallengeData.FromString(blob)
                   for blob in db.get_challenge(player_id, scene_id)]
-    done[14] = sum(challenge.state == BattleState.Finish for challenge in challenges)
+    valid_challenges = challenge_ids(scene_id)
+    done[14] = len({challenge.challenge_id for challenge in challenges
+                    if challenge.state == BattleState.Finish
+                    and challenge.challenge_id in valid_challenges})
     scenic = set()
     for flag in table_rows("Flag", "flag"):
         if not isinstance(flag, dict) or flag.get("scene_i_d") != scene_id:
@@ -50,7 +67,7 @@ def counts(player_id, scene_id):
                 if battle_id and db.has_flag_battle(player_id, battle_id):
                     scenic.add(battle_id)
     done[0] = len(scenic)
-    done[15] = sum(db.has_riddle_complete(player_id, rid) for rid in riddle_ids(scene_id))
+    done[15] = len(db.get_completed_riddles(player_id) & riddle_ids(scene_id))
     return {entry.get("new_progress_type", 0):
             min(done[entry.get("new_progress_type", 0)], entry.get("total", 0))
             for entry in configured.get("scene_progress_info") or ()}

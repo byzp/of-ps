@@ -39,6 +39,7 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.AreaLevelUpRsp, rsp, packet_id)
             return
+        achieve_track.sync_challenge_progress(session)
         for mission in missions:
             cid = mission.get("achieve_condition_i_d") if isinstance(mission, dict) else None
             target = achieve_track.target_of(cid) if cid else None

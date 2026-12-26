@@ -3,7 +3,7 @@
 from config import Config
 from proto.net_pb2 import AreaData
 from utils import item_mgr
-from utils.res_loader import find_row
+from utils.res_loader import find_row, table_rows
 from utils.reward_resolver import resolve_reward
 
 
@@ -22,6 +22,31 @@ def missions(level):
     pool = find_row("Area", "area_mission_data", level.get("mission_pool_i_d"))
     entries = pool.get("area_mission_data_group") if pool else None
     return entries if isinstance(entries, (list, tuple)) else ()
+
+
+def point_ids(scene_id, point_type):
+    """按区域关联表返回各地标的挑战或解谜点位，不把场景 ID 当作区域 ID。"""
+    scenes = {row["i_d"]: row for row in table_rows("Area", "area_data")
+              if isinstance(row, dict) and row.get("i_d")}
+    relations = {row["i_d"]: row for row in table_rows("Area", "area_relation_data")
+                 if isinstance(row, dict) and row.get("i_d")}
+    scene = scenes.get(scene_id)
+    entries = scene.get("area_data_group") if scene else None
+    if not isinstance(entries, (list, tuple)):
+        return {}
+    result = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("area_i_d"):
+            continue
+        relation = relations.get(entry.get("relevance_pool_i_d"))
+        points = relation.get("area_relation_data_group") if relation else None
+        if not isinstance(points, (list, tuple)):
+            continue
+        result[entry["area_i_d"]] = {
+            point[point_type + "_i_d"] for point in points
+            if isinstance(point, dict) and point.get(point_type + "_i_d")
+        }
+    return result
 
 
 def rewards(area_id, level, player_level=0):

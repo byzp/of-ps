@@ -12,14 +12,15 @@ from utils import achieve_track, activity_state, refresh
 from utils.activity_state import template_id, bp_claim_key, send_reward_notice
 
 
-def _quest_exp(bp_id, achieve_id):
+def _quests(bp_id):
     """任务经验查 BattlePass.battle_pass_queset.battle_pass_queset_item
     ({achieve_i_d, exp}); 优先在该战令的 day/week/season 任务组
     (battle_pass.day_quest_i_d/week_quest_i_d/season_quest_i_d)中找,
     只允许领取该模板的任务。"""
     bp = find_row("BattlePass", "battle_pass", template_id(bp_id))
     if bp is None:
-        return None
+        return {}
+    quests = {}
     group_ids = {bp.get(key) for key in ("day_quest_i_d", "week_quest_i_d", "season_quest_i_d")}
     for group in table_rows("BattlePass", "battle_pass_queset"):
         if not isinstance(group, dict) or group.get("i_d") not in group_ids:
@@ -28,9 +29,9 @@ def _quest_exp(bp_id, achieve_id):
         if not isinstance(items, (list, tuple)):
             continue
         for item in items:
-            if isinstance(item, dict) and item.get("achieve_i_d") == achieve_id:
-                return int(item.get("exp", 0))
-    return None
+            if isinstance(item, dict) and item.get("achieve_i_d"):
+                quests[item["achieve_i_d"]] = int(item.get("exp", 0))
+    return quests
 
 
 @packet_handler(MsgId.GetActivityBattlePassQuestRewardReq)
@@ -48,31 +49,39 @@ class Handler(PacketHandler):
             session.send(MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id)
             return
 
-        add_exp = _quest_exp(req.activity_battle_pass_id, req.achieve_id)
-        if add_exp is None:
+        quests = _quests(req.activity_battle_pass_id)
+        if not quests or (req.achieve_id and req.achieve_id not in quests):
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(
                 MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id
             )  # 2135,2136
             return
 
-        target = achieve_track.target_of(req.achieve_id)
-        if target is None or activity_state.condition_progress(session.player_id, req.achieve_id) < target:
-            rsp.status = StatusCode.StatusCode_Quest_Not_Finish
+        if not db._bp_level_exps(req.activity_battle_pass_id):
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id)
             return
 
-        if not db.try_claim(
-            session.player_id,
-            "bp_quest_reward",
-            bp_claim_key(req.activity_battle_pass_id, req.achieve_id),
-        ):
-            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
-            session.send(
-                MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id
-            )  # 2135,2136
-            return
+        # achieve_id=0 是客户端的一键领取，逐条过滤未完成、已领取任务。
+        add_exp = 0
+        for achieve_id in (req.achieve_id,) if req.achieve_id else quests:
+            target = achieve_track.target_of(achieve_id)
+            if target is None or activity_state.condition_progress(session.player_id, achieve_id) < target:
+                if req.achieve_id:
+                    rsp.status = StatusCode.StatusCode_Quest_Not_Finish
+                continue
+            if not db.try_claim(
+                session.player_id, "bp_quest_reward",
+                bp_claim_key(req.activity_battle_pass_id, achieve_id),
+            ):
+                if req.achieve_id:
+                    rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+                continue
+            add_exp += quests[achieve_id]
 
+        if rsp.status != StatusCode.StatusCode_OK:
+            session.send(MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id)
+            return
         lv, total, cur = db.bp_add_exp(
             session.player_id, req.activity_battle_pass_id, add_exp
         )
