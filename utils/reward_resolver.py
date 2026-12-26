@@ -87,7 +87,9 @@ def resolve_drop(reward_id, world_level=0, player_level=0):
 
 
 def resolve_world_reward(reward_id, world_level=0, player_level=0):
-    """解析 world_level_pool 入口的奖励 id, 按世界等级选池 -> [(item_id, count)]
+    """解析 world_level_pool -> reward_pool -> reward_item_pool。
+
+    按世界等级选池，返回 [(item_id, count)]；兼容直接指向物品池的配置。
     组内条目 world_level 缺省为 0(通用); 优先取等于当前世界等级的条目, 否则取通用条目。"""
     if not reward_id or reward_id == Config.NONE_REWARD:
         return []
@@ -100,5 +102,5 @@ def resolve_world_reward(reward_id, world_level=0, player_level=0):
         matched = [g for g in groups if not g.get("world_level", 0)]
     out = []
     for g in matched:
-        out.extend(_roll_item_pool(g.get("pool_i_d"), player_level))
+        out.extend(resolve_reward(g.get("pool_i_d"), player_level))
     return out

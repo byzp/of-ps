@@ -300,6 +300,8 @@ class Config:
     WISH_STONE_ITEM_ID = 125
     WISH_FRAGMENT_ITEM_ID = 124
     LIFE_WISH_FRAGMENT_CHANCE = 0.1
+    # 资源表未配置招募慰劳品概率；每抽独立以 10/3% 概率额外获得一个碎片。
+    GACHA_WISH_FRAGMENT_CHANCE = 10 / 3 / 100
     # 每日祈愿任务的首次开放节点及对应功能；非 skip 模式登录按持久状态恢复。
     DAILY_TASK_UNLOCK_QUEST_ID = 101011
     DAILY_TASK_UNLOCK_FUNCTION_ID = 100000045

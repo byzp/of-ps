@@ -802,13 +802,13 @@ def _daily_login_impl(session):
     add(session, 82)
 
 
-def gather(session, item_id, amount=1, gather_type=None):
-    """采集产出归因: 基础次数成就 + 世界级聚合(单动作一条消息)"""
+def gather(session, item_id, amount=1, gather_type=None, *, products=None):
+    """逐项统计产出，采集动作和世界次数只增加一次。"""
     with batch(session):
-        _gather_impl(session, item_id, amount, gather_type=gather_type)
+        _gather_impl(session, item_id, amount, gather_type=gather_type, products=products)
 
 
-def _gather_impl(session, item_id, amount=1, gather_type=None):
+def _gather_impl(session, item_id, amount=1, gather_type=None, *, products=None):
     base = int(item_id) // 100000 if item_id else 0
     basic = Config.ACHIEVE_TRACK_GATHER_ACTION_TYPE.get(gather_type)
     _fallback_basic, badge_t, sub = Config.GATHER_PREFIX.get(base, (None, None, None))
@@ -820,9 +820,13 @@ def _gather_impl(session, item_id, amount=1, gather_type=None):
         if basic == 66:
             # 赶海同时使用66和76两类条件，均按成功动作次数累计。
             add(session, 76)
-    exact_type = {202: 68, 203: 69, 204: 70, 205: 71, 206: 72}.get(base)
-    if exact_type:
-        add(session, exact_type, amount, match=item_id)
+    if products is None:
+        products = ((item_id, amount),)
+    for product_id, count in products:
+        prefix = int(product_id) // 100000 if product_id else 0
+        exact_type = {202: 68, 203: 69, 204: 70, 205: 71, 206: 72}.get(prefix)
+        if exact_type:
+            add(session, exact_type, count, match=product_id)
     if sub:
         world, scene = _scope_of(session)
         if world:
@@ -882,9 +886,13 @@ def _report_ops(session, event, *, match=None, amount=1, **fields):
             add(session, ctype, amount)
         return
     if event == "gather":
-        add(session, 28, amount, match=match)
-        gather(session, match, amount, gather_type=fields.get("wt"))
-        add(session, 67, 1, match=match)
+        products = fields.get("products")
+        if products is None:
+            products = ((match, amount),)
+        for item_id, count in products:
+            add(session, 28, count, match=item_id)
+            add(session, 67, 1, match=item_id)
+        gather(session, match, amount, gather_type=fields.get("wt"), products=products)
         ct = Config.ACHIEVE_TRACK_GATHER_CAT_SCOPED.get(fields.get("wt"))
         if ct:
             add_scoped_count(session, ct)

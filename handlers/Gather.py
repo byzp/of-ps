@@ -48,17 +48,17 @@ class Handler(PacketHandler):
                     ):
                         if gather_reward["i_d"] == info["reward"]:
                             rewards = gather_reward["gather_reward_group_info"]
-                            item_t = next(
-                                (row for row in rewards
-                                 if bool(row.get("lucky")) == req.gather_item.is_lucky),
-                                None,
-                            )
-                            if item_t is None:
-                                item_t = next((row for row in rewards if not row.get("lucky")), None)
-                            if item_t is None:
+                            if not isinstance(rewards, (list, tuple)):
+                                break
+                            products = [row for row in rewards if isinstance(row, dict)
+                                        and bool(row.get("lucky")) == req.gather_item.is_lucky]
+                            if not products:
+                                products = [row for row in rewards if isinstance(row, dict)
+                                            and not row.get("lucky")]
+                            if not products:
                                 break
                             cnt += 1
-                            lucky_cnt += int(bool(item_t.get("lucky")))
+                            lucky_cnt += int(any(row.get("lucky") for row in products))
                             gather_state.save_counts(
                                 session, gather_type, col, lucky_col, cnt, lucky_cnt
                             )
@@ -72,22 +72,26 @@ class Handler(PacketHandler):
                                 resource["scene_i_d"] if resource else session.scene_id
                             )
                             rsp.scene_gather_limit.gather_limits.add().CopyFrom(gather_limit)
-                            item_mgr.grant_single_item(
-                                session.player_id, item_t["item_i_d"], item_t["count"],
-                                rsp_items=rsp.items, pack_notice=rsp1, session=session,
-                            )
-                            db.add_life_craft_count(session.player_id, 6, item_t["item_i_d"], item_t["count"])
+                            for item_t in products:
+                                item_mgr.grant_single_item(
+                                    session.player_id, item_t["item_i_d"], item_t["count"],
+                                    rsp_items=rsp.items, pack_notice=rsp1, session=session,
+                                )
+                                db.add_life_craft_count(session.player_id, 6, item_t["item_i_d"], item_t["count"])
                             life_rewards.grant_success_bonus(
-                                session, item_t["count"], pack_notice=rsp1, rsp_items=rsp.items,
+                                session, sum(row["count"] for row in products),
+                                pack_notice=rsp1, rsp_items=rsp.items,
                             )
                             session.send(MsgId.GatherRsp, rsp, packet_id)
-                            make_Achieve(session, item_t["item_i_d"])
+                            for item_t in products:
+                                make_Achieve(session, item_t["item_i_d"])
                             achieve_track.report(
                                 session,
                                 "gather",
-                                match=item_t["item_i_d"],
-                                amount=item_t.get("count", 1),
+                                match=products[0]["item_i_d"],
+                                amount=products[0]["count"],
                                 wt=int(info.get("new_weapon_type", 0)),
+                                products=[(row["item_i_d"], row["count"]) for row in products],
                             )
                             session.send(MsgId.PackNotice, rsp1, 0)
                             return

@@ -1,3 +1,5 @@
+import random
+
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -142,6 +144,16 @@ class Handler(PacketHandler):
                 # 沿用教程首抽原有回包：品质及附赠填完后再同步完整角色。
                 pack.items.add().CopyFrom(item)
             db.add_gacha_record(session.player_id, req.gacha_id, reward)
+
+        chance = Config.GACHA_WISH_FRAGMENT_CHANCE
+        if chance > 0:
+            fragments = sum(random.random() < chance for _ in range(draw_count))
+            if fragments:
+                # 单抽的副产物槽位仅有两个；慰劳品通过背包通知同步。
+                item_mgr.grant_items(
+                    session.player_id, [(Config.WISH_FRAGMENT_ITEM_ID, fragments)],
+                    pack_notice=pack, session=session,
+                )
 
         # 客户端的标记列表会按类型、品质排序，逐个揭晓却读取回包原序。
         # 在记录实际抽取顺序后统一展示顺序，避免金色标记对应到普通物品。
