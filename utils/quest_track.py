@@ -8,20 +8,39 @@ import utils.db as db
 from network.msg_id import MsgId
 from proto.net_pb2 import (
     DailyTaskUpdateNotice,
+    EQuestType,
     PackNotice,
     Quest,
     QuestNotice,
     QuestStatus,
     StatusCode,
 )
-from utils import achieve_track, flag_state, item_mgr, refresh, activity_state, event_quests, part_time_quests
+from utils import achieve_track, flag_state, item_mgr, mail_rewards, refresh, activity_state, event_quests, part_time_quests
 from utils import pb_create
-from utils.res_loader import res
+from utils.res_loader import find_row, res, table_rows
 from utils.reward_resolver import resolve_reward
 
 # achieve_condition_i_d -> [(quest_id, need), ...]
 _COND_QUESTS = None
 _DAILY_CONDITIONS = None
+
+
+def extra_quest_gate(quest_id):
+    """外传链的每一环共用章节入口的开启条件。"""
+    quest = find_row("Quest", "quest", quest_id)
+    if quest is None:
+        return None
+    head_id = quest.get("quest_group") or quest_id
+    for chapter in table_rows("Story", "extra_chapter"):
+        if not isinstance(chapter, dict):
+            continue
+        entries = chapter.get("extra_quest")
+        if not isinstance(entries, (list, tuple)):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("quest_i_d") == head_id:
+                return entry
+    return None
 
 
 def event_condition_active(player_id, achieve_id):
@@ -271,8 +290,14 @@ def _advance_into(session, achieve_id, notice, pack_notice, pending):
                 == quest_rows[pos].get("quest_group")
             ):
                 _start_into(session, quest_rows[pos + 1]["i_d"], notice, pending)
+            else:
+                mail_rewards.story_reward(session, quest_cfg.get("quest_group") or qid)
             # 类型136按任务真正进入 Finish 计数，而不是按客户端是否随后领取奖励计数。
             achieve_track.report(session, "quest_complete", match=qid)
+            if quest_cfg.get("new_type") == EQuestType.EQuestType_DailyQuest:
+                achieve_track.report(session, "part_time_complete")
+            elif quest_cfg.get("new_type") == EQuestType.EQuestType_RandomEventQuest:
+                achieve_track.report(session, "wish_quest_complete")
             if qid == Config.DAILY_TASK_UNLOCK_QUEST_ID:
                 start_daily_tasks(session, notice, pending)
             if not event_quests.is_event(qid):

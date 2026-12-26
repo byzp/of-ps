@@ -15,7 +15,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils.res_loader import res
-from utils import achieve_track, event_quests, item_mgr, part_time_quests
+from utils import achieve_track, event_quests, item_mgr, mail_rewards, part_time_quests
 from utils.reward_resolver import resolve_reward
 
 
@@ -70,22 +70,6 @@ def _quest_conditions(quest_cfg):
                     out.append(aid)
             break
     return out
-
-
-_extra_gate = None
-
-
-def _extra_gate_cfg(quest_id):
-    """extra_chapter 支线开启条件: {quest_i_d: extra_quest条目}(懒加载)。"""
-    global _extra_gate
-    if _extra_gate is None:
-        gate = {}
-        for c in res["Story"]["extra_chapter"]["datas"]:
-            for e in c.get("extra_quest", ()) or ():
-                if e.get("quest_i_d"):
-                    gate[e["quest_i_d"]] = e
-        _extra_gate = gate
-    return _extra_gate.get(quest_id)
 
 
 """
@@ -183,6 +167,7 @@ class Handler(PacketHandler):
                     pack_notice=notice,
                     session=session,
                 )
+                mail_rewards.story_reward(session, quest_i_d)
                 session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
                 if len(notice.items):
                     session.send(MsgId.PackNotice, notice, 0)
@@ -226,7 +211,7 @@ class Handler(PacketHandler):
 
         # ---- 支线开启门禁(extra_chapter): 需前置任务 quest_unlock 已完成,
         # 且玩家等级 >= lv_unlock, 否则不允许领取/完成 ----
-        gate = _extra_gate_cfg(req.quest_id)
+        gate = _qt.extra_quest_gate(req.quest_id)
         if gate:
             if level < int(gate.get("lv_unlock") or 1):
                 rsp.status = StatusCode.StatusCode_FAIL
@@ -243,6 +228,15 @@ class Handler(PacketHandler):
         limit = quest_cfg.get("limit_num", 0)
         if task_service is None and limit and quest.complete_count >= limit:
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+            rsp.quest.CopyFrom(quest)
+            session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
+            return
+
+        if quest_cfg.get("new_type") in (7, 9) and (
+            not quest_b or quest.status != QuestStatus.QuestStatus_Completed
+            or (gate and not _qt.is_completed_live(session.player_id, gate["quest_i_d"]))
+        ):
+            rsp.status = StatusCode.StatusCode_Quest_Not_Finish
             rsp.quest.CopyFrom(quest)
             session.send(MsgId.ClaimQuestRewardRsp, rsp, packet_id)
             return

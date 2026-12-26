@@ -117,8 +117,11 @@ class Config:
         100000006,
         100000021,
     )
-    # 教学对话完成时通过邮件发放首张映像：对话ID -> (邮件模板, 物品)。
-    TUTORIAL_TALK_MAIL_REWARDS = {1000981: (14, ((11200, 1),))}
+    # 剧情附赠映像奖池是 Story.reward + 1000，通过邮件发放。
+    STORY_EXTRA_REWARD_OFFSET = 1000
+    STORY_REWARD_MAIL_MODEL = 14
+    # 教学对话与剧情结算共用奖池去重，避免首张映像发放两次。
+    TUTORIAL_TALK_MAIL_REWARDS = {1000981: (14, 2011108)}
     # 教程场景宝箱只掉金币。
     TUTORIAL_BOX_COIN_ID = 101
     TUTORIAL_BOX_COIN_NUM = 100
@@ -152,6 +155,8 @@ class Config:
     WEATHER_RAIN_HOURS = 2
     # 区域装置首次激活奖励：初始空间的 101 不发放，开放世界装置均发放。
     AREA_UNLOCK_REWARDS = ((1, 300), (102, 10), (101, 1000))
+    AREA_REWARD_POOL_BASE = 300000
+    AREA_REWARD_REGIONS = {1001: 51, 1002: 52, 1003: 53}
 
     # 角色、装备与掉落等级
     # 角色升级允许消耗的经验道具物品 ID。
@@ -293,6 +298,8 @@ class Config:
     GACHA_FASHION_WISH_RATE_STEP = resources.ResourceValue(resources.fashion_wish_rate, 1)
     GACHA_FASHION_WISH_STEP_DRAWS = resources.ResourceValue(resources.table_int, "Gacha", "info", 4000, "method2_count")
     WISH_STONE_ITEM_ID = 125
+    WISH_FRAGMENT_ITEM_ID = 124
+    LIFE_WISH_FRAGMENT_CHANCE = 0.1
     # 每日祈愿任务的首次开放节点及对应功能；非 skip 模式登录按持久状态恢复。
     DAILY_TASK_UNLOCK_QUEST_ID = 101011
     DAILY_TASK_UNLOCK_FUNCTION_ID = 100000045
@@ -327,6 +334,7 @@ class Config:
     INTERVAL_FIXED_REWARDS = ((1, 100), (101, 1000))
     # 女装之魂（1天）20%概率一个，招募券10%概率一张，分别判定。
     INTERVAL_RANDOM_REWARDS = ((481, 1, 0.2), (104, 1, 0.1))
+    INTERVAL_REWARD_MAIL_MODEL = 6
 
     # 采集、生活与宠物
     # 采集钥匙对应的资源岛副本；TeleportKey表只提供场景解锁条件，
@@ -847,8 +855,9 @@ class Config:
         "new_friend": (("add", 177, None, None),),
         "recall_player": (("add", 185, None, None),),
         "craft_furniture_process": (("add", 50, None, None),),
-        "explore_reward": (("add", 84, None, None), ("add", 154, None, None)),
-        "explore_collect_reward": (("add", 83, None, None),),
+        "explore_reward": (("add", 83, None, None), ("add", 154, None, None)),
+        "part_time_complete": (("add", 84, None, None),),
+        "wish_quest_complete": (("add", 179, None, None),),
         "outfit_dye": (("add", 164, None, None),),
         "dungeon_rating": (("add", 58, None, None),),
         "area_unlock": (

@@ -28,7 +28,8 @@ class Handler(PacketHandler):
             # 无记录时按 AreaUnlock 惯例从 1 级开始
             rsp.area.level = 1
         rsp.area.area_id = req.area_id
-        rsp.area.area_state = AreaData.AreaState.Close
+        if rsp.area.area_state != AreaData.AreaState.Unlock:
+            rsp.area.area_state = AreaData.AreaState.Close
         db.set_area(
             session.player_id,
             session.scene_id,

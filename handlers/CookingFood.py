@@ -16,7 +16,7 @@ import utils.db as db
 import utils.life_achieve as life_achieve
 from utils import item_mgr
 from utils.res_loader import res
-from utils import achieve_track, life_effects, life_skill_store
+from utils import achieve_track, life_effects, life_rewards, life_skill_store
 
 _DARK_FOOD_ID = 5013000
 
@@ -135,6 +135,7 @@ class Handler(PacketHandler):
                 recipe=get_item_id,
                 tool=food.get("new_cook_tool_type"),
             )
+            life_rewards.grant_success_bonus(session, count, pack_notice=rsp1, rsp_items=result.result_items)
 
         else:
             # 成就: 烹饪失败

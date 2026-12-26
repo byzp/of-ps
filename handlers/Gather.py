@@ -7,7 +7,7 @@ from proto.net_pb2 import GatherReq, GatherRsp, StatusCode, PackNotice
 import utils.db as db
 from utils import dungeon_state, gather_state
 from utils.res_loader import res
-from utils import achieve_track, item_mgr
+from utils import achieve_track, item_mgr, life_rewards
 from utils.pb_create import make_Achieve
 
 
@@ -77,6 +77,9 @@ class Handler(PacketHandler):
                                 rsp_items=rsp.items, pack_notice=rsp1, session=session,
                             )
                             db.add_life_craft_count(session.player_id, 6, item_t["item_i_d"], item_t["count"])
+                            life_rewards.grant_success_bonus(
+                                session, item_t["count"], pack_notice=rsp1, rsp_items=rsp.items,
+                            )
                             session.send(MsgId.GatherRsp, rsp, packet_id)
                             make_Achieve(session, item_t["item_i_d"])
                             achieve_track.report(

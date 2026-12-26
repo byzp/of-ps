@@ -16,7 +16,7 @@ from proto.net_pb2 import (
 import utils.db as db
 import utils.life_achieve as life_achieve
 from utils.res_loader import res
-from utils import achieve_track, item_mgr, life_effects, life_skill_store
+from utils import achieve_track, item_mgr, life_effects, life_rewards, life_skill_store
 
 
 def _life_level(player_id):
@@ -113,6 +113,7 @@ class Handler(PacketHandler):
                 # 成就: 成功制作 + 制作[成品](事件层归族)
                 achieve_track.report(session, "craft_furniture", match=get_item_id)
             life_effects.finish_craft(session, result.life_type, effects, materials, result, pack)
+            life_rewards.grant_success_bonus(session, pack_notice=pack, rsp_items=result.result_items)
         session.send(MsgId.PackNotice, pack, 0)  # 1400
 
         # 增加制作熟练度并推送通知

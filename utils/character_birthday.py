@@ -58,7 +58,7 @@ def _write(player_id, character_id, config, year, now):
     rewards = []
     if config.get("item_i_d"):
         rewards.append(pb_create.make_item(config["item_i_d"], 1, player_id))
-    mail = mail_rewards._create_mail(player_id, rewards, config["i_d"], config.get("day", 0))
+    mail = mail_rewards.create_mail(player_id, rewards, config["i_d"], config.get("day", 0))
     mail.send_time = int(now)
     db.set_mail(player_id, mail.mail_id, mail.SerializeToString())
     db.try_claim(player_id, "character_birthday", key)

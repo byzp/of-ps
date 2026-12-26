@@ -10,7 +10,6 @@ from proto.net_pb2 import (
 )
 import utils.garden_state as garden_state
 import utils.db as db
-from utils import achieve_track
 
 """
 # 领取探索点收集奖励 1829 1830
@@ -62,8 +61,6 @@ class Handler(PacketHandler):
         e["collect_reward"] = True
         garden_state.set_explore(session.player_id, req.explore_id, e)
         garden_state.fill_explore_info(rsp.explore, req.explore_id, e)
-        # 类型83统计普通探索点收集奖励，活动探索不共用该成就。
-        achieve_track.report(session, "explore_collect_reward")
         session.send(MsgId.ExploreCollectRewardRsp, rsp, packet_id)  # 1829,1830
         if pack.items:
             session.send(MsgId.PackNotice, pack, 0)  # 背包变化通知

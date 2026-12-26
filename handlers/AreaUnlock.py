@@ -5,7 +5,7 @@ from config import Config
 from proto.net_pb2 import AreaUnlockReq, AreaUnlockRsp, StatusCode, AreaData, PackNotice
 
 import utils.db as db
-from utils import achieve_track, item_mgr
+from utils import achieve_track, area_state, item_mgr
 
 
 @packet_handler(MsgId.AreaUnlockReq)
@@ -16,6 +16,10 @@ class Handler(PacketHandler):
 
         rsp = AreaUnlockRsp()
         rsp.status = StatusCode.StatusCode_OK
+        if not area_state.level_group(session.scene_id, req.area_id):
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.AreaUnlockRsp, rsp, packet_id)
+            return
         # 只有状态确为 Unlock 才算重复解锁; AreaClose 会先行建 Close 行
         area_b = db.get_area(session.player_id, session.scene_id, req.area_id)
         already = False
@@ -36,9 +40,7 @@ class Handler(PacketHandler):
                 if session.scene_id != Config.TUTORIAL_SCENE_ID
                 else ()
             )
-            for item_id, count in rewards:
-                reward = rsp.area.items.add()
-                reward.CopyFrom(item_mgr.base_item(item_id, count))
+            area_state.fill_preview(rsp.area, session.scene_id)
             db.set_area(
                 session.player_id,
                 session.scene_id,

@@ -6,9 +6,9 @@ from proto.net_pb2 import (
     GetActivityBattlePassQuestRewardRsp,
     StatusCode,
 )
-from utils.res_loader import res
+from utils.res_loader import find_row, table_rows
 import utils.db as db
-from utils import refresh
+from utils import achieve_track, activity_state, refresh
 from utils.activity_state import template_id, bp_claim_key, send_reward_notice
 
 
@@ -16,29 +16,20 @@ def _quest_exp(bp_id, achieve_id):
     """任务经验查 BattlePass.battle_pass_queset.battle_pass_queset_item
     ({achieve_i_d, exp}); 优先在该战令的 day/week/season 任务组
     (battle_pass.day_quest_i_d/week_quest_i_d/season_quest_i_d)中找,
-    找不到再全表兜底"""
-    datas = res.get("BattlePass", {}).get("battle_pass_queset", {}).get("datas")
-    if not isinstance(datas, (list, tuple)):
+    只允许领取该模板的任务。"""
+    bp = find_row("BattlePass", "battle_pass", template_id(bp_id))
+    if bp is None:
         return None
-    groups = datas
-    group_ids = None
-    for e in res.get("BattlePass", {}).get("battle_pass", {}).get("datas") or ():
-        if e.get("i_d") == template_id(bp_id):
-            group_ids = {
-                e.get("day_quest_i_d"),
-                e.get("week_quest_i_d"),
-                e.get("season_quest_i_d"),
-            }
-            break
-    for only_own in (True, False):
-        for g in groups:
-            if only_own and group_ids is not None and g.get("i_d") not in group_ids:
-                continue
-            for item in g.get("battle_pass_queset_item", ()):
-                if item.get("achieve_i_d") == achieve_id:
-                    return item.get("exp", 0)
-        if group_ids is None:
-            break
+    group_ids = {bp.get(key) for key in ("day_quest_i_d", "week_quest_i_d", "season_quest_i_d")}
+    for group in table_rows("BattlePass", "battle_pass_queset"):
+        if not isinstance(group, dict) or group.get("i_d") not in group_ids:
+            continue
+        items = group.get("battle_pass_queset_item")
+        if not isinstance(items, (list, tuple)):
+            continue
+        for item in items:
+            if isinstance(item, dict) and item.get("achieve_i_d") == achieve_id:
+                return int(item.get("exp", 0))
     return None
 
 
@@ -51,12 +42,24 @@ class Handler(PacketHandler):
         rsp = GetActivityBattlePassQuestRewardRsp()
         rsp.status = StatusCode.StatusCode_OK
 
+        if not any(aid == req.activity_battle_pass_id and kind == 3
+                   for aid, kind, _, _, _ in activity_state.active_instances()):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id)
+            return
+
         add_exp = _quest_exp(req.activity_battle_pass_id, req.achieve_id)
         if add_exp is None:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(
                 MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id
             )  # 2135,2136
+            return
+
+        target = achieve_track.target_of(req.achieve_id)
+        if target is None or activity_state.condition_progress(session.player_id, req.achieve_id) < target:
+            rsp.status = StatusCode.StatusCode_Quest_Not_Finish
+            session.send(MsgId.GetActivityBattlePassQuestRewardRsp, rsp, packet_id)
             return
 
         if not db.try_claim(

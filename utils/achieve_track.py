@@ -30,6 +30,20 @@ log = logging.getLogger("achieve_track")
 _INDEX = None  # {cond_type: [(i_d, param_tuple, count_param)]}
 _TRACKER_IDS = None
 _FINISH_NOTICE_IDS = None
+_BATTLE_PASS_DUNGEON_IDS = None
+
+
+def _battle_pass_dungeon_ids():
+    """战令的“任意关卡”包含资源本等关卡，其他挑战本专属条件保留原分类。"""
+    global _BATTLE_PASS_DUNGEON_IDS
+    if _BATTLE_PASS_DUNGEON_IDS is None:
+        _BATTLE_PASS_DUNGEON_IDS = tuple(
+            row["i_d"] for row in table_rows("Achieve", "achieve")
+            if isinstance(row, dict) and row.get("i_d")
+            and row.get("new_function_of_achievement") == 19
+            and row.get("new_achieve_condition") == 116
+        )
+    return _BATTLE_PASS_DUNGEON_IDS
 
 
 def tracker_ids():
@@ -382,14 +396,17 @@ def _add_by_id_row(session, achieve_id, amount=1):
     _param, target = e
     pid = session.player_id
     cur = progress(pid, achieve_id)
-    if cur >= target:
+    repeatable = achieve_id in activity_state.period_specs()
+    if cur >= target and not repeatable:
         acc = _acc()
         if acc is None:
             _advance_quest(session, achieve_id)
         elif achieve_id not in acc["quest"]:
             acc["quest"].append(achieve_id)
         return
-    new = min(cur + max(1, amount), target)
+    new = cur + max(1, amount)
+    if not repeatable:
+        new = min(new, target)
     _write(session, pid, achieve_id, new)
     if new >= target:
         _finish_once(session, pid, achieve_id)
@@ -846,7 +863,10 @@ def _report_ops(session, event, *, match=None, amount=1, **fields):
         mission_type = fields.get("mission_type")
         if mission_type == 5:
             add(session, 116)
-        elif mission_type == 12:
+        elif mission_type is not None:
+            for achieve_id in _battle_pass_dungeon_ids():
+                add_by_id(session, achieve_id)
+        if mission_type == 12:
             add(session, 117)
 
 

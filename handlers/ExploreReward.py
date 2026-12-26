@@ -140,7 +140,7 @@ class Handler(PacketHandler):
 
         rsp.interval_id = garden_state.discover_interval(session.player_id, req.explore_id)
 
-        # 委托/探索奖励领取计数(仅普通探索，活动探索不是委托奖励)。
+        # 每次普通调查领奖计一次探索采集；一次性图鉴奖励不重复计数。
         achieve_track.report(session, "explore_reward")
 
         session.send(MsgId.ExploreRewardRsp, rsp, packet_id)  # 1825,1826

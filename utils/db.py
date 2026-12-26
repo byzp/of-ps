@@ -3415,7 +3415,9 @@ def get_interval(player_id):
 
 def get_friend_interval_owners(player_id):
     return [row[0] for row in db.execute(
-        "SELECT friend_id FROM friend WHERE player_id=? AND friend_status=2 AND friend_id<>? "
+        "SELECT f.friend_id FROM friend f JOIN friend r "
+        "ON r.player_id=f.friend_id AND r.friend_id=f.player_id "
+        "WHERE f.player_id=? AND f.friend_status=2 AND r.friend_status=2 AND f.friend_id<>? "
         "UNION SELECT player_id FROM interval_members WHERE member_id=? AND player_id<>?",
         (player_id, player_id, player_id, player_id),
     ).fetchall()]

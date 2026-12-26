@@ -61,6 +61,19 @@ class Handler(PacketHandler):
                 rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
                 session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
                 return
+            gate = quest_track.extra_quest_gate(req.quest_id)
+            if gate:
+                level = db.get_players_info(session.player_id, "level")
+                if not level or level[0] < int(gate.get("lv_unlock") or 1):
+                    rsp.status = StatusCode.StatusCode_Lv_Not_Enough
+                    session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
+                    return
+                if gate.get("quest_unlock") and not db.is_quest_completed(
+                    session.player_id, gate["quest_unlock"]
+                ):
+                    rsp.status = StatusCode.StatusCode_BAD_REQ
+                    session.send(MsgId.AcceptQuestRsp, rsp, packet_id)
+                    return
             existing = db.get_quest(session.player_id, req.quest_id)
             if existing:
                 # 重复接取回传持久化状态，不重置条件、进度或领取次数。

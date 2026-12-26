@@ -40,7 +40,7 @@ from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
-from utils import refresh, scene_progress
+from utils import area_state, refresh, scene_progress
 from utils import furniture_capacity
 from utils import pet_state
 from utils.poster_config import valid_poster_item_ids
@@ -1015,7 +1015,9 @@ def make_SceneDataNotice(session):
         data.dungeons.add().ParseFromString(blob)
     boxes = make_scene_treasure_boxes(session)
     for i in db.get_area(session.player_id, session.scene_id):
-        data.areas.add().ParseFromString(i)
+        area = data.areas.add()
+        area.ParseFromString(i)
+        area_state.fill_preview(area, session.scene_id)
     data.treasure_boxes.extend(boxes)
     pos = session.pos.get(session.scene_id)
     if pos:

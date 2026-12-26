@@ -14,7 +14,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 import utils.life_achieve as life_achieve
-from utils import achieve_track, item_mgr, life_effects, life_skill_store
+from utils import achieve_track, item_mgr, life_effects, life_rewards, life_skill_store
 from utils.res_loader import res
 
 def _life_level(player_id):
@@ -108,6 +108,7 @@ class Handler(PacketHandler):
             if recipe.get("new_spin_type") == 1:
                 achieve_track.report(session, "craft_sewing_process")
             life_effects.finish_craft(session, result.life_type, effects, materials, result, pack)
+            life_rewards.grant_success_bonus(session, pack_notice=pack, rsp_items=result.result_items)
 
         session.send(MsgId.PackNotice, pack, 0)
 

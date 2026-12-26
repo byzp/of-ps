@@ -23,9 +23,13 @@ class Handler(PacketHandler):
 
         info = garden_state.get_interval(session.player_id)
         if info is not None:
+            member = next((m for m in info["member"] if m["player_id"] == session.player_id), None)
+            if member is not None and member["is_reward"]:
+                session.send(MsgId.SelfIntervalInitRsp, rsp, packet_id)
+                return
             cfg = garden_state.interval_cfg(info["interval_id"])
             retention_ms = cfg.get("retention_time", 0) * 1000 if cfg else 0
-            if retention_ms and garden_state.now_ms() >= info["create_time"] + retention_ms:
+            if not info["finish_time"] and retention_ms and garden_state.now_ms() >= info["create_time"] + retention_ms:
                 session.send(MsgId.SelfIntervalInitRsp, rsp, packet_id)
                 return
             rsp.interval_id = info["interval_id"]

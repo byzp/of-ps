@@ -24,41 +24,29 @@ def period_specs():
     global _PERIOD_SPECS
     if _PERIOD_SPECS is None:
         specs = {}
-        for aid, kind, template, _, _ in active_instances():
-            if kind == 3:
-                row = next(
-                    (
-                        r
-                        for r in res["BattlePass"]["battle_pass"]["datas"]
-                        if r["i_d"] == template
-                    ),
-                    {},
-                )
-                for key, period in (("day_quest_i_d", "d"), ("week_quest_i_d", "w")):
-                    group = next(
-                        (
-                            g
-                            for g in res["BattlePass"]["battle_pass_queset"]["datas"]
-                            if g["i_d"] == row.get(key)
-                        ),
-                        {},
-                    )
-                    for item in group.get("battle_pass_queset_item", ()):
-                        specs[item["achieve_i_d"]] = (aid, period)
-            elif kind == 4:
-                row = next(
-                    (
-                        r
-                        for r in res["ActivityRegular"]["activity_regular"]["datas"]
-                        if r["i_d"] == template
-                    ),
-                    {},
-                )
-                pools = {row.get("daily_pool_i_d"), row.get("daily_refresh_pool_i_d")}
-                for pool in res["ActivityRegular"]["activity_regular_pool"]["datas"]:
-                    if pool["i_d"] in pools:
-                        for item in pool.get("activity_regular_pool_item", ()):
-                            specs[item["achieve_i_d"]] = (aid, "d")
+        # 周期来自完整模板，不能冻结成进程启动时尚未开放的活动快照。
+        for row in table_rows("BattlePass", "battle_pass"):
+            if not isinstance(row, dict):
+                continue
+            for key, period in (("day_quest_i_d", "d"), ("week_quest_i_d", "w")):
+                group = find_row("BattlePass", "battle_pass_queset", row.get(key))
+                items = group.get("battle_pass_queset_item") if group else None
+                if not isinstance(items, (list, tuple)):
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and item.get("achieve_i_d"):
+                        specs[item["achieve_i_d"]] = (row["i_d"], period)
+        for row in table_rows("ActivityRegular", "activity_regular"):
+            if not isinstance(row, dict):
+                continue
+            for key in ("daily_pool_i_d", "daily_refresh_pool_i_d"):
+                pool = find_row("ActivityRegular", "activity_regular_pool", row.get(key))
+                items = pool.get("activity_regular_pool_item") if pool else None
+                if not isinstance(items, (list, tuple)):
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and item.get("achieve_i_d"):
+                        specs[item["achieve_i_d"]] = (row["i_d"], "d")
         _PERIOD_SPECS = specs
     return _PERIOD_SPECS
 
@@ -76,7 +64,6 @@ def prepare_counter_period(player_id, condition_id, current):
     token = period_token(condition_id)
     if not token:
         return
-    key = f"{condition_id}:{token}"
     if db.get_activity_baseline(player_id, condition_id, token) is None:
         db.set_activity_baseline(player_id, condition_id, token, current)
 
@@ -366,10 +353,18 @@ def sync_quest_day(session):
     day = refresh.day_index()
     if getattr(session, "activity_quest_day", None) == day:
         return
-    ids = {aid for aid, kind, _, _, _ in active_instances() if kind == 0}
-    notice = _activity_notices(session.player_id, ids)[0]
-    if notice.info:
-        session.send(MsgId.ActivityQuestDataNotice, notice, 0)
+    # 在线跨日与重新登录共用日计数；周任务也随同一日界线刷新显示。
+    achieve_track.daily_login(session)
+    ids = {aid for aid, kind, _, _, _ in active_instances() if kind in (0, 3, 4)}
+    notices = _activity_notices(session.player_id, ids)
+    for kind in (0, 3, 4):
+        notice = notices[kind]
+        if notice.info:
+            session.send(getattr(MsgId, type(notice).__name__), notice, 0)
+    notice = pb.QuestNotice(status=pb.StatusCode_OK)
+    notice.quests.extend(quest_trackers(session.player_id))
+    if notice.quests:
+        session.send(MsgId.QuestNotice, notice, 0)
     session.activity_quest_day = day
 
 

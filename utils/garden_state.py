@@ -1,9 +1,9 @@
 """花园与探索玩法的持久化层，状态存对应领域表。"""
 
 from config import Config
-from utils import item_mgr as items_util, life_skill_store
+from utils import item_mgr as items_util, life_skill_store, mail_rewards, pb_create
 
-from proto.net_pb2 import ItemDetail, IntervalChangeNotice, StatusCode
+from proto.net_pb2 import ItemDetail, IntervalChangeNotice, ReceiveMailNotice, StatusCode
 from network.msg_id import MsgId
 from server.scene_data import get_session
 
@@ -100,11 +100,37 @@ def _discover_interval(player_id, explore_id):
             return 0
     if chance < 1 and random.random() >= chance:
         return 0
-    set_interval(player_id, {
+    state = {
         "interval_id": interval_id, "finish_time": 0,
         "create_time": now, "member": [],
-    })
+    }
+    # 旧间隙尚未领取的奖励转为资源表提供的补发邮件，不阻塞主人再次发现。
+    mails = db.db.run(_replace_interval, player_id, current, state)
+    for other in get_session():
+        for recipient, mail in mails:
+            if other.player_id == recipient:
+                notice = ReceiveMailNotice(status=StatusCode.StatusCode_OK)
+                notice.mail.CopyFrom(mail)
+                other.send(MsgId.ReceiveMailNotice, notice, 0)
     return interval_id
+
+
+def _replace_interval(player_id, current, state):
+    """补发和替换共用数据库锁，邮件认领记录防止重试重复发放。"""
+    mails = []
+    if current is not None and current["finish_time"]:
+        key = f"{player_id}:{current['interval_id']}:{current['create_time']}"
+        for member in current["member"]:
+            recipient = member["player_id"]
+            if member["is_reward"] or not db.try_claim(recipient, "interval_reward_mail", key):
+                continue
+            items = [pb_create.make_item(iid, count, recipient) for iid, count in interval_rewards()]
+            for item in items:
+                item.pack_type = ItemDetail.PackType.PackType_TempStorageArea
+            mail = mail_rewards.create_mail(recipient, items, Config.INTERVAL_REWARD_MAIL_MODEL)
+            mails.append((recipient, mail))
+    set_interval(player_id, state)
+    return mails
 
 
 # ---------------- 探索 ----------------

@@ -17,7 +17,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 import utils.life_achieve as life_achieve
-from utils import item_mgr, life_effects, life_skill_store
+from utils import item_mgr, life_effects, life_rewards, life_skill_store
 from utils.res_loader import find_row, res
 from utils import achieve_track
 from utils.pb_create import make_Achieve
@@ -163,6 +163,7 @@ class Handler(PacketHandler):
                     item_mgr.grant_items(session.player_id, [(fish_id, fish_count)],
                         pack_notice=result, session=session)
                     db.add_life_craft_count(session.player_id, LifeType.LIFE_TYPE_Fishing, fish_id, fish_count)
+                    life_rewards.grant_success_bonus(session, fish_count, pack_notice=result)
                 result.status = StatusCode.StatusCode_OK
                 session.send(MsgId.FishingResultNotice, result, 0)
                 # 只有有效结算才更新鱼获、熟练度和成就。

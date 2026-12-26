@@ -4,11 +4,12 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     IntervalJoinReq,
     IntervalJoinRsp,
+    FriendStatus,
     PackNotice,
     StatusCode,
 )
 import utils.garden_state as garden_state
-from utils import item_mgr
+from utils import db, item_mgr
 
 """
 # 加入好友的间隙帮忙加速 1835 1836 -> 1832
@@ -33,6 +34,14 @@ class Handler(PacketHandler):
         rsp = IntervalJoinRsp()
         rsp.friend_id = str(req.friend_id)
 
+        if req.friend_id == session.player_id or any(
+            db.get_friend_info(player_id, friend_id, "friend_status")[0] != FriendStatus.FriendStatus_FRIEND
+            for player_id, friend_id in ((session.player_id, req.friend_id), (req.friend_id, session.player_id))
+        ):
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.IntervalJoinRsp, rsp, packet_id)
+            return
+
         info = garden_state.get_interval(req.friend_id)
         if info is None or not info["finish_time"]:
             rsp.status = StatusCode.StatusCode_INTERVAL_NOT_EXISTS
@@ -51,7 +60,7 @@ class Handler(PacketHandler):
 
         # 保留期校验(explore_interval.retention_time, 秒)
         retention_ms = (cfg.get("retention_time", 0) if cfg else 0) * 1000
-        if retention_ms and now > info["create_time"] + retention_ms:
+        if retention_ms and now >= info["create_time"] + retention_ms:
             rsp.status = StatusCode.StatusCode_INTERVAL_OVERDUE
             session.send(MsgId.IntervalJoinRsp, rsp, packet_id)  # 1835,1836
             return
