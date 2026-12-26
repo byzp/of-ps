@@ -25,7 +25,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from utils import quest_track as _quest_track
-from utils import activity_state, area_state, flag_state, scene_progress
+from utils import activity_state, area_state, collection_state, flag_state, scene_progress
 from utils.refresh import day_index
 from utils.res_loader import res, table_rows
 
@@ -636,6 +636,10 @@ def sync_scoped_progress(session, achieve_ids=None):
     with batch(session):
         sync_challenge_progress(session, wanted)
         pid = session.player_id
+        crystal_rows = _index().get(95) or ()
+        crystals = collection_state.scene_counts(pid, 8) if (
+            wanted is None or any(aid in wanted for aid, _, _ in crystal_rows)
+        ) else {}
         for ctype, prefix in Config.ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX.items():
             for aid, param, target in _index().get(ctype) or ():
                 if wanted is not None and aid not in wanted:
@@ -643,10 +647,14 @@ def sync_scoped_progress(session, achieve_ids=None):
                 if not param:
                     continue
                 scope = param[0]
-                count = int(db.get_scope_count(pid, prefix, scope) or 0)
+                if ctype == 95:
+                    count = crystals.get(scope, 0)
+                    db.set_scope_count(pid, prefix, scope, count)
+                else:
+                    count = int(db.get_scope_count(pid, prefix, scope) or 0)
                 current = progress(pid, aid)
                 new = min(count, target)
-                if new > current:
+                if new > current or ctype == 95 and new != current:
                     _write(session, pid, aid, new)
                 if count >= target:
                     _finish_once(session, pid, aid)
@@ -659,6 +667,10 @@ def _finish_scoped_rows(session, ctype, world, counter):
 
 def collection(session, sub, amount=1, coll_type=None):
     """场景收集/照片/水晶等世界级归因事件。"""
+    if sub == "crystal":
+        sync_scoped_progress(session, (aid for aid, _, _ in _index().get(95) or ()))
+        explore_collect(session, coll_type)
+        return
     world, scene = _scope_of(session)
     if not world:
         return

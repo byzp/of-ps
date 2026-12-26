@@ -82,7 +82,7 @@ class Handler(PacketHandler):
         rsp1.status = StatusCode.StatusCode_OK
 
         # 成就计数: 按 collection 子类归因到当前世界(见 utils/achieve_track)
-        # 未具名类型(8/9/11)不计成就子类, 但同样推进场景探索度
+        # 水晶为type 8；其他未具名类型仍推进场景探索度。
         with achieve_track.batch(session):
             # 点位 ID 只写收藏状态，不能作为获得物品发回客户端。
             rewards = ()

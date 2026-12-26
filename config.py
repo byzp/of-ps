@@ -507,7 +507,7 @@ class Config:
     }
     # 图鉴类型到收集子类型。
     COLL_TYPE_TO_SUB = {
-        10: "crystal",
+        8: "crystal",
         1: "file",
         2: "collect",
         3: "book",
