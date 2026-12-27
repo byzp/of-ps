@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 from functools import wraps
 
 from config import Config
@@ -288,13 +288,14 @@ class db_result:
 
 
 class db_warp:
-    __slots__ = ("_conn", "_rw_lock", "_executor", "_ready", "_db_path", "_in_memory")
+    __slots__ = ("_conn", "_rw_lock", "_executor", "_ready", "_db_path", "_in_memory", "_mirror")
 
     def __init__(self, conn, max_workers=16):
         self._conn = conn
         # 保存目标属于已打开的连接，不能被之后的全局配置变更重定向。
         self._db_path = os.path.abspath(Config.DB_PATH)
         self._in_memory = Config.IN_MEMORY
+        self._mirror = None
         # 完整载入、建表及内存态恢复成功后才允许保存。
         self._ready = False
         # SIGTERM可能打断同线程数据库操作，组合操作也会调用execute，必须可重入。
@@ -307,12 +308,12 @@ class db_warp:
                 raise RuntimeError("database is closed")
             # execute 后的取值和游标释放同样会访问共享连接，必须一并持锁。
             # 不向 handler 暴露原始游标，避免锁外 fetch 与其他线程的 SQL 并发。
-            cur = self._conn.execute(*args, **kwargs)
-            rows = cur.fetchall()
-            rowcount = cur.rowcount
-            columns = tuple(column[0] for column in cur.description) if cur.description else ()
-            cur.close()
-            return db_result(rows, rowcount, columns)
+            with self._mirror.capture() if self._mirror is not None else nullcontext():
+                with closing(self._conn.execute(*args, **kwargs)) as cur:
+                    rows = cur.fetchall()
+                    rowcount = cur.rowcount
+                    columns = tuple(column[0] for column in cur.description) if cur.description else ()
+                    return db_result(rows, rowcount, columns)
 
     def execute_console(self, statement):
         """控制台 SQL 等当前业务操作结束后执行，结果取完即释放全部锁。"""
@@ -320,11 +321,12 @@ class db_warp:
             return self.execute(statement)
 
     def run(self, operation, *args, **kwargs):
-        """统一执行一次组合读改写；不提交、不备份，异常原样传播。"""
+        """统一执行一次组合读改写；不触发 save 或快照，异常原样传播。"""
         with self._rw_lock:
             if self._conn is None:
                 raise RuntimeError("database is closed")
-            return operation(*args, **kwargs)
+            with self._mirror.capture() if self._mirror is not None else nullcontext():
+                return operation(*args, **kwargs)
 
     def execute_values(self, prefix, rows, suffix="", parameters=()):
         """批量 VALUES；只在超出 SQLite 参数上限时拆批，统一持锁执行。"""
@@ -335,9 +337,8 @@ class db_warp:
         if not width or any(len(row) != width for row in rows):
             raise ValueError("batch rows must have the same nonzero width")
         parameters = tuple(parameters)
-        with self._rw_lock:
-            if self._conn is None:
-                raise RuntimeError("database is closed")
+
+        def execute_batches():
             batch_size = (
                 self._conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
                 - len(parameters)
@@ -357,10 +358,15 @@ class db_warp:
                 affected += current.rowcount
             return db_result(result, affected)
 
+        return self.run(execute_batches)
+
     def save(self):
         """仅由显式save或退出调用，先独占全部玩家，再锁库保存。"""
         with _player_locks.all(), self._rw_lock:
             if self._conn is None or not self._ready:
+                return
+            if self._mirror is not None:
+                self._mirror.flush()
                 return
             self._conn.commit()
             if self._in_memory:
@@ -373,8 +379,15 @@ class db_warp:
         with _player_locks.all(), self._rw_lock:
             if self._conn is None:
                 return
-            self.save()
+            if self._mirror is not None:
+                if self._ready:
+                    self._mirror.close()
+                else:
+                    self._mirror.abort()
+            else:
+                self.save()
             self._conn.close()
+            self._executor.shutdown(wait=False, cancel_futures=True)
             self._conn = None
             self._ready = False
 
@@ -428,7 +441,16 @@ def init():
         current = db_warp(loaded)
         cleanup.callback(exit)
         conn, db = loaded, current
+        if Config.IN_MEMORY and Config.IN_MEMORY_ASYNC_WRITE:
+            from server.database_mirror import MemoryMirror
+
+            current._mirror = MemoryMirror(
+                loaded, current._db_path, SCHEMA,
+                Config.IN_MEMORY_WRITE_QUEUE_LIMIT, Config.IN_MEMORY_WRITE_INTERVAL,
+            )
         mp_team._restore()
+        if current._mirror is not None:
+            current._mirror.start()
         current._ready = True
         cleanup.pop_all()
 

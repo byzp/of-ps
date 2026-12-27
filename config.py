@@ -34,14 +34,14 @@ class Config:
     # HTTP_RATE_LIMIT = [拒绝阈值, 衰减周期秒数, 每周期减少次数]。
     # 仅登录/注册/令牌验证接口的 POST 请求共用每个 IP 的计数
     # 本次访问（含被拒绝的访问）先加 1，计数 >= 阈值时返回 HTTP 429 / rate limit。
-    # 默认第 4 次连续访问被拒绝；
+    # 默认第 6 次连续访问被拒绝；
     # 每经过完整 3 秒减 1，下限为 0；新请求不会推迟已有计数的衰减时间。
     # 将第一个元素设为 0 可关闭，例如 [0, 3, 1]。
-    HTTP_RATE_LIMIT = [4, 3, 1]
+    HTTP_RATE_LIMIT = [6, 3, 1]
     # GAME_IP_CONNECTION_LIMIT = [每个 IP 同时允许的游戏 TCP 连接数]。
-    # 包括未认证连接；默认保留前 5 个，第 6 个新连接直接关闭，已有连接不受影响。
+    # 包括未认证连接；默认保留前 7 个，第 8 个新连接直接关闭，已有连接不受影响。
     # 断开后释放名额；[0] 关闭。仅限制客户端游戏连接，不限制互联模块。
-    GAME_IP_CONNECTION_LIMIT = [5]
+    GAME_IP_CONNECTION_LIMIT = [7]
     # CLIENT_PACKET_RATE_LIMIT = [突发包数上限, 衰减周期秒数, 每周期减少包数]。
     # 每条客户端连接独立计数：每收到一个完整协议包加 1，每完整 1 秒减 20，
     # 下限为 0；允许登录等场景短时突发最多 100 包，计数 > 100 时发送 KICK 并强制断开。
@@ -60,7 +60,10 @@ class Config:
 
     # 数据库
     DB_PATH = "./data/player.db"
-    IN_MEMORY = False  # False=文件库；True=内存库+save命令/退出快照
+    IN_MEMORY = False  # False=文件库；True=内存库（默认 save/退出快照，可启用下方异步写盘）
+    IN_MEMORY_ASYNC_WRITE = False  # 仅 IN_MEMORY=True 时生效：内存读写，独立线程持续写盘
+    IN_MEMORY_WRITE_QUEUE_LIMIT = 10000  # 待写批次数告警线；超限只告警，不阻塞、不丢弃
+    IN_MEMORY_WRITE_INTERVAL = 1.0  # 仅磁盘连接定时提交（秒）；save/退出立即排空并提交
 
     # 线程、同步与调试
     PACKET_POOL_MIN_WORKERS = 4

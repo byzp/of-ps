@@ -80,7 +80,7 @@ def main():
     game_server.stop()
     command_runtime.stop()
 
-    db.save()  # 退出前落盘(IN_MEMORY 模式回写磁盘快照)
+    db.save()  # 退出前落盘；异步内存模式在 atexit 继续排空队列并关闭写盘线程。
     logger.info("Exited cleanly")
 
 
