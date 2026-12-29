@@ -14,6 +14,7 @@ from server.scene_data import up_scene_action
 import utils.db as db
 from utils import item_mgr
 from utils.res_loader import res
+from network.remote_link import sync_player
 
 
 @packet_handler(MsgId.ChangeNickNameReq)
@@ -155,3 +156,5 @@ class Handler(PacketHandler):
         session.scene_player.player_name = session.player_name
         server_data_entry.player.CopyFrom(session.scene_player)
         up_scene_action(session.scene_id, session.channel_id, notice)
+        # 昵称也是跨服玩家名片的一部分，改名后刷新互联目录各服缓存。
+        sync_player(session)

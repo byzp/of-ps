@@ -13,6 +13,8 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from server.scene_data import get_session
+from network.remote_link import is_remote_player_id
+from server import social_service
 
 
 @packet_handler(MsgId.FriendBlackReq)
@@ -26,6 +28,12 @@ class Handler(PacketHandler):
 
         if req.player_id == session.player_id:
             rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.FriendBlackRsp, rsp, packet_id)
+            return
+        if is_remote_player_id(req.player_id):
+            rsp.status = social_service.black_friend(
+                session, req.player_id, req.is_remove
+            )
             session.send(MsgId.FriendBlackRsp, rsp, packet_id)
             return
         if req.is_remove:

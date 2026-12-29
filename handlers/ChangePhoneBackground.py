@@ -10,6 +10,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils.res_loader import res
+from network.remote_link import sync_player
 
 
 @packet_handler(MsgId.ChangePhoneBackgroundReq)
@@ -35,6 +36,7 @@ class Handler(PacketHandler):
 
         rsp.phone_background = req.phone_background
         db.set_players_info(session.player_id, "phone_background", req.phone_background)
+        sync_player(session)
 
         session.send(
             MsgId.ChangePhoneBackgroundRsp, rsp, packet_id

@@ -6577,6 +6577,8 @@ message LinkNegotiate {
     string instance_id = 6;
     string challenge = 7;
     string challenge_for = 8;
+    string server_uid = 9; // 稳定服务器标识，进程重启不变，用于跨服社交身份
+    string server_label = 10; // 服务器显示名（Config.SERVER_NAME）
 }
 
 message LinkPacket {
@@ -6602,6 +6604,62 @@ message PlayerInfo {
     uint32 channel_owner_id = 10;
     uint32 dungeon_id = 11; // 私有副本不参与外部场景分发
     bool offline = 12;
+    string server_uid = 13; // 来源服稳定标识
+    string server_label = 14; // 来源服显示名
+    bytes brief_info = 15; // 来源服玩家资料 PlayerBriefInfo，供跨服好友展示
+}
+
+// 跨服社交请求/应答，通过 LinkMessage.SOCIAL 在多跳互联节点间定向转发。
+message SocialEnvelope {
+    enum Op {
+        PROFILE = 0;         // 目标服查询本地玩家资料
+        FRIEND_ADD = 1;      // 发起好友申请
+        FRIEND_ACCEPT = 2;   // 通知对方服：好友申请已同意
+        FRIEND_DELETE = 3;   // 通知对方服：已删除好友
+        FRIEND_BLACK = 4;    // 通知对方服：已将对方拉黑
+        PRIVATE_CHAT = 5;    // 跨服私聊消息（单向，无应答）
+        WISH_LIST = 6;       // 查询目标玩家在本服的心愿单
+        WISH_WANTERS = 7;    // 批量查询若干本地玩家是否想要指定商品
+        WISH_GRANT = 8;      // 好友从心愿单购买礼物并发放到目标玩家
+        INTIMACY_SET = 9;    // 亲密度道具生效后同步双方亲密度
+    }
+    string request_id = 1; // 请求/应答关联 ID
+    Op op = 2;
+    bool reply = 3;
+    string from_server_uid = 4;
+    string from_server_name = 5; // 来源服显示名
+    uint32 from_player_id = 6;   // 来源服原始玩家 UID
+    string to_server_uid = 7;
+    uint32 to_player_id = 8;     // 目标服原始玩家 UID
+    bytes payload = 9;           // 各操作自定义载荷
+    int32 status = 10;           // 应答状态码 StatusCode
+}
+
+message SocialItemCount {
+    uint32 item_id = 1;
+    uint32 count = 2;
+}
+
+message SocialWishQuery {
+    repeated uint32 player_ids = 1;
+    uint32 shop_id = 2;
+    uint32 grid_id = 3;
+}
+
+message SocialWishWanted {
+    repeated uint32 player_ids = 1;
+}
+
+message SocialWishGrant {
+    uint32 shop_id = 1;
+    uint32 grid_id = 2;
+    uint32 pool_id = 3;
+    repeated SocialItemCount rewards = 4;
+}
+
+message SocialIntimacySet {
+    uint32 intimacy = 1;
+    uint32 item_id = 2;
 }
 
 message LinkMessage {
@@ -6611,6 +6669,7 @@ message LinkMessage {
         PLAYER = 2;
         DATA = 3;
         NAME_CONFLICT = 4;
+        SOCIAL = 5;
     }
     string id = 1;
     string origin = 2;
@@ -6630,5 +6689,8 @@ message LinkMessage {
     // DATA(SendMultipleActionCompleteNotice): 对应 [from_player_id, action_player_ids...]。
     // payload 使用原始 UID，每个字符串只存归属服务器名。
     repeated string player_servers = 16;
+    string origin_uid = 17;    // 来源服稳定标识（每条消息携带）
+    string origin_label = 18;  // 来源服显示名
+    SocialEnvelope social = 19; // SOCIAL 消息体
 }
 //////////////////////

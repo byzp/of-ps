@@ -154,6 +154,25 @@ CREATE TABLE IF NOT EXISTS friend (
     FOREIGN KEY(friend_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+-- 跨服好友：客户端只认识本服分配的远程别名，这里保存稳定的对方服务器 UID + 原始玩家 UID。
+CREATE TABLE IF NOT EXISTS cross_friend (
+    player_id INTEGER NOT NULL,
+    peer_server_uid TEXT NOT NULL,
+    peer_player_id INTEGER NOT NULL,
+    peer_server_label TEXT NOT NULL DEFAULT '',
+    peer_name TEXT NOT NULL DEFAULT '',
+    friend_status INTEGER NOT NULL DEFAULT 0,
+    alias TEXT NOT NULL DEFAULT '',
+    friend_tag INTEGER NOT NULL DEFAULT 0,
+    friend_intimacy INTEGER NOT NULL DEFAULT 0,
+    friend_background INTEGER NOT NULL DEFAULT 0,
+    peer_profile BLOB,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (player_id, peer_server_uid, peer_player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cross_friend_owner ON cross_friend(player_id, friend_status);
+
 CREATE TABLE IF NOT EXISTS achieve (
     player_id INTEGER NOT NULL,
     achieve_id INTEGER NOT NULL,

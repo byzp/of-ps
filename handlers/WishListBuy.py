@@ -13,6 +13,8 @@ import utils.db as db
 from utils import item_mgr
 from utils.res_loader import res
 from server.scene_data import get_session
+from network.remote_link import is_remote_player_id
+from server import social_service
 
 
 @packet_handler(MsgId.WishListBuyReq)
@@ -58,6 +60,52 @@ class Handler(PacketHandler):
         if not found:
             rsp.status = StatusCode.StatusCode_WISH_LIST_SHOP_ERR
             session.send(MsgId.WishListBuyRsp, rsp, packet_id)
+            return
+
+        if is_remote_player_id(target_player_id):
+            # 跨服好友：先向对方服确认心愿单仍包含该商品，再扣买家货币并远程发奖。
+            status, remote_wish = social_service.fetch_remote_wish_list(
+                session.player_id, target_player_id
+            )
+            if status != StatusCode.StatusCode_OK or remote_wish is None:
+                rsp.status = status
+                session.send(MsgId.WishListBuyRsp, rsp, packet_id)
+                return
+            if not any(
+                entry.shop_id == shop_id and entry.grid_id == grid_id
+                for entry in remote_wish.wish_list
+            ):
+                rsp.status = StatusCode.StatusCode_WISH_LIST_NOT_EXIST
+                session.send(MsgId.WishListBuyRsp, rsp, packet_id)
+                return
+            if not item_mgr.consume_items(
+                session.player_id, costs, pack_notice=buyer_notice, session=session
+            ):
+                rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                session.send(MsgId.WishListBuyRsp, rsp, packet_id)
+                return
+            gift_status = social_service.gift_wish_remote(
+                session, target_player_id, shop_id, grid_id, pool_id, rewards
+            )
+            if gift_status != StatusCode.StatusCode_OK:
+                # 对方服在扣款后不可达/心愿已变化：尽力原路退还买家消耗。
+                try:
+                    refund = PackNotice(status=StatusCode.StatusCode_OK)
+                    item_mgr.grant_items(session.player_id, costs, pack_notice=refund)
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception(
+                        "refund wishlist buyer failed: %s", session.player_id
+                    )
+                rsp.status = gift_status
+                session.send(MsgId.WishListBuyRsp, rsp, packet_id)
+                return
+            rsp.week_send_count = db.complete_wish_purchase(
+                session.player_id, target_player_id, shop_id, grid_id
+            )
+            rsp.status = StatusCode.StatusCode_OK
+            session.send(MsgId.WishListBuyRsp, rsp, packet_id)
+            session.send(MsgId.PackNotice, buyer_notice, 0)
             return
 
         if not item_mgr.consume_items(

@@ -12,6 +12,8 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from server.scene_data import get_session
+from network.remote_link import is_remote_player_id
+from server import social_service
 
 
 @packet_handler(MsgId.FriendDelReq)
@@ -22,6 +24,11 @@ class Handler(PacketHandler):
 
         rsp = FriendDelRsp()
         rsp.status = StatusCode.StatusCode_OK
+
+        if is_remote_player_id(req.player_id):
+            rsp.status = social_service.delete_friend(session, req.player_id)
+            session.send(MsgId.FriendDelRsp, rsp, packet_id)
+            return
 
         stat = db.get_friend_info(req.player_id, session.player_id, "friend_status")[0]
 

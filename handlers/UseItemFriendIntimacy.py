@@ -12,6 +12,8 @@ import utils.db as db
 from utils.res_loader import find_row, table_rows
 from utils import item_mgr
 from utils import refresh
+from network import remote_link
+from server import social_service
 
 """
 # 好友亲密度道具 2651 2652
@@ -54,19 +56,38 @@ class Handler(PacketHandler):
             session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
             return
 
-        # 双向好友关系校验
-        friend_row = db.get_friend_info(
-            session.player_id, req.friend_id, "friend_status,friend_intimacy"
-        )
-        reverse_status = db.get_friend_info(req.friend_id, session.player_id, "friend_status")[0]
-        if (req.friend_id == session.player_id or len(friend_row) != 2
-                or friend_row[0] != FriendStatus.FriendStatus_FRIEND
-                or reverse_status != FriendStatus.FriendStatus_FRIEND):
-            rsp.status = StatusCode.StatusCode_FRIEND_NOT_EXIST
-            rsp.intimacy = 0
-            session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
-            return
-        current_intimacy = friend_row[1] if friend_row[1] is not None else 0
+        # 双向好友关系校验；跨服好友以本服关系行 + 对方服 RPC 双向校验。
+        is_remote = remote_link.is_remote_player_id(req.friend_id)
+        remote_info = None
+        if is_remote:
+            remote_info = remote_link.describe_remote_alias(req.friend_id)
+            cross_row = None
+            if remote_info and remote_info.get("server_uid"):
+                cross_row = db.get_cross_friend(
+                    session.player_id,
+                    remote_info["server_uid"],
+                    remote_info["player_id"],
+                )
+            if (req.friend_id == session.player_id or cross_row is None
+                    or cross_row["friend_status"] != FriendStatus.FriendStatus_FRIEND):
+                rsp.status = StatusCode.StatusCode_FRIEND_NOT_EXIST
+                rsp.intimacy = 0
+                session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
+                return
+            current_intimacy = int(cross_row["friend_intimacy"] or 0)
+        else:
+            friend_row = db.get_friend_info(
+                session.player_id, req.friend_id, "friend_status,friend_intimacy"
+            )
+            reverse_status = db.get_friend_info(req.friend_id, session.player_id, "friend_status")[0]
+            if (req.friend_id == session.player_id or len(friend_row) != 2
+                    or friend_row[0] != FriendStatus.FriendStatus_FRIEND
+                    or reverse_status != FriendStatus.FriendStatus_FRIEND):
+                rsp.status = StatusCode.StatusCode_FRIEND_NOT_EXIST
+                rsp.intimacy = 0
+                session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
+                return
+            current_intimacy = friend_row[1] if friend_row[1] is not None else 0
         intimacy_max = _config_int("IntimacyMax", 99999)
         if current_intimacy >= intimacy_max:
             rsp.status = StatusCode.StatusCode_FRIEND_INTIMACY_LIMIT
@@ -94,12 +115,38 @@ class Handler(PacketHandler):
 
         # 亲密度双向同步, IntimacyMax 封顶
         new_intimacy = min(current_intimacy + increase, intimacy_max)
-        db.set_friend_info(
-            session.player_id, req.friend_id, "friend_intimacy", new_intimacy
-        )
-        db.set_friend_info(
-            req.friend_id, session.player_id, "friend_intimacy", new_intimacy
-        )
+        if is_remote:
+            uid, peer_id = remote_info["server_uid"], int(remote_info["player_id"])
+            db.set_cross_friend_info(
+                session.player_id, uid, peer_id, "friend_intimacy", new_intimacy
+            )
+            sync_status = social_service.sync_intimacy_remote(
+                session, req.friend_id, new_intimacy, req.item_id
+            )
+            if sync_status != StatusCode.StatusCode_OK:
+                # 对方服未确认时不扣亲密道具/次数，保持两服一致。
+                db.set_cross_friend_info(
+                    session.player_id, uid, peer_id, "friend_intimacy", current_intimacy
+                )
+                try:
+                    refund = PackNotice(status=StatusCode.StatusCode_OK)
+                    item_mgr.grant_items(session.player_id, [(req.item_id, 1)], pack_notice=refund)
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception(
+                        "refund intimacy gift failed: %s", session.player_id
+                    )
+                rsp.status = sync_status
+                rsp.intimacy = current_intimacy
+                session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
+                return
+        else:
+            db.set_friend_info(
+                session.player_id, req.friend_id, "friend_intimacy", new_intimacy
+            )
+            db.set_friend_info(
+                req.friend_id, session.player_id, "friend_intimacy", new_intimacy
+            )
         db.set_intimacy_daily_count(session.player_id, req.friend_id, day, used + 1)
 
         rsp.status = StatusCode.StatusCode_OK

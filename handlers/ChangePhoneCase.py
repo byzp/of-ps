@@ -9,6 +9,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from server.scene_data import up_scene_action
+from network.remote_link import sync_player
 
 import utils.db as db
 from utils.res_loader import res
@@ -48,3 +49,4 @@ class Handler(PacketHandler):
         server_data.action_type = SceneActionType.SceneActionType_UPDATE_PHONE_CASE
         server_data.player.CopyFrom(session.scene_player)
         up_scene_action(session.scene_id, session.channel_id, notice)
+        sync_player(session)

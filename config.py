@@ -57,6 +57,12 @@ class Config:
     SELF_ADDR = ("0.0.0.0", 11000)
     LINK_POOL = []
     LINK_POOL_CACHE = "./link_pool.json"
+    # 跨服社交使用的稳定服务器标识；留空时首次启动自动生成并写入 LINK_SERVER_ID_PATH。
+    # 重启进程后保持不变，其他服据此识别好友所属的服务器（Config.SERVER_NAME 用于显示）。
+    LINK_SERVER_ID = ""
+    LINK_SERVER_ID_PATH = "./link_server_id.txt"
+    # 跨服好友请求等同步 RPC 的等待时间（秒）。
+    SOCIAL_RPC_TIMEOUT = 5.0
 
     # 数据库
     DB_PATH = "./data/player.db"

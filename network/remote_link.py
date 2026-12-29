@@ -120,6 +120,12 @@ _links = {}  # addr -> _Link
 _conv_to_addr = {}  # conv -> addr (含握手中预留的conv)
 _remote_player_ids = {}  # (server_name, 原始玩家ID) -> 本服远程ID
 _remote_id_keys = {}
+# 跨服社交使用的稳定身份映射：服务器重启/重连换了临时 _name，别名保持不变。
+_canonical_aliases = {}  # (稳定服务器UID, 原始玩家ID) -> 本服远程ID
+_alias_canonical = {}  # 本服远程ID -> (稳定服务器UID, 原始玩家ID)
+_origin_uids = {}  # 临时 server_name -> 稳定服务器UID
+_origin_labels = {}  # 临时 server_name -> 服务器显示名
+_uid_labels = {}  # 稳定服务器UID -> 服务器显示名
 _local_player_ids = set()
 _next_remote_id = 1000001
 _seen_msgs = {}  # msg.id -> time (广播去重)
@@ -134,6 +140,7 @@ _identity_lock = threading.RLock()
 _cache_dirty = False
 _socket = None
 _kcp = None
+_server_uid = ""
 _name = (
     f"{Config.SERVER_NAME}&{uuid.uuid4().hex[:8]}&{datetime.now():%Y-%m-%d %H:%M:%S}"
 )
@@ -153,11 +160,198 @@ def _serialize_identity(callback):
     return run
 
 
+def _server_label():
+    return str(getattr(Config, "SERVER_NAME", "") or "").strip()
+
+
+def _remember_identity_locked(origin, uid, label):
+    """调用方持 _lock；登记消息/握手携带的来源服稳定身份与显示名。"""
+    if not origin:
+        return
+    if uid:
+        _origin_uids[origin] = uid
+        if label:
+            _uid_labels[uid] = label
+    if label:
+        _origin_labels[origin] = label
+
+
+def _name_for_uid_locked(uid):
+    """按稳定 UID 查找当前可达节点的临时 server_name；调用方持 _lock。"""
+    if not uid:
+        return ""
+    if uid == _server_uid:
+        return _name
+    reachable = _reachable_servers_locked()
+    for name in sorted(reachable):
+        if _origin_uids.get(name) == uid:
+            return name
+    return ""
+
+
+def _ensure_server_uid():
+    """读取或首次生成稳定的本服身份；临时 _name 每次启动都会变化。"""
+    global _server_uid
+    configured = str(getattr(Config, "LINK_SERVER_ID", "") or "").strip()
+    if configured:
+        _server_uid = configured
+        return _server_uid
+    path = str(getattr(Config, "LINK_SERVER_ID_PATH", "") or "").strip()
+    if path:
+        try:
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    saved = f.read().strip()
+                if saved:
+                    _server_uid = saved
+                    return _server_uid
+            parent = os.path.dirname(os.path.abspath(path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            generated = uuid.uuid4().hex
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(generated + "\n")
+            _server_uid = generated
+            return _server_uid
+        except OSError as e:
+            logger.warning("load/save server uid failed: %s", e)
+    _server_uid = uuid.uuid4().hex
+    return _server_uid
+
+
+def _allocate_remote_id_for_uid_locked(uid, pid):
+    """用稳定身份取得（或分配）本服对外的远程别名；调用方持 _lock。"""
+    key = (uid, pid)
+    alias = _canonical_aliases.get(key)
+    if alias is None:
+        alias = _allocate_remote_id_locked()
+        _canonical_aliases[key] = alias
+        _alias_canonical[alias] = key
+    return alias
+
+
 @_serialize_identity
-def _trans_id(server, pid):
+def alias_for_remote(server_uid, pid, server_name="", label=""):
+    """分配/复用稳定的跨服别名；服务器离线时也可以凭 UID 取到同一别名。"""
+    if not pid:
+        return 0
+    with _lock:
+        if server_uid and label:
+            _uid_labels[server_uid] = label
+        if server_uid and server_uid == _server_uid:
+            return pid
+        if not server_uid:
+            return 0
+        alias = _allocate_remote_id_for_uid_locked(server_uid, pid)
+        if server_name:
+            _remote_player_ids[(server_name, pid)] = alias
+            _remote_id_keys[alias] = (server_name, pid)
+        elif alias not in _remote_id_keys:
+            # 仅凭稳定身份预先分配（对方离线/未连上）；
+            # 等收到 PLAYER 目录后用真实 server_name 覆盖。
+            _remote_id_keys[alias] = ("", pid)
+        return alias
+
+
+def describe_remote_alias(alias):
+    """解析客户端持有的远程别名，返回稳定身份和当前可见性；本地/未知返回 None。"""
+    with _lock:
+        pair = _alias_canonical.get(alias)
+        if pair is not None:
+            uid, pid = pair
+            name = _name_for_uid_locked(uid)
+            if not name:
+                old = _remote_id_keys.get(alias)
+                name = old[0] if old and old[0] else ""
+            label = _uid_labels.get(uid) or _origin_labels.get(name, "")
+            return {
+                "server_uid": uid,
+                "player_id": pid,
+                "server_name": name,
+                "server_label": label,
+                "online": bool(name and name in _reachable_servers_locked()),
+            }
+        key = _remote_id_keys.get(alias)
+        if key is None:
+            return None
+        name, pid = key
+        uid = _origin_uids.get(name, "")
+        label = _origin_labels.get(name, "") or _uid_labels.get(uid, "")
+        return {
+            "server_uid": uid,
+            "player_id": pid,
+            "server_name": name,
+            "server_label": label,
+            "online": bool(name and name in _reachable_servers_locked()),
+        }
+
+
+def get_server_uid():
+    return _server_uid
+
+
+def get_server_label():
+    return _server_label()
+
+
+def get_server_label_for_uid(uid):
+    with _lock:
+        if uid == _server_uid:
+            return _server_label()
+        return _uid_labels.get(uid, "")
+
+
+def get_server_name_for_uid(uid):
+    with _lock:
+        return _name_for_uid_locked(uid)
+
+
+def get_remote_brief(server_uid, player_id):
+    """返回已同步远程玩家的最新 PlayerBriefInfo 字节（若目录里有）。"""
+    with lock_session:
+        matches = [
+            s for s in session_list
+            if (getattr(s, "remote", False) and getattr(s, "server_uid", "") == server_uid
+                and s.raw_player_id == player_id and getattr(s, "brief_info", b""))
+        ]
+        matches.sort(key=lambda s: not (s.running and s.logged_in))
+        if matches:
+            return bytes(matches[0].brief_info)
+    return b""
+
+
+def update_remote_brief(server_uid, player_id, blob, player_name=None):
+    """把跨服资料查询结果写回在线目录快照，供好友列表等后续读取。"""
+    with lock_session:
+        for s in session_list:
+            if (getattr(s, "remote", False) and getattr(s, "server_uid", "") == server_uid
+                    and s.raw_player_id == player_id):
+                s.brief_info = bytes(blob)
+                if player_name:
+                    s.player_name = player_name
+
+
+def is_remote_online(server_uid, player_id):
+    """目标服已连上且该原始玩家当前在线。"""
+    with lock_session:
+        for s in session_list:
+            if (getattr(s, "remote", False) and getattr(s, "server_uid", "") == server_uid
+                    and s.raw_player_id == player_id and s.running and s.logged_in):
+                return True
+    return False
+
+
+@_serialize_identity
+def _trans_id(server, pid, server_uid=None):
     if not pid or server == _name:
         return pid
     with _lock:
+        uid = server_uid or _origin_uids.get(server, "")
+        if uid:
+            alias = _allocate_remote_id_for_uid_locked(uid, pid)
+            _remote_player_ids[(server, pid)] = alias
+            _remote_id_keys[alias] = (server, pid)
+            return alias
         key = (server, pid)
         if key not in _remote_player_ids:
             value = _allocate_remote_id_locked()
@@ -188,8 +382,13 @@ def reserve_local_player_id(player_id):
         key = _remote_id_keys.pop(player_id, None)
         if key is None:
             return
+        canonical = _alias_canonical.pop(player_id, None)
         new_id = _allocate_remote_id_locked()
-        _remote_player_ids[key] = new_id
+        if canonical is not None:
+            _canonical_aliases[canonical] = new_id
+            _alias_canonical[new_id] = canonical
+        if key[0]:
+            _remote_player_ids[key] = new_id
         _remote_id_keys[new_id] = key
     from server import scene_data
     for actor in get_session():
@@ -271,6 +470,7 @@ def _send_neg(addr, ntype, conv, challenge="", challenge_for=""):
         is_public=bool(Config.SELF_ADDR_IS_PUBLIC),
         protocol_version=LINK_PROTOCOL_VERSION,
         instance_id=_instance_id, challenge=challenge, challenge_for=challenge_for,
+        server_uid=_server_uid, server_label=_server_label(),
     )
     _send_raw(struct.pack("!B", PACKET_NEGOTIATE) + neg.SerializeToString(), addr)
 
@@ -516,6 +716,9 @@ def _on_negotiate(payload, addr):
     neg = LinkNegotiate()
     neg.ParseFromString(payload)
     now = time.monotonic()
+    if neg.server_name and (neg.server_uid or neg.server_label):
+        with _lock:
+            _remember_identity_locked(neg.server_name, neg.server_uid, neg.server_label)
 
     if not neg.conv or not neg.server_name:
         return
@@ -635,7 +838,10 @@ def _make_msg(mtype, *, versioned=False):
     """versioned只复用state_version排序状态，不改变互联协议版本。"""
     global _state_version
     with _lock:
-        msg = LinkMessage(id=uuid.uuid4().hex, origin=_name, type=mtype)
+        msg = LinkMessage(
+            id=uuid.uuid4().hex, origin=_name, type=mtype,
+            origin_uid=_server_uid, origin_label=_server_label(),
+        )
         if mtype == LinkMessage.PLAYER or versioned:
             _state_version = max(_state_version + 1, time.time_ns())
             msg.state_version = _state_version
@@ -823,7 +1029,16 @@ def _player_info(session):
         chat_channel_id=session.chat_channel_id, avatar_id=session.avatar_id,
         badge_id=session.badge_id, scene_player=session.scene_player.SerializeToString(),
         dungeon_id=session.dungeon[0], offline=not session.running,
+        server_uid=_server_uid, server_label=_server_label(),
     )
+    # 完整玩家名片随目录同步，供其他服的好友列表/资料卡展示；失败不影响在线目录。
+    try:
+        from utils.pb_create import make_PlayerBriefInfo
+        brief = make_PlayerBriefInfo(session.player_id)
+        brief.is_online = bool(session.running)
+        info.brief_info = brief.SerializeToString()
+    except Exception:
+        logger.debug("build player brief for link failed: %s", session.player_id, exc_info=True)
     return info
 
 
@@ -991,7 +1206,8 @@ def _add_remote_player(origin, info):
                 release_chair(existing)
                 _remote_scene_event(existing, SceneActionType.SceneActionType_LEAVE)
             for attr in ("player_name", "scene_id", "channel_id", "chat_channel_id",
-                         "avatar_id", "badge_id", "dungeon", "running"):
+                         "avatar_id", "badge_id", "dungeon", "running",
+                         "server_uid", "server_label", "brief_info"):
                 setattr(existing, attr, getattr(session, attr))
             from server import scene_data
             had_chair = scene_data.has_fashion_chair(existing)
@@ -1030,6 +1246,8 @@ def _process(data, addr):
     if msg.origin == my_name:
         _send_to(_make_msg(LinkMessage.NAME_CONFLICT), addr)
         return
+    with _lock:
+        _remember_identity_locked(msg.origin, msg.origin_uid, msg.origin_label)
 
     if msg.type == LinkMessage.HEARTBEAT:
         if msg.has_state:
@@ -1096,6 +1314,14 @@ def _process(data, addr):
         _handle_data(msg.origin, list(msg.datas), msg.msg_id, msg.payload,
                      msg.player_servers, msg.state_version)
         _relay_data(msg)
+    elif msg.type == LinkMessage.SOCIAL:
+        if not msg.HasField("social") or not msg.social.to_server_uid:
+            return
+        if msg.social.to_server_uid != _server_uid:
+            _relay_social(msg)
+            return
+        from network import social_link
+        social_link.handle_incoming(msg.social, msg.origin, msg.origin_uid)
 
 
 def _on_recv(conv, data):
@@ -1274,6 +1500,7 @@ def _save_cache():
 def init():
     if not Config.LINK_OTHER_SERVER:
         return
+    _ensure_server_uid()
     if KCP_IMPORT_FAILED:
         logger.warning("KCP import failed. Link module disabled.")
         return
@@ -1341,6 +1568,39 @@ def rsend(msg_id, proto_msg, datas=None):
     _broadcast_data(msg, interest)
 
 
+def _relay_social(msg):
+    """SOCIAL 定向消息：按当前节点到最终目标的最短路径继续转发。"""
+    targets = set(msg.relay_to)
+    if not targets:
+        return
+    with _lock:
+        plan = _data_plan_locked(_name, targets)
+    if plan:
+        _send_data_plan(msg, plan)
+
+
+def send_social(envelope):
+    """沿当前互联拓扑发送一条跨服社交消息；目标服不可达返回 False。"""
+    if not Config.LINK_OTHER_SERVER or _socket is None or _kcp is None:
+        return False
+    target_uid = envelope.to_server_uid
+    if not target_uid:
+        return False
+    with _lock:
+        target_name = _name_for_uid_locked(target_uid)
+    if not target_name:
+        return False
+    msg = _make_msg(LinkMessage.SOCIAL)
+    msg.social.CopyFrom(envelope)
+    msg.relay_to.append(target_name)
+    with _lock:
+        plan = _data_plan_locked(_name, {target_name})
+    if not plan:
+        return False
+    _send_data_plan(msg, plan)
+    return True
+
+
 def get_connected_servers():
     with _lock:
         return [
@@ -1357,7 +1617,13 @@ class RemoteSession(GameSession):
     def __init__(self, server_name, info):
         self.server_name = server_name
         self.raw_player_id = info.player_id
-        self.player_id = _trans_id(server_name, info.player_id)
+        self.server_uid = info.server_uid or _origin_uids.get(server_name, "")
+        self.server_label = (
+            info.server_label or _origin_labels.get(server_name, "")
+            or _uid_labels.get(self.server_uid, "")
+        )
+        self.brief_info = bytes(info.brief_info or b"")
+        self.player_id = _trans_id(server_name, info.player_id, self.server_uid)
         self.player_name = info.player_name
         self.scene_id = info.scene_id
         # 所有世界和花园均按原始频道号互通；只有玩家身份需要映射。
@@ -1368,7 +1634,7 @@ class RemoteSession(GameSession):
         self.scene_player = ScenePlayer()
         self.scene_player.ParseFromString(info.scene_player)
         self.scene_player.player_id = _trans_id(
-            server_name, self.scene_player.player_id
+            server_name, self.scene_player.player_id, self.server_uid
         )
         self.pos = {}
         self.dungeon = [info.dungeon_id, 0, 0, -1]

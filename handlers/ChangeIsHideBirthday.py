@@ -4,6 +4,7 @@ from network.msg_id import MsgId
 from proto.net_pb2 import ChangeIsHideBirthdayReq, ChangeIsHideBirthdayRsp, StatusCode
 
 import utils.db as db
+from network.remote_link import sync_player
 
 
 @packet_handler(MsgId.ChangeIsHideBirthdayReq)
@@ -20,6 +21,7 @@ class Handler(PacketHandler):
         new_status = 0 if current_status else 1
 
         db.set_players_info(session.player_id, "is_hide_birthday", new_status)
+        sync_player(session)
 
         session.send(
             MsgId.ChangeIsHideBirthdayRsp, rsp, packet_id

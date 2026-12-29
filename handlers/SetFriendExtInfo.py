@@ -3,6 +3,8 @@ from network.msg_id import MsgId
 
 from proto.net_pb2 import SetFriendExtInfoRsp, SetFriendExtInfoReq, StatusCode
 import utils.db as db
+from network.remote_link import is_remote_player_id
+from server import social_service
 
 
 @packet_handler(MsgId.SetFriendExtInfoReq)
@@ -15,6 +17,11 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         rsp.player_id = req.player_id
         rsp.data.extend(req.data)
+
+        if is_remote_player_id(req.player_id):
+            social_service.set_ext_info(session, req.player_id, req.data)
+            session.send(MsgId.SetFriendExtInfoRsp, rsp, packet_id)
+            return
 
         for data_item in req.data:
             if data_item.type == 2:  # friend_tag 标签称号

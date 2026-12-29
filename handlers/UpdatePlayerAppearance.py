@@ -13,6 +13,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils.res_loader import res
+from network.remote_link import sync_player
 
 
 @packet_handler(MsgId.UpdatePlayerAppearanceReq)
@@ -71,3 +72,5 @@ class Handler(PacketHandler):
         _sd.broadcast_scene(
             session.scene_id, session.channel_id, MsgId.ServerSceneSyncDataNotice, notice, source=session
         )
+        # 头像框属于玩家名片资料，刷新各服在线目录缓存。
+        sync_player(session)

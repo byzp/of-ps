@@ -12,6 +12,8 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils import friend_state
+from network.remote_link import is_remote_player_id
+from server import social_service
 
 
 @packet_handler(MsgId.FriendHandleReq)
@@ -25,6 +27,13 @@ class Handler(PacketHandler):
 
         if req.player_id == session.player_id:
             rsp.status = StatusCode.StatusCode_FRIEND_NOT_APPLY
+            session.send(MsgId.FriendHandleRsp, rsp, packet_id)
+            return
+
+        if is_remote_player_id(req.player_id):
+            rsp.status = social_service.handle_friend_request(
+                session, req.player_id, req.is_agree
+            )
             session.send(MsgId.FriendHandleRsp, rsp, packet_id)
             return
 

@@ -5,6 +5,7 @@ from proto.net_pb2 import ChangeHeadReq, ChangeHeadRsp, StatusCode
 
 import utils.db as db
 from utils.res_loader import res
+from network.remote_link import sync_player
 
 
 @packet_handler(MsgId.ChangeHeadReq)
@@ -29,5 +30,6 @@ class Handler(PacketHandler):
 
         session.avatar_id = req.head
         db.set_players_info(session.player_id, "head", session.avatar_id)
+        sync_player(session)
 
         session.send(MsgId.ChangeHeadRsp, rsp, packet_id)  # 更换头像 1528 1529

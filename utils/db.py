@@ -1238,6 +1238,114 @@ def del_friend_info(
     )
 
 
+_CROSS_FRIEND_COLUMNS = (
+    "player_id",
+    "peer_server_uid",
+    "peer_player_id",
+    "peer_server_label",
+    "peer_name",
+    "friend_status",
+    "alias",
+    "friend_tag",
+    "friend_intimacy",
+    "friend_background",
+    "peer_profile",
+    "updated_at",
+)
+
+_CROSS_FRIEND_WRITABLE = frozenset(
+    (
+        "peer_server_label",
+        "peer_name",
+        "friend_status",
+        "alias",
+        "friend_tag",
+        "friend_intimacy",
+        "friend_background",
+        "peer_profile",
+    )
+)
+
+
+def _cross_friend_row(row):
+    if row is None:
+        return None
+    data = dict(zip(_CROSS_FRIEND_COLUMNS, row))
+    if isinstance(data.get("peer_profile"), memoryview):
+        data["peer_profile"] = bytes(data["peer_profile"])
+    return data
+
+
+def get_cross_friend(player_id, server_uid, peer_id):
+    """读取本服玩家对某个跨服玩家的关系；不存在返回 None。"""
+    cur = db.execute(
+        "SELECT " + ",".join(_CROSS_FRIEND_COLUMNS)
+        + " FROM cross_friend WHERE player_id=? AND peer_server_uid=? AND peer_player_id=?",
+        (player_id, server_uid, peer_id),
+    )
+    return _cross_friend_row(cur.fetchone())
+
+
+def get_cross_friends(player_id):
+    """读取本服玩家的全部跨服好友关系行（含各种状态）。"""
+    cur = db.execute(
+        "SELECT " + ",".join(_CROSS_FRIEND_COLUMNS)
+        + " FROM cross_friend WHERE player_id=? ORDER BY peer_server_uid, peer_player_id",
+        (player_id,),
+    )
+    return [_cross_friend_row(row) for row in cur.fetchall()]
+
+
+@operation
+def ensure_cross_friend(
+    player_id,
+    server_uid,
+    peer_id,
+    *,
+    server_label="",
+    peer_name="",
+    profile=None,
+):
+    """创建跨服关系占位并刷新对方资料，不改变已有好友状态和备注。"""
+    now = int(time.time())
+    db.execute(
+        "INSERT INTO cross_friend ("
+        "player_id, peer_server_uid, peer_player_id, peer_server_label, peer_name, "
+        "friend_status, peer_profile, updated_at"
+        ") VALUES (?, ?, ?, ?, ?, 0, ?, ?) "
+        "ON CONFLICT(player_id, peer_server_uid, peer_player_id) DO UPDATE SET "
+        "peer_server_label=CASE WHEN excluded.peer_server_label<>'' "
+        "THEN excluded.peer_server_label ELSE cross_friend.peer_server_label END, "
+        "peer_name=CASE WHEN excluded.peer_name<>'' "
+        "THEN excluded.peer_name ELSE cross_friend.peer_name END, "
+        "peer_profile=COALESCE(excluded.peer_profile, cross_friend.peer_profile), "
+        "updated_at=excluded.updated_at",
+        (
+            player_id,
+            server_uid,
+            peer_id,
+            server_label or "",
+            peer_name or "",
+            bytes(profile) if profile is not None else None,
+            now,
+        ),
+    )
+
+
+@operation
+def set_cross_friend_info(player_id, server_uid, peer_id, info_name, value):
+    """更新跨服好友的单个字段；字段名做白名单校验。"""
+    if info_name not in _CROSS_FRIEND_WRITABLE:
+        raise ValueError(f"invalid cross_friend column: {info_name}")
+    if isinstance(value, memoryview):
+        value = bytes(value)
+    db.execute(
+        f"UPDATE cross_friend SET {info_name}=?, updated_at=? "
+        "WHERE player_id=? AND peer_server_uid=? AND peer_player_id=?",
+        (value, int(time.time()), player_id, server_uid, peer_id),
+    )
+
+
 def get_achieve(player_id, achieve_id):
     """成就列表"""
     cur = db.execute(

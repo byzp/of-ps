@@ -6,6 +6,7 @@ from proto.net_pb2 import FriendSearchReq, FriendSearchRsp, FriendStatus, Status
 
 import utils.db as db
 from utils.pb_create import make_PlayerBriefInfo
+from server import social_service
 
 
 @packet_handler(MsgId.FriendSearchReq)
@@ -42,5 +43,11 @@ class Handler(PacketHandler):
                 rsp.friend_status = FriendStatus.FriendStatus_BLACK
             if player_id == session.player_id:
                 rsp.friend_status = FriendStatus.FriendStatus_FRIEND
+        else:
+            matched = social_service.search_remote(session.player_id, req.search_args)
+            if matched is not None:
+                _alias, brief, stat = matched
+                rsp.data.CopyFrom(brief)
+                rsp.friend_status = stat
 
         session.send(MsgId.FriendSearchRsp, rsp, packet_id)  # 1739,1740

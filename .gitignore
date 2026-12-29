@@ -22,4 +22,5 @@ build
 /main.spec
 /server.spec
 /link_pool.json
+/link_server_id.txt
 .idea

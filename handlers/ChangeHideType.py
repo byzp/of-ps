@@ -5,6 +5,7 @@ from proto.net_pb2 import ChangeHideTypeReq, ChangeHideTypeRsp, StatusCode
 
 import utils.db as db
 from utils import abyss_rank
+from network.remote_link import sync_player
 
 
 @packet_handler(MsgId.ChangeHideTypeReq)
@@ -24,6 +25,7 @@ class Handler(PacketHandler):
 
         db.set_players_info(session.player_id, "hide_value", new_status)
         rsp.hide_value = new_status
+        sync_player(session)
 
         session.send(MsgId.ChangeHideTypeRsp, rsp, packet_id)  # 更改隐藏类型 2317 2318
         if bit == 4:

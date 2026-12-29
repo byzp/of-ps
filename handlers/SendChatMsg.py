@@ -15,6 +15,7 @@ from proto.net_pb2 import (
 )
 from server.scene_data import up_chat_msg, in_scene
 from network.remote_link import is_remote_player_id
+from server import social_service
 
 import utils.db as db
 from utils import achieve_track, cmd_exec
@@ -78,6 +79,40 @@ class Handler(PacketHandler):
         tmp.msg.expression = req.expression
         tmp.msg.send_time = int(time.time() * 1000)
         tmp.msg.avatar_frame = avatar_frame or 0
+        if (
+            req.type == ChatChannelType.ChatChannel_Private
+            and req.player_id
+            and is_remote_player_id(req.player_id)
+        ):
+            # 跨服私聊：发给对方服投递并落对方历史，本地同时落一份发送方历史。
+            status = social_service.send_private_chat(
+                session, req.player_id, tmp.msg
+            )
+            if status != StatusCode.StatusCode_OK:
+                rsp.status = status
+                session.send(MsgId.SendChatMsgRsp, rsp, packet_id)
+                return
+            a, b = sorted((session.player_id, req.player_id))
+            append_chat_history(
+                req.type,
+                {
+                    "player_id": tmp.msg.player_id,
+                    "head": tmp.msg.head,
+                    "badge": tmp.msg.badge,
+                    "name": tmp.msg.name,
+                    "text": tmp.msg.text,
+                    "expression": tmp.msg.expression,
+                    "send_time": tmp.msg.send_time,
+                    "avatar_frame": tmp.msg.avatar_frame,
+                },
+                f"{a}:{b}",
+            )
+            rsp.status = StatusCode.StatusCode_OK
+            rsp.text = req.text
+            session.send(MsgId.SendChatMsgRsp, rsp, packet_id)
+            if req.expression:
+                achieve_track.report(session, "send_emoji")
+            return
         if req.type == ChatChannelType.ChatChannel_Private and req.player_id:
             for other in _gs():
                 if other.player_id == req.player_id:
